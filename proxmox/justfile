@@ -15,4 +15,4 @@ dev-logs:
   docker logs -f --tail=200 pve-1
 
 dev-ssh:
-  ssh -p 2222 root@127.0.0.1
+  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 2222 root@127.0.0.1

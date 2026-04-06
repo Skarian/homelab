@@ -45,20 +45,19 @@ if ! docker ps --format '{{.Names}}' | grep -qx 'pve-1'; then
 fi
 
 echo "[dev-up] Ensuring root password + SSH password login are enabled..."
-docker exec pve-1 bash -lc "
+docker exec -e PVE_ROOT_PASSWORD="$PVE_ROOT_PASSWORD" pve-1 bash -lc '
 set -euo pipefail
 
-PASS='${PVE_ROOT_PASSWORD}'
-echo \"root:\$PASS\" | chpasswd
+echo "root:${PVE_ROOT_PASSWORD}" | chpasswd
 
 CFG=/etc/ssh/sshd_config
 
 ensure_kv() {
-  local key=\"\$1\" val=\"\$2\"
-  if grep -Eq \"^[#[:space:]]*\$key[[:space:]]+\" \"\$CFG\"; then
-    sed -i -E \"s|^[#[:space:]]*\$key[[:space:]]+.*|\$key \$val|\" \"\$CFG\"
+  local key="$1" val="$2"
+  if grep -Eq "^[#[:space:]]*$key[[:space:]]+" "$CFG"; then
+    sed -i -E "s|^[#[:space:]]*$key[[:space:]]+.*|$key $val|" "$CFG"
   else
-    echo \"\$key \$val\" >> \"\$CFG\"
+    echo "$key $val" >> "$CFG"
   fi
 }
 
@@ -67,7 +66,7 @@ ensure_kv PermitRootLogin yes
 ensure_kv UsePAM yes
 
 (systemctl restart ssh || systemctl restart sshd || service ssh restart || true) >/dev/null 2>&1
-"
+'
 
 echo "[dev-up] Waiting for SSH port 2222..."
 for _ in $(seq 1 180); do
