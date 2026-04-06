@@ -2,7 +2,7 @@ services:
   pve-1:
     container_name: pve-1
     hostname: pve-1
-    image: ${PVE_IMAGE-ghcr.io/longqt-sea/proxmox-ve-arm64}
+    image: ${PVE_IMAGE-ghcr.io/longqt-sea/proxmox-ve}
     restart: unless-stopped
     stdin_open: true
     tty: true
