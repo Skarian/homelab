@@ -54,6 +54,7 @@
   delegate_to: localhost
   run_once: true
   environment: "{{ hostvars['localhost'].op_env }}"
+  no_log: true
 
 - name: Secrets | Parse SSH public key
   ansible.builtin.set_fact:

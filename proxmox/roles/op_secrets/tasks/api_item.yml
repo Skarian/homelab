@@ -16,6 +16,7 @@
   failed_when: false
   delegate_to: localhost
   environment: "{{ hostvars['localhost'].op_env }}"
+  no_log: true
 
 - name: API | Create 1Password API item if missing
   ansible.builtin.shell: |
