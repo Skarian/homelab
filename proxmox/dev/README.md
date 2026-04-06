@@ -22,11 +22,11 @@ orb start
 - `compose.yml` — single-node Proxmox container definition
 - `up.sh` — start from scratch and ensure root/password works for UI + SSH (defaults to 1Password `PVE Root`)
 - `down.sh` — teardown (removes container + volumes)
-- Repo `justfile` — convenience targets (`dev-up`, `dev-down`, etc.)
+- `justfile` — convenience targets (`dev-up`, `dev-down`, etc.)
 
 ## Quick Start
 
-From repo root:
+From `proxmox/`:
 
 ```bash
 just dev-up
