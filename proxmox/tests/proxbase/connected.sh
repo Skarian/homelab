@@ -87,19 +87,11 @@ cp "$repo"/terraform/*.tf "$workdir/terraform/"
 cd "$workdir/terraform"
 terraform init -no-color
 proxbase cp "$fixture/serial-console.py" trial:pve1:/tmp/serial-console.py
-proxbase ssh trial pve1 -- python3 /tmp/serial-console.py &
+proxbase ssh trial pve1 -- python3 /tmp/serial-console.py > "$workdir/guest-console.log" 2>&1 &
 console_pid=$!
-proxbase cp "$fixture/diagnose.sh" trial:pve1:/tmp/diagnose.sh
-while sleep 30; do
-  proxbase ssh trial pve1 -- bash /tmp/diagnose.sh || true
-done &
-diagnostics_pid=$!
-trap 'kill "$diagnostics_pid" "$console_pid" 2>/dev/null || true' EXIT
-if ! TF_LOG_PROVIDER=DEBUG TF_LOG_PATH="$workdir/provider.log" terraform apply -auto-approve -no-color; then
-  tail -100 "$workdir/provider.log"
-  return 1
-fi
-kill "$diagnostics_pid" "$console_pid" 2>/dev/null || true
+trap 'kill "$console_pid" 2>/dev/null || true' EXIT
+terraform apply -auto-approve -no-color
+kill "$console_pid" 2>/dev/null || true
 trap - EXIT
 guest_ip=$(terraform output -json vm_ipv4_addresses | jq -er 'flatten | map(select(startswith("10.0.2."))) | first')
 terraform plan -detailed-exitcode -no-color

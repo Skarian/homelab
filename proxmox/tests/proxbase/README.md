@@ -25,9 +25,11 @@ The connected test runs this flow:
 There are no custom boot deadlines or step timeouts. GitHub's standard job limit
 applies. Normal `terraform init` creates its lockfile in a temporary directory.
 
-The trial uses Proxbase's default base-image caching. Live-cluster caching remains
-off by default. Credentials and Terraform state stay on the disposable runner.
+The trial caches installation images with a key that includes the node configuration,
+so a disk-size change gets a new base image. Live-cluster caching stays off.
+Credentials and Terraform state stay on the disposable runner.
 Cleanup runs even after a test fails; the hosted runner is discarded at the end.
+Failed runs print the guest boot console and Proxmox diagnostics.
 
 This tests our real Proxmox bootstrap and VM configuration. The temporary secret
 store replaces 1Password I/O, so live vault authentication is not covered. The sample

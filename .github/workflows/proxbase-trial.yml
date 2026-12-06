@@ -101,6 +101,9 @@ jobs:
       - name: Collect Proxmox diagnostics on failure
         if: failure()
         run: |
+          if [[ -f "$RUNNER_TEMP/homelab-connected/guest-console.log" ]]; then
+            cat "$RUNNER_TEMP/homelab-connected/guest-console.log"
+          fi
           proxbase cp proxmox/tests/proxbase/diagnose.sh trial:pve1:/tmp/diagnose.sh
           proxbase ssh trial pve1 -- bash /tmp/diagnose.sh
 
