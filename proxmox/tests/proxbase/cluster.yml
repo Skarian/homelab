@@ -18,4 +18,4 @@ templates:
     - name: debian-cloud
       image: debian-12
       vmid: 9000
-      storage: local
+      storage: local-lvm
