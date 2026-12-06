@@ -117,3 +117,11 @@ From `proxmox/`:
 ```bash
 ansible-playbook -i inventories/dev.yml playbooks/bootstrap-proxmox.yml
 ```
+
+### CI secret store
+
+The Proxbase integration test runs the same bootstrap playbook with
+`bootstrap_secrets_role=test_secrets`. The default remains `op_secrets` for 1Password.
+Both roles load `ssh_pubkey` in `tasks/main.yml` and save newly created API
+credentials in `tasks/api_item.yml`. The test role writes only to its temporary
+runner directory. See [the connected test](tests/proxbase/README.md).

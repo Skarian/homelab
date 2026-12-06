@@ -13,3 +13,9 @@ nodes:
     dataDisks: []
 access:
   bindAddress: 127.0.0.1
+templates:
+  vms:
+    - name: debian-cloud
+      image: debian-12
+      vmid: 9000
+      storage: local

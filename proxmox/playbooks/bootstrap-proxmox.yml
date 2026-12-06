@@ -4,9 +4,9 @@
   gather_facts: false
 
   pre_tasks:
-    - name: Auth | Load 1Password secrets
-      ansible.builtin.import_role:
-        name: op_secrets
+    - name: Auth | Load bootstrap secrets
+      ansible.builtin.include_role:
+        name: "{{ bootstrap_secrets_role | default('op_secrets') }}"
 
     - name: Check for python3 (raw)
       ansible.builtin.raw: command -v python3
@@ -45,7 +45,7 @@
         create_home: true
 
     - name: Ensure SSH key present for terraform user
-      ansible.builtin.authorized_key:
+      ansible.posix.authorized_key:
         user: "{{ terraform_linux_user }}"
         key: "{{ ssh_pubkey }}"
         state: present
@@ -198,9 +198,9 @@
       when: token_create is defined and token_create.changed
       no_log: true
 
-    - name: API | Sync 1Password API item
-      ansible.builtin.import_role:
-        name: op_secrets
+    - name: API | Save API credentials
+      ansible.builtin.include_role:
+        name: "{{ bootstrap_secrets_role | default('op_secrets') }}"
         tasks_from: api_item
 
     - name: Report token status
@@ -209,7 +209,7 @@
           {{
             (token_create is defined and token_create.changed)
             | ternary(
-                'Token CREATED and saved to 1Password item ' ~ op_api_item_title ~ '.',
-                'Token already exists for ' ~ pve_user ~ '!' ~ pve_token_name ~ ' (secret cannot be re-shown). Rotate by deleting token then rerun.'
+                'Token created and saved by ' ~ (bootstrap_secrets_role | default('op_secrets')) ~ '.',
+                'Existing token retained for ' ~ pve_user ~ '!' ~ pve_token_name ~ '.'
               )
           }}

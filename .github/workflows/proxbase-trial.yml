@@ -6,6 +6,11 @@ on:
     paths:
       - .github/workflows/proxbase-trial.yml
       - proxmox/tests/proxbase/**
+      - proxmox/playbooks/**
+      - proxmox/roles/**
+      - proxmox/inventories/group_vars/**
+      - proxmox/ansible.cfg
+      - terraform/**
   workflow_dispatch:
 
 permissions:
@@ -58,35 +63,30 @@ jobs:
           terraform_version: 1.14.0
           terraform_wrapper: false
 
-      - name: Exercise real Terraform provider
-        id: terraform
-        env:
-          PVE_ENV: ${{ steps.pve.outputs.env-file }}
-        run: bash proxmox/tests/proxbase/provider.sh
-
-      - name: Boot a guest inside Proxmox with KVM
-        id: guest
-        if: ${{ !cancelled() && steps.api.outcome == 'success' }}
+      - name: Install Ansible
         run: |
-          proxbase cp proxmox/tests/proxbase/guest.sh trial:pve1:/tmp/homelab-guest-test.sh
-          proxbase ssh trial pve1 -- bash /tmp/homelab-guest-test.sh
-          echo 'Guest Linux userspace boot with KVM enabled: **passed**.' >> "$GITHUB_STEP_SUMMARY"
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install ansible-core
+          "$RUNNER_TEMP/ansible/bin/ansible-galaxy" collection install ansible.posix
+          echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
+
+      - name: Bootstrap, provision, deploy, and update with persistent data
+        id: connected
+        run: bash proxmox/tests/proxbase/connected.sh
 
       - name: Summarize trial
         if: always()
         env:
           PVE_RESULT: ${{ steps.pve.outcome }}
           API_RESULT: ${{ steps.api.outcome }}
-          TF_RESULT: ${{ steps.terraform.outcome }}
-          GUEST_RESULT: ${{ steps.guest.outcome }}
+          CONNECTED_RESULT: ${{ steps.connected.outcome }}
         run: |
           {
             printf '\n| Check | Result |\n| --- | --- |\n'
             printf '| Proxmox creation | %s |\n' "$PVE_RESULT"
             printf '| API and SSH | %s |\n' "$API_RESULT"
-            printf '| Terraform create/update/refresh/destroy | %s |\n' "$TF_RESULT"
-            printf '| Nested guest boot | %s |\n' "$GUEST_RESULT"
-            printf '\nThis trial does not test our Ansible bootstrap, USB enrollment, application deployment, or backups.\n'
+            printf '| Bootstrap → Terraform → application update | %s |\n' "$CONNECTED_RESULT"
+            printf '\nUses a temporary secret store. Live 1Password, USB enrollment, external access, and backup recovery are separate scenarios.\n'
           } >> "$GITHUB_STEP_SUMMARY"
           df -h "$HOME"
 

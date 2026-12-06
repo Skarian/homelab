@@ -8,26 +8,29 @@ The workflow runs on pushes to `experiment/proxbase-actions` that change the tri
 It does not change `main`, deploy workloads, or connect to the homelab. No repository
 secrets, 1Password login, Tailscale enrollment, or paid runner are required.
 
-Checks are reported separately in the Actions summary:
+The connected test runs this flow:
 
-1. Install Proxmox from its official ISO; authenticate to its API and use SSH.
-2. Create a stopped VM with a real virtual disk through Terraform. Require no-change
-   plans, update memory, refresh, verify the API state, and destroy the resource.
-3. Import a checksum-verified CirrOS image into a second VM. Require a guest userspace
-   login prompt and confirmation from QEMU that KVM is enabled.
+1. Create Proxmox and import Debian's cloud image with Proxbase.
+2. Run `playbooks/bootstrap-proxmox.yml` twice. The test secret-store role supplies
+   a disposable public key and saves the actual token created by `pveum` locally.
+   Authenticate with that token and SSH as the automation user the playbook created.
+3. Prepare a Debian template with `qemu-guest-agent` installed through cloud-init.
+4. Run the repository's `terraform/*.tf` files unchanged, using the bootstrap token.
+   Clone and start the guest, let cloud-init install its SSH key, and connect through
+   the automation user's SSH jump host. Require a no-change Terraform plan.
+5. Deploy application v1 through Ansible and write a SQLite record through HTTP.
+6. Deploy application v2, restarting its process, and read the same record through
+   HTTP. Require another no-change Terraform plan, then destroy the VM with Terraform.
 
-The third check must pass to claim nested guest execution. API success alone does
-not establish it. A missing KVM device or CPU feature is a failed trial, not a skip
-or an automatic fallback to a paid runner or software emulation.
-
-Guest console output streams to the job log. There is no custom boot deadline or
-step timeout; GitHub's standard job limit applies. Normal `terraform init` creates
-the test lockfile in its temporary directory for the pinned provider version.
+There are no custom boot deadlines or step timeouts. GitHub's standard job limit
+applies. Normal `terraform init` creates its lockfile in a temporary directory.
 
 The trial uses Proxbase's default base-image caching. Live-cluster caching remains
 off by default. Credentials and Terraform state stay on the disposable runner.
 Cleanup runs even after a test fails; the hosted runner is discarded at the end.
 
-This establishes environment capability only. Our existing Ansible bootstrap,
-reusable USB enrollment, workload delivery, migrations, and backup recovery still
-need integration scenarios before we can claim complete end-to-end coverage.
+This tests our real Proxmox bootstrap and VM configuration. The temporary secret
+store replaces 1Password I/O, so live vault authentication is not covered. The sample
+application tests deployment and database persistence across a process restart.
+It does not test the factory application, containers, USB enrollment, Tailscale,
+Cloudflare, machine migration, disk replacement, or backup recovery.

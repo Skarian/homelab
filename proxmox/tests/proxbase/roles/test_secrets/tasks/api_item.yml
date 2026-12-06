@@ -1,0 +1,9 @@
+---
+- name: Save the token created by the real Proxmox bootstrap
+  ansible.builtin.copy:
+    dest: "{{ bootstrap_credentials_path }}"
+    content: "{{ {'endpoint': pve_endpoint, 'token': pve_api_token_value} | to_nice_json }}"
+    mode: "0600"
+  delegate_to: localhost
+  when: pve_api_token_value is defined
+  no_log: true

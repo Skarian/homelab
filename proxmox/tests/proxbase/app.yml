@@ -1,0 +1,50 @@
+---
+- name: Deploy the persistent test application
+  hosts: app
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Create application and data directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: debian
+        group: debian
+        mode: "0755"
+      loop:
+        - /opt/homelab-probe
+        - /var/lib/homelab-probe
+
+    - name: Install this application version
+      ansible.builtin.template:
+        src: app.py.j2
+        dest: /opt/homelab-probe/app.py
+        mode: "0644"
+      notify: Restart application
+
+    - name: Install the service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/homelab-probe.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Homelab integration test application
+          [Service]
+          User=debian
+          ExecStart=/usr/bin/python3 /opt/homelab-probe/app.py
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart application
+
+    - name: Start the application
+      ansible.builtin.systemd_service:
+        name: homelab-probe
+        state: started
+        enabled: true
+        daemon_reload: true
+
+  handlers:
+    - name: Restart application
+      ansible.builtin.systemd_service:
+        name: homelab-probe
+        state: restarted
