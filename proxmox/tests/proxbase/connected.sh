@@ -2,10 +2,25 @@
 set -euo pipefail
 repo=$PWD
 fixture="$repo/proxmox/tests/proxbase"
-workdir=$(mktemp -d "$RUNNER_TEMP/homelab-connected.XXXXXX")
+workdir="$RUNNER_TEMP/homelab-connected"
+mkdir -p "$workdir"
 export CONNECTED_WORKDIR="$workdir"
 export ANSIBLE_CONFIG="$repo/proxmox/ansible.cfg"
 export ANSIBLE_ROLES_PATH="$fixture/roles:$repo/proxmox/roles"
+export TF_VAR_node_name=pve1 TF_VAR_template_vm_id=9001 TF_VAR_vm_name=connected-app
+export TF_VAR_vm_datastore_id=local TF_VAR_bridge=vmbr0
+export TF_VAR_ssh_public_key_path="$workdir/automation-key.pub"
+
+load_credentials() {
+  export TF_VAR_pve_api_token TF_VAR_pve_endpoint
+  TF_VAR_pve_api_token=$(jq -r .token "$workdir/credentials.json")
+  TF_VAR_pve_endpoint=$(jq -r .endpoint "$workdir/credentials.json")
+  echo "::add-mask::${TF_VAR_pve_api_token#*=}"
+}
+
+if [[ -f "$workdir/credentials.json" ]]; then load_credentials; fi
+
+bootstrap() {
 proxbase env trial --format json > "$workdir/proxbase.json"
 ssh-keygen -q -t ed25519 -N '' -f "$workdir/automation-key"
 
@@ -50,31 +65,31 @@ cp "$workdir/credentials.json" "$workdir/credentials-before.json"
 "${bootstrap[@]}"
 cmp "$workdir/credentials-before.json" "$workdir/credentials.json"
 ssh -F "$workdir/ssh-config" trial-pve 'test "$(id -un)" = terraform'
-export TF_VAR_pve_api_token
-TF_VAR_pve_api_token=$(jq -r .token "$workdir/credentials.json")
-echo "::add-mask::${TF_VAR_pve_api_token#*=}"
-export TF_VAR_pve_endpoint
-TF_VAR_pve_endpoint=$(jq -r .endpoint "$workdir/credentials.json")
+load_credentials
 curl -fsS --cacert "$(jq -r .caCert "$workdir/proxbase.json")" \
   -H "Authorization: PVEAPIToken=$TF_VAR_pve_api_token" \
   "${TF_VAR_pve_endpoint}api2/json/nodes" | jq -e '.data | length == 1'
 echo '::endgroup::'
 echo 'Repository bootstrap, retained token, API authentication, and automation SSH: **passed**.' >> "$GITHUB_STEP_SUMMARY"
+}
 
+template() {
 echo '::group::Prepare a Debian template with the guest agent'
 proxbase cp "$fixture/prepare-template.sh" trial:pve1:/tmp/prepare-template.sh
 proxbase ssh trial pve1 -- bash /tmp/prepare-template.sh
 echo '::endgroup::'
+}
 
+provision() {
 echo '::group::Provision through the repository Terraform configuration'
 mkdir "$workdir/terraform"
 cp "$repo"/terraform/*.tf "$workdir/terraform/"
-export TF_VAR_node_name=pve1 TF_VAR_template_vm_id=9001 TF_VAR_vm_name=connected-app
-export TF_VAR_vm_datastore_id=local TF_VAR_bridge=vmbr0
-export TF_VAR_ssh_public_key_path="$workdir/automation-key.pub"
 cd "$workdir/terraform"
 terraform init -no-color
-terraform apply -auto-approve -no-color
+if ! TF_LOG_PROVIDER=DEBUG TF_LOG_PATH="$workdir/provider.log" terraform apply -auto-approve -no-color; then
+  tail -100 "$workdir/provider.log"
+  return 1
+fi
 terraform plan -detailed-exitcode -no-color
 guest_ip=$(terraform output -json vm_ipv4_addresses | jq -er 'flatten | map(select(startswith("10.0.2."))) | first')
 cat >> "$workdir/ssh-config" <<EOF
@@ -86,7 +101,11 @@ EOF
 ssh -F "$workdir/ssh-config" trial-guest 'sudo cloud-init status --wait'
 echo '::endgroup::'
 echo 'Repository Terraform clone, cloud-init, guest agent, and guest SSH: **passed**.' >> "$GITHUB_STEP_SUMMARY"
+}
 
+app() {
+cd "$workdir/terraform"
+guest_ip=$(terraform output -json vm_ipv4_addresses | jq -er 'flatten | map(select(startswith("10.0.2."))) | first')
 python3 - <<'PY'
 import json
 import os
@@ -108,8 +127,18 @@ ssh -F "$workdir/ssh-config" trial-pve python3 - "$guest_ip" v2 "$record" read <
 terraform plan -detailed-exitcode -no-color
 echo '::endgroup::'
 echo 'Application v1 → v2 update with SQLite data retained through restart: **passed**.' >> "$GITHUB_STEP_SUMMARY"
+}
 
+destroy() {
+cd "$workdir/terraform"
 echo '::group::Remove the application VM through Terraform'
 terraform destroy -auto-approve -no-color
 test -z "$(terraform state list)"
 echo '::endgroup::'
+}
+
+case "${1:-all}" in
+  bootstrap|template|provision|app|destroy) "$1" ;;
+  all) bootstrap; template; provision; app; destroy ;;
+  *) echo "Unknown test phase: $1" >&2; exit 1 ;;
+esac

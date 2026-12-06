@@ -70,22 +70,52 @@ jobs:
           "$RUNNER_TEMP/ansible/bin/ansible-galaxy" collection install ansible.posix
           echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
 
-      - name: Bootstrap, provision, deploy, and update with persistent data
-        id: connected
-        run: bash proxmox/tests/proxbase/connected.sh
+      - name: Run repository bootstrap twice and test its credentials
+        id: bootstrap
+        run: bash proxmox/tests/proxbase/connected.sh bootstrap
+
+      - name: Prepare Debian template with the guest agent
+        id: template
+        run: bash proxmox/tests/proxbase/connected.sh template
+
+      - name: Provision the application VM with repository Terraform
+        id: provision
+        run: bash proxmox/tests/proxbase/connected.sh provision
+
+      - name: Deploy and update the application with persistent data
+        id: app
+        run: bash proxmox/tests/proxbase/connected.sh app
+
+      - name: Destroy the application VM with Terraform
+        id: destroy
+        run: bash proxmox/tests/proxbase/connected.sh destroy
+
+      - name: Collect Proxmox diagnostics on failure
+        if: failure()
+        run: |
+          proxbase cp proxmox/tests/proxbase/diagnose.sh trial:pve1:/tmp/diagnose.sh
+          proxbase ssh trial pve1 -- bash /tmp/diagnose.sh
 
       - name: Summarize trial
         if: always()
         env:
           PVE_RESULT: ${{ steps.pve.outcome }}
           API_RESULT: ${{ steps.api.outcome }}
-          CONNECTED_RESULT: ${{ steps.connected.outcome }}
+          BOOTSTRAP_RESULT: ${{ steps.bootstrap.outcome }}
+          TEMPLATE_RESULT: ${{ steps.template.outcome }}
+          PROVISION_RESULT: ${{ steps.provision.outcome }}
+          APP_RESULT: ${{ steps.app.outcome }}
+          DESTROY_RESULT: ${{ steps.destroy.outcome }}
         run: |
           {
             printf '\n| Check | Result |\n| --- | --- |\n'
             printf '| Proxmox creation | %s |\n' "$PVE_RESULT"
             printf '| API and SSH | %s |\n' "$API_RESULT"
-            printf '| Bootstrap → Terraform → application update | %s |\n' "$CONNECTED_RESULT"
+            printf '| Repository bootstrap | %s |\n' "$BOOTSTRAP_RESULT"
+            printf '| Debian template | %s |\n' "$TEMPLATE_RESULT"
+            printf '| Repository Terraform | %s |\n' "$PROVISION_RESULT"
+            printf '| Application update and persistent data | %s |\n' "$APP_RESULT"
+            printf '| Terraform destroy | %s |\n' "$DESTROY_RESULT"
             printf '\nUses a temporary secret store. Live 1Password, USB enrollment, external access, and backup recovery are separate scenarios.\n'
           } >> "$GITHUB_STEP_SUMMARY"
           df -h "$HOME"
