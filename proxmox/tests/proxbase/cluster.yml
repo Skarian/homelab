@@ -1,0 +1,15 @@
+apiVersion: proxbase.virtbase.com/v1alpha1
+kind: Cluster
+name: trial
+nodes:
+  count: 1
+  defaults:
+    cpus: 2
+    memory: 4G
+    nested: true
+    rootDisk:
+      size: 16G
+      filesystem: ext4
+    dataDisks: []
+access:
+  bindAddress: 127.0.0.1

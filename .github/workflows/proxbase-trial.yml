@@ -1,0 +1,111 @@
+name: Proxbase trial
+
+on:
+  push:
+    branches: [experiment/proxbase-actions]
+    paths:
+      - .github/workflows/proxbase-trial.yml
+      - proxmox/tests/proxbase/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proxbase-trial-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Record runner capabilities
+        run: |
+          uname -a
+          lscpu | grep -E 'Model name|CPU\(s\)|Virtualization|Hypervisor'
+          free -h
+          df -h "$HOME"
+          ls -l /dev/kvm
+          printf '## Proxbase trial\n\nRunner: `%s` / `%s`\n\n' "$RUNNER_OS" "$RUNNER_ARCH" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create disposable Proxmox node
+        id: pve
+        timeout-minutes: 20
+        uses: virtbase/proxbase@91b71286ff62482057c290d259747dabc584aabf # v0.4.2
+        with:
+          version: v0.4.2
+          name: trial
+          config: proxmox/tests/proxbase/cluster.yml
+          pve-version: "9.2-1"
+          golden: "false"
+          cache: "false"
+          template: "false"
+
+      - name: Check Proxmox API and SSH
+        id: api
+        env:
+          PVE_ENV: ${{ steps.pve.outputs.env-file }}
+        run: |
+          set -euo pipefail
+          source "$PVE_ENV"
+          proxbase status trial --check
+          curl -fsS --cacert "$PROXBASE_CA_CERT" \
+            -H "Authorization: PVEAPIToken=$PROXMOX_VE_API_TOKEN" \
+            "${PROXMOX_VE_ENDPOINT}api2/json/version" | jq -e .data.version
+          proxbase ssh trial pve1 -- pveversion
+          echo 'Proxmox API, token authentication, and SSH: **passed**.' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.14.0
+          terraform_wrapper: false
+
+      - name: Exercise real Terraform provider
+        id: terraform
+        timeout-minutes: 5
+        env:
+          PVE_ENV: ${{ steps.pve.outputs.env-file }}
+        run: bash proxmox/tests/proxbase/provider.sh
+
+      - name: Boot a guest inside Proxmox with KVM
+        id: guest
+        if: ${{ !cancelled() && steps.api.outcome == 'success' }}
+        timeout-minutes: 8
+        run: |
+          proxbase cp proxmox/tests/proxbase/guest.sh trial:pve1:/tmp/homelab-guest-test.sh
+          proxbase ssh trial pve1 -- bash /tmp/homelab-guest-test.sh
+          echo 'Guest Linux userspace boot with KVM enabled: **passed**.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarize trial
+        if: always()
+        env:
+          PVE_RESULT: ${{ steps.pve.outcome }}
+          API_RESULT: ${{ steps.api.outcome }}
+          TF_RESULT: ${{ steps.terraform.outcome }}
+          GUEST_RESULT: ${{ steps.guest.outcome }}
+        run: |
+          {
+            printf '\n| Check | Result |\n| --- | --- |\n'
+            printf '| Proxmox creation | %s |\n' "$PVE_RESULT"
+            printf '| API and SSH | %s |\n' "$API_RESULT"
+            printf '| Terraform create/update/refresh/destroy | %s |\n' "$TF_RESULT"
+            printf '| Nested guest boot | %s |\n' "$GUEST_RESULT"
+            printf '\nThis trial does not test our Ansible bootstrap, USB enrollment, application deployment, or backups.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          df -h "$HOME"
+
+      - name: Remove disposable cluster
+        if: always()
+        timeout-minutes: 2
+        run: |
+          if command -v proxbase >/dev/null; then
+            proxbase destroy trial --yes
+          fi
