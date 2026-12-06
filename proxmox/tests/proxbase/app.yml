@@ -43,6 +43,14 @@
         enabled: true
         daemon_reload: true
 
+    - name: Apply the new application version
+      ansible.builtin.meta: flush_handlers
+
+    - name: Wait for the application to listen
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8080
+
   handlers:
     - name: Restart application
       ansible.builtin.systemd_service:

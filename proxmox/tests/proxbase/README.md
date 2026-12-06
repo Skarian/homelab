@@ -5,8 +5,9 @@ Proxmox integration environment. It uses one disposable 4 GiB Proxmox node,
 Proxbase v0.4.2, Proxmox 9.2-1, and the repository's bpg provider version 0.91.0.
 
 The workflow runs on pushes to `experiment/proxbase-actions` that change the trial.
-It does not change `main`, deploy workloads, or connect to the homelab. No repository
-secrets, 1Password login, Tailscale enrollment, or paid runner are required.
+It only deploys disposable test workloads; it does not change `main` or connect to
+the homelab. No repository secrets, 1Password login, Tailscale enrollment, or paid
+runner are required.
 
 The connected test runs this flow:
 

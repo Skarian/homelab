@@ -101,6 +101,8 @@ Host trial-guest
   User debian
   ProxyJump trial-pve
 EOF
+ansible all -i trial-guest, -u debian --ssh-common-args "-F $workdir/ssh-config" \
+  -m ansible.builtin.wait_for_connection
 ssh -F "$workdir/ssh-config" trial-guest 'sudo cloud-init status --wait'
 echo '::endgroup::'
 echo 'Repository Terraform clone, cloud-init, guest agent, and guest SSH: **passed**.' >> "$GITHUB_STEP_SUMMARY"
