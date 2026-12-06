@@ -72,27 +72,35 @@
       register: role_list
       changed_when: false
 
-    - name: Determine if role exists
+    - name: Determine current and required role privileges
       ansible.builtin.set_fact:
-        role_exists: >-
+        pve_role_current: >-
           {{
             (role_list.stdout | from_json
             | selectattr('roleid', 'equalto', pve_role)
-            | list
-            | length) > 0
+            | first) | default({})
           }}
+        pve_role_privileges: >-
+          Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit
+          Pool.Allocate Sys.Audit Sys.Console Sys.Modify SDN.Use
+          VM.Allocate VM.Audit VM.Clone
+          VM.Config.CDROM VM.Config.Cloudinit VM.Config.CPU VM.Config.Disk VM.Config.HWType
+          VM.Config.Memory VM.Config.Network VM.Config.Options
+          VM.Migrate VM.PowerMgmt User.Modify
+          {{ 'VM.GuestAgent.Audit' if 'VM.GuestAgent.Audit' in role_list.stdout else 'VM.Monitor' }}
 
-    - name: Create role if missing
-      ansible.builtin.command: >
-        pveum role add {{ pve_role }} -privs
-        "Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit
-         Pool.Allocate Sys.Audit Sys.Console Sys.Modify SDN.Use
-         VM.Allocate VM.Audit VM.Clone
-         VM.Config.CDROM VM.Config.Cloudinit VM.Config.CPU VM.Config.Disk VM.Config.HWType
-         VM.Config.Memory VM.Config.Network VM.Config.Options
-         VM.Migrate VM.Monitor VM.PowerMgmt
-         User.Modify"
-      when: not role_exists
+    - name: Ensure role has the required privileges
+      ansible.builtin.command:
+        argv:
+          - pveum
+          - role
+          - "{{ 'modify' if pve_role_current else 'add' }}"
+          - "{{ pve_role }}"
+          - -privs
+          - "{{ pve_role_privileges.split() | join(' ') }}"
+      when: >-
+        (pve_role_current.get('privs', '').replace(',', ' ').split() | sort)
+        != (pve_role_privileges.split() | sort)
 
     - name: Check existing groups
       ansible.builtin.command: pveum group list --output-format json

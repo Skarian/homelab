@@ -2,8 +2,8 @@ import json
 import sys
 from urllib.request import Request, urlopen
 
-version, expected, operation = sys.argv[1:]
-url = 'http://127.0.0.1:8080/'
+host, version, expected, operation = sys.argv[1:]
+url = f'http://{host}:8080/'
 if operation == 'write':
     request = Request(url, data=json.dumps({'value': expected}).encode(),
                       headers={'Content-Type': 'application/json'}, method='POST')

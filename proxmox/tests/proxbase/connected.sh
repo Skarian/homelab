@@ -100,11 +100,11 @@ deploy=(ansible-playbook -i "$workdir/app-inventory.json" "$fixture/app.yml")
 record="persistent-record-$GITHUB_RUN_ID"
 echo '::group::Deploy application v1 and write a database record over HTTP'
 "${deploy[@]}" -e app_version=v1
-ssh -F "$workdir/ssh-config" trial-guest python3 - v1 "$record" write < "$fixture/check-app.py"
+ssh -F "$workdir/ssh-config" trial-pve python3 - "$guest_ip" v1 "$record" write < "$fixture/check-app.py"
 echo '::endgroup::'
 echo '::group::Deploy application v2 and read the same database record over HTTP'
 "${deploy[@]}" -e app_version=v2
-ssh -F "$workdir/ssh-config" trial-guest python3 - v2 "$record" read < "$fixture/check-app.py"
+ssh -F "$workdir/ssh-config" trial-pve python3 - "$guest_ip" v2 "$record" read < "$fixture/check-app.py"
 terraform plan -detailed-exitcode -no-color
 echo '::endgroup::'
 echo 'Application v1 → v2 update with SQLite data retained through restart: **passed**.' >> "$GITHUB_STEP_SUMMARY"
