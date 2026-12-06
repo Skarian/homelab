@@ -17,7 +17,7 @@ until qm guest cmd 9001 ping >/dev/null 2>&1; do
   qm status 9001 | grep -q running
   sleep 2
 done
-qm guest exec 9001 -- sh -c 'cloud-init status --wait && cloud-init clean --logs --machine-id' |
+qm guest exec 9001 -- sh -c 'cloud-init status --wait; ip address; systemctl is-enabled networking systemd-networkd qemu-guest-agent; cat /etc/network/interfaces /etc/network/interfaces.d/* /etc/netplan/* /etc/systemd/network/*; cloud-init clean --logs --machine-id' |
   python3 -c 'import json,sys; result=json.load(sys.stdin); print(result); sys.exit(result["exitcode"])'
 qm shutdown 9001
 qm set 9001 --delete cicustom

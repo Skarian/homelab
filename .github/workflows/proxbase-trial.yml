@@ -35,6 +35,13 @@ jobs:
           df -h "$HOME"
           printf '## Proxbase trial\n\nRunner: `%s` / `%s`\n\n' "$RUNNER_OS" "$RUNNER_ARCH" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Cache Proxmox installation images
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/proxbase
+          key: proxbase-${{ runner.os }}-${{ runner.arch }}-0.4.2-9.2-1-${{ hashFiles('proxmox/tests/proxbase/cluster.yml') }}
+          restore-keys: proxbase-${{ runner.os }}-${{ runner.arch }}-0.4.2-9.2-1
+
       - name: Create disposable Proxmox node
         id: pve
         uses: virtbase/proxbase@91b71286ff62482057c290d259747dabc584aabf # v0.4.2
@@ -43,6 +50,7 @@ jobs:
           name: trial
           config: proxmox/tests/proxbase/cluster.yml
           pve-version: "9.2-1"
+          cache: false # The cache above also keys on the node's disk configuration.
 
       - name: Check Proxmox API and SSH
         id: api
