@@ -20,9 +20,13 @@ The third check must pass to claim nested guest execution. API success alone doe
 not establish it. A missing KVM device or CPU feature is a failed trial, not a skip
 or an automatic fallback to a paid runner or software emulation.
 
-The trial disables image and live-cluster caches. Credentials and Terraform state
-remain on the disposable runner. Cleanup runs even after a test fails; the hosted
-runner is also discarded at the end. No disk images or credential files are uploaded.
+Guest console output streams to the job log. There is no custom boot deadline or
+step timeout; GitHub's standard job limit applies. Normal `terraform init` creates
+the test lockfile in its temporary directory for the pinned provider version.
+
+The trial uses Proxbase's default base-image caching. Live-cluster caching remains
+off by default. Credentials and Terraform state stay on the disposable runner.
+Cleanup runs even after a test fails; the hosted runner is discarded at the end.
 
 This establishes environment capability only. Our existing Ansible bootstrap,
 reusable USB enrollment, workload delivery, migrations, and backup recovery still

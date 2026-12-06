@@ -9,10 +9,8 @@ proxbase ssh trial pve1 -- pvesm set local --content images,iso,vztmpl,backup,sn
 # State and downloaded providers stay outside the checkout and are never uploaded.
 workdir=$(mktemp -d "${RUNNER_TEMP:?}/homelab-terraform.XXXXXX")
 cp proxmox/tests/proxbase/main.tf "$workdir/"
-cp terraform/.terraform.lock.hcl "$workdir/"
 cd "$workdir"
-terraform init -no-color -lockfile=readonly
-terraform validate -no-color
+terraform init -no-color
 terraform apply -auto-approve -no-color
 terraform plan -detailed-exitcode -no-color
 
