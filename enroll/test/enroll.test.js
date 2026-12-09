@@ -64,13 +64,15 @@ test('a host whose callback was lost can still enroll, retries reuse its key, an
   expect(JSON.stringify(hosts)).not.toContain(key)
 })
 
-test('verified enrollment retires the generation credential', async () => {
+test('a verified deployment records its commit and retires the generation credential', async () => {
   const nonce = nonceOf(await (await answer('HOMELAB-TEST-A')).text())
-  expect((await deploy('POST', '/retire/HOMELAB-TEST-A')).status).toBe(409)
+  expect((await deploy('POST', '/verified/HOMELAB-TEST-A', { commit: 'c1' })).status).toBe(409)
   await keys(nonce)
   expect((await call('POST', '/enroll/joined', nonce, { node_id: 'n1' })).status).toBe(200)
   expect((await call('POST', '/enroll/joined', nonce, { node_id: 'n2' })).status).toBe(409)
-  expect((await deploy('POST', '/retire/HOMELAB-TEST-A')).status).toBe(200)
+  expect((await deploy('POST', '/verified/HOMELAB-TEST-A', { commit: 'c1' })).status).toBe(200)
   expect((await keys(nonce)).status).toBe(401)
   expect((await call('GET', `/first-boot/${nonce}`)).status).toBe(404)
+  const hosts = await (await deploy('GET', '/hosts')).json()
+  expect(hosts.hosts['HOMELAB-TEST-A']).toMatchObject({ state: 'verified', verified_commit: 'c1', address: '100.64.0.1' })
 })

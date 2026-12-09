@@ -14,7 +14,7 @@ if ! echo "$sha256  $cache/$iso" | sha256sum -c --status; then
   curl -fL -o "$cache/$iso" "https://enterprise.proxmox.com/iso/$iso"
   echo "$sha256  $cache/$iso" | sha256sum -c -
 fi
-docker run --rm -e USB_TOKEN -e URL="$url" -e ISO="$iso" -e OUT="$(basename "$out")" \
+docker run --rm -e DEBIAN_FRONTEND=noninteractive -e USB_TOKEN -e URL="$url" -e ISO="$iso" -e OUT="$(basename "$out")" \
   -v "$cache:/in:ro" -v "$(dirname "$out"):/out" debian:trixie sh -euc '
     apt-get update -qq && apt-get install -qq -y curl >/dev/null
     curl -fsSLo /usr/share/keyrings/proxmox.gpg https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg
@@ -22,4 +22,4 @@ docker run --rm -e USB_TOKEN -e URL="$url" -e ISO="$iso" -e OUT="$(basename "$ou
       > /etc/apt/sources.list.d/pve.list
     apt-get update -qq && apt-get install -qq -y proxmox-auto-install-assistant xorriso >/dev/null
     proxmox-auto-install-assistant prepare-iso "/in/$ISO" --fetch-from http --url "$URL" \
-      --answer-auth-token "$USB_TOKEN" --output "/out/$OUT"'
+      --answer-auth-token "$USB_TOKEN" --tmp /tmp --output "/out/$OUT"'

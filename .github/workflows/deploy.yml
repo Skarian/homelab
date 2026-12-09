@@ -1,0 +1,68 @@
+name: Deploy
+
+# Merging to main, or a verified enrollment, deploys the declared lab. Only one
+# deployment runs at a time and an active one is never cancelled.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md"]
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: Why this deployment was requested
+        required: false
+
+permissions:
+  contents: read
+  id-token: write # Tailscale workload identity federation
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    env:
+      ENROLL_URL: https://enroll.skaria.cloud
+      DEPLOY_TOKEN: ${{ secrets.ENROLL_DEPLOY_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+      TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
+      TF_CLOUD_ORGANIZATION: ${{ vars.TF_CLOUD_ORGANIZATION }}
+      TF_IN_AUTOMATION: "true"
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.14.0
+          terraform_wrapper: false
+
+      - name: Install Ansible and Worker tooling
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install ansible-core
+          echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
+          npm ci --prefix enroll
+
+      - name: Deploy the enrollment Worker with the declared hosts
+        working-directory: enroll
+        run: >-
+          npx wrangler deploy --var "HOSTS:$(jq -c . ../hosts.json)"
+          --var "RECOVERY_SSH_KEY:${{ vars.RECOVERY_SSH_KEY }}"
+
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TAILSCALE_FEDERATED_CLIENT_ID }}
+          audience: ${{ vars.TAILSCALE_FEDERATED_AUDIENCE }}
+          tags: tag:ci
+
+      - name: Deploy the lab and report each host
+        run: scripts/deploy-lab.sh

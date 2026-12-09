@@ -22,7 +22,7 @@ export class Store extends DurableObject {
     const [, route, arg] = pathname.split('/')
     const handler = {
       'POST answer': this.answer, 'GET first-boot': this.firstBoot, 'POST enroll': this.enroll,
-      'GET hosts': this.deployer(this.hosts), 'POST retire': this.deployer(this.retire),
+      'GET hosts': this.deployer(this.hosts), 'POST verified': this.deployer(this.verified),
       'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
       'POST open': this.deployer(this.open),
     }[`${request.method} ${route}`]
@@ -177,13 +177,14 @@ ordering = "network-online"
     return Response.json({ open: Boolean(this.kv.get('open')), hosts })
   }
 
-  // Verified enrollment retires the install generation's nonce.
-  retire(request, serial) {
+  // A verified deployment records its commit and retires the install generation's nonce.
+  async verified(request, serial) {
+    const { commit } = await request.json()
     const record = this.kv.get(`host:${serial}`)
-    if (record?.state !== 'joined') return text('host has not joined', 409)
-    this.kv.delete(`nonce:${record.nonce}`)
+    if (!['joined', 'verified'].includes(record?.state)) return text('host has not joined', 409)
+    if (record.nonce) this.kv.delete(`nonce:${record.nonce}`)
     delete record.nonce
-    this.kv.put(`host:${serial}`, { ...record, state: 'verified' })
+    this.kv.put(`host:${serial}`, { ...record, state: 'verified', verified_commit: commit })
     return text('ok')
   }
 
