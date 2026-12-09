@@ -33,6 +33,8 @@ jobs:
       CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
       TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
       TF_CLOUD_ORGANIZATION: ${{ vars.TF_CLOUD_ORGANIZATION }}
+      RESTIC_PASSWORD: ${{ secrets.RESTIC_PASSWORD }}
+      RCLONE_DRIVE_CONFIG: ${{ secrets.RCLONE_DRIVE_CONFIG }}
       TF_IN_AUTOMATION: "true"
       WRANGLER_SEND_METRICS: "false"
     steps:

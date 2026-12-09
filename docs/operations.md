@@ -1,0 +1,91 @@
+# Operations
+
+How the implemented pieces are set up and used. Status and evidence live in the
+[architecture plan](architecture-plan.md#build-status).
+
+## One-time setup (not yet done)
+
+None of these accounts or credentials exist yet; nothing below has run against
+real services. Store each credential where its column says, never in Git.
+
+| Service | Create | Store as |
+| --- | --- | --- |
+| GitHub | Environment `production`, deployments from `main` only | (holds the secrets below) |
+| HCP Terraform | Organization, workspace `homelab` in **Local** execution mode, API token | var `TF_CLOUD_ORGANIZATION`, secret `TF_API_TOKEN` |
+| Cloudflare | API token: Workers Scripts and Routes edit, DNS edit on `skaria.cloud`, R2 edit; R2 bucket `homelab-recovery` | secret `CLOUDFLARE_API_TOKEN`, vars `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` |
+| Tailscale | Federated identity for this repo with tag `tag:ci`; OAuth client with `auth_keys` (tag `tag:homelab`) and device read for the Worker | vars `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE`; Worker secrets `TAILSCALE_CLIENT_ID`, `TAILSCALE_CLIENT_SECRET` |
+| GitHub token for the Worker | Fine-grained token, this repo, Actions read/write | Worker secret `GITHUB_TOKEN` |
+| Deploy token | `openssl rand -hex 32` | secret `ENROLL_DEPLOY_TOKEN` and Worker secret `DEPLOY_TOKEN` |
+| USB token | `openssl rand -hex 32`, kept on the computer that builds the USB | Worker secret `USB_TOKEN_SHA256` (its SHA-256) |
+| Google Drive | rclone remote named `gdrive` (`rclone config`, own OAuth client); restic password also kept in 1Password | secrets `RCLONE_DRIVE_CONFIG` (the config text), `RESTIC_PASSWORD` |
+| Recovery SSH key | Key pair kept offline or in 1Password | var `RECOVERY_SSH_KEY` (public key) |
+
+Worker secrets are set with `npx wrangler secret put NAME` in `enroll/`.
+
+Merge these into the existing tailnet policy instead of replacing it. Enrolled hosts
+get no grant of their own, so a host that joins cannot reach other machines. If the
+policy still has the default allow-all rule, it must be narrowed first.
+
+```jsonc
+"tagOwners": { "tag:homelab": ["autogroup:admin"], "tag:ci": ["autogroup:admin"] },
+"grants": [
+  { "src": ["autogroup:member"], "dst": ["tag:homelab"], "ip": ["*"] },
+  { "src": ["tag:ci"], "dst": ["tag:homelab"], "ip": ["22", "8006"] }
+],
+"ssh": [
+  { "action": "accept", "src": ["autogroup:member", "tag:ci"], "dst": ["tag:homelab"], "users": ["root"] }
+]
+```
+
+After the first Worker deploy, run `curl -X POST -H "Authorization: Bearer $DEPLOY_TOKEN"
+https://enroll.skaria.cloud/open` once. A new or restored store refuses installs until then.
+
+## USB image
+
+```bash
+USB_TOKEN=... enroll/build-iso.sh homelab-installer.iso   # needs Docker
+```
+
+It downloads the pinned Proxmox VE 9.2-1 ISO, verifies its checksum, and embeds the
+answer URL and USB token. Write it to a USB stick with any image writer. The image is a
+bearer credential: keep it private, and revoke it by changing `USB_TOKEN_SHA256`.
+
+## Onboarding a host
+
+Declare it in [`hosts.json`](../hosts.json) and merge:
+
+```json
+{ "pve1": { "serial": "<Dell service tag>", "generation": 1 } }
+```
+
+- `serial` is the DMI system serial (the Dell service tag). If it is unknown, boot the
+  USB: the Worker refuses the host and logs `refused unknown identity <serial>`
+  (`npx wrangler tail` in `enroll/`).
+- The OS disk defaults to `/dev/nvme0n1`, the OptiPlex Micro's M.2 slot. Other disks
+  are not touched. Override with an exact udev property, e.g.
+  `"disk": {"ID_SERIAL_SHORT": "..."}`. The installer takes the first match of a
+  filter, so the Worker refuses globs. Enrollment records every disk's model and
+  serial, so a reinstall can pin the serial.
+- `network` is optional (`cidr`, `gateway`, `dns`, `mac`); otherwise DHCP. Use a DHCP
+  reservation or a static address outside the pool.
+- Reinstalling requires `generation` + 1. A generation's answer is served once; a
+  failed or interrupted install also needs a new generation.
+
+Boot the USB and choose automated installation. The host installs, reboots from its
+disk, registers its SSH host keys and CA, joins Tailscale with a single-use key, and
+the Worker starts the deploy workflow. That workflow verifies the host, adds
+`<name>.skaria.cloud`, applies the declared configuration, and retires the install
+credential. Then `ssh root@<name>` works over Tailscale SSH. Over the LAN, the recovery
+key logs in as root.
+
+## Recovery
+
+- **Deploy from a laptop:** disable the Deploy workflow, wait for any running job to
+  finish, export the variables listed in `scripts/deploy-lab.sh`, join the tailnet,
+  run the script, then re-enable the workflow.
+- **Enrollment records:** each deployment saves an export to R2 (`enroll/`). Durable
+  Objects also keep 30 days of point-in-time recovery. To restore, POST the export to
+  `/import`, compare its generations with `hosts.json`, then POST `/open`.
+- **Terraform state:** HCP keeps history; each deployment also saves `terraform/` state
+  to R2.
+- **Application data:** restic snapshots, restored automatically into a guest without data.

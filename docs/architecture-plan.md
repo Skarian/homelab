@@ -34,6 +34,9 @@ Confirmed by the user:
 - Changes are declared in PRs (an agent may prepare them). Merging to main brings
   infrastructure and services to the declared state without routine manual
   commands, and the result reports which targets succeeded or remain incomplete.
+- Per-machine disk details (serials, udev properties) are not known in advance, and
+  the user cannot inspect the device to find them (2026-12-08). OS-disk selection
+  must work from a default policy.
 - Onboarding a machine means declaring it in Git and booting a reusable USB.
   Normal setup then finishes without console, dashboard, or laptop commands. A
   small enrollment service on Cloudflare Workers is acceptable. Replacing the USB
@@ -120,82 +123,46 @@ selects an immutable factory release through an update PR, auto-merged when
 eligible. Artifact format, bot, and exact contract remain open. No factory
 repository, workflow, or deployment exists yet.
 
-## Testing: connected Proxbase trial
+## Build status
 
-The trial lives in [`.github/workflows/proxbase-trial.yml`](../.github/workflows/proxbase-trial.yml)
-and [`proxmox/tests/proxbase/`](../proxmox/tests/proxbase/README.md). It runs on the
-`experiment/proxbase-actions` branch only.
+As of 2026-12-08 on PR #1. "Fixture" means GitHub-hosted runners with real Proxmox
+and installer media; no real account, lab network, or OptiPlex has been used.
 
-On one disposable Proxmox 9.2 node created by Proxbase on a standard `ubuntu-24.04` runner:
+| Step | Implemented | Proven | Outstanding |
+| --- | --- | --- | --- |
+| 1. PR CI | `integration.yml` and `enrollment.yml` on relevant PR paths, no secrets | [connected run](https://github.com/Skarian/homelab/actions/runs/48206142330) on a PR | — |
+| 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
+| 3. Installer handoff | Worker, USB build, first-boot service, QEMU/UEFI test | Worker failure cases (`npx vitest run`); ISO boot: ISO_EVIDENCE | Physical firmware boot order |
+| 4. External services | `deploy.yml`, `deploy-lab.sh`, HCP `cloud` block, DNS, R2 exports, per-host report | Nothing live | All accounts in [operations](operations.md#one-time-setup-not-yet-done); Tailscale SSH root/SFTP, state locking, fresh-runner state reuse |
+| 5. Factory and data | Sample-app backup/restore through restic and rclone | Local SFTP backend: backup, guest destroyed, fresh guest restored (RESTORE_EVIDENCE) | Factory repo and release; Google Drive OAuth; 1Password app secrets |
+| 6. Physical OptiPlex | Default NVMe policy; onboarding steps in operations | Virtual only | Service tag, network, recovery key; USB boot, disks, NICs, walk-away with USB inserted |
+| 7. Stateful move | Not implemented | — | See below |
 
-1. The repository bootstrap playbook runs twice. The second run must retain the
-   real API token it created; the token and the automation user's SSH must work.
-2. A Debian template with the guest agent is prepared (fixture setup).
-3. The unchanged repository Terraform clones and boots the VM with that token.
-   Cloud-init installs the SSH key; guest SSH works through the automation user.
-4. Ansible deploys app v1, which writes a SQLite record over HTTP; v2 is deployed,
-   the process restarts, and the same record is read back.
-5. Both refreshed Terraform plans report no changes; Terraform destroys the VM and
-   Proxbase removes the node.
+Proxbase findings that still apply: Proxmox 9 replaced `VM.Monitor` with
+`VM.GuestAgent.Audit`; Debian 12's `cloud-init clean --machine-id` breaks boot, so the
+template empties `/etc/machine-id`; the node needs a 64G root disk. The template
+now also drops SSH host keys so each clone's key exists only after it generates one.
 
-Only secret-store I/O is replaced (a temporary role instead of 1Password). The
-[passing connected run](https://github.com/Skarian/homelab/actions/runs/47708810665)
-took 11 min 9 s at commit `26d821c`. After removing feasibility-only steps, the same
-flow [passed again](https://github.com/Skarian/homelab/actions/runs/48196993152) in
-15 min 17 s at `380d090`. No custom job or boot timeouts are used.
+Step 7 limits: a second Proxbase node fits the runner's memory, but a Proxmox
+cluster shares VM IDs while the template (VM 9001) and guest disks use node-local
+storage, so the template must become per-node or shared storage must be chosen first.
+That is the pending cluster/storage decision. Until then, backup and restore into a
+guest on another node is the move path; it is proven only on one node. NAS, ARM, and
+GPU work were left alone.
 
-Issues the trial found and fixed:
-
-- Bootstrap used the wrong `authorized_key` module path; it now uses `ansible.posix`.
-- Proxmox 9 removed `VM.Monitor`; the bootstrap selects `VM.GuestAgent.Audit`
-  when available and reconciles an existing role's privileges.
-- Debian 12's `cloud-init clean --machine-id` deletes a file systemd needs during
-  boot; the template leaves `/etc/machine-id` empty instead.
-- The node needed a 64G root disk, and the image cache key now includes the node
-  configuration so disk changes get a fresh image.
-- Guest SSH and application readiness checks avoid startup races.
-  Failed runs print the guest boot console and Proxmox diagnostics.
-
-Coverage limits (truthful as of this run):
-
-| Area | Covered | Not covered |
-| --- | --- | --- |
-| Proxmox | Real x86 install, root and automation SSH; one API check verifies TLS | Our installer; Terraform TLS verification and SSH host verification |
-| Bootstrap and credentials | Real bootstrap twice, retained token, automation SSH | Live 1Password; recovery after a failed credential write |
-| Terraform | Repository config: clone, boot, two no-change plans, destroy | Remote state, more resource types, interrupted applies |
-| Guests | DHCP, guest agent IP, cloud-init, SSH | Reboots, upgrades, other operating systems |
-| Applications and data | Ansible-deployed HTTP app; SQLite record survives restart | Containers, factory, VM reboot, disk replacement, backup/restore |
-| Enrollment and access | Nothing | USB, Worker handoff, Tailscale, DNS, tunnels |
-| Scale and recovery | One node, normal operations | Migration, multi-node, failure recovery |
-| Delivery | Experiment-branch trigger | PR checks, merge deployment, factory updates, reporting |
-
-One passing run proves a working path; repeated-run reliability is not measured.
-The current provider sets `insecure = true`; Ansible and the trial SSH configuration
-disable host-key checking. The successful curl check does not establish verified
-identity for those other connections. Fix and test this before using live credentials.
-Physical USB boot, installer kernel, partitioning, OptiPlex NICs/disks, ARM, GPU
-passthrough, and real performance remain outside this x86 virtual fixture. The first
-real installation must check those before important data depends on it.
-
-Testing direction (proposals unless noted):
-
-- Keep one fast check entrypoint and one integration entrypoint. Never report
-  fake `pveum` responses or mocked providers as Proxmox integration; provider mocks
-  may supplement quick unit checks (they need Terraform 1.7+; the repo permits 1.5).
-- Prefer per-run Proxmox tokens (proposal below), testing use and cleanup. If stored
-  tokens remain, test recovery after Proxmox creates a token but the vault write fails.
-- Enrollment failure cases use Cloudflare's local Worker runtime with controlled replies.
-- Additional virtual nodes can cover migration, subject to measured runner resources.
-- The [Compose container fixture](../proxmox/dev/compose.yml) remains available.
-  To run it in Linux CI it would need optional OrbStack, optional `dev/.env`,
-  per-run passwords/keys with a fake vault, a pinned image, loopback-only ports,
-  and an API-only mode without the unconditional `/dev/kvm` mapping. Not implemented.
+The [Compose container fixture](../proxmox/dev/compose.yml) remains a local macOS aid.
 
 ## Proposals under discussion
 
 These are not decisions.
 
 ### Merge-driven deployment
+
+Implemented as [`deploy.yml`](../.github/workflows/deploy.yml) and
+[`scripts/deploy-lab.sh`](../scripts/deploy-lab.sh), not yet run against real
+services. The plan check refuses unlisted deletions (`ALLOW_DELETE` names them), and the
+job summary reports each host's enrollment state and whether the commit was verified;
+the Worker keeps each host's last verified commit.
 
 1. An agent edits declared configuration and opens a PR. PR checks run without lab
    credentials or access to the private lab network; describe expected downtime
@@ -218,16 +185,17 @@ interrupted migration. A Git revert does not reverse database changes. Scheduled
 can detect drift but are not continuous monitoring. Running applications must not
 depend on a runner.
 
-### Credentials: proposed simplification after the Opus workshop
+### Credentials (implemented and tested in the fixture)
 
-Use Tailscale SSH for humans and automation if the integration test proves the
-required root access and file transfers, using policy that allows unattended access.
-The runner then creates a separate Proxmox
-API token for that run and removes it on exit. Give it an expiry that covers the
-supported job lifetime, so a lost runner does not leave a permanent token. This
-removes the Proxmox-token-to-1Password write entirely. It also means the runner has
-host administration authority through SSH; a restricted API token does not reduce
-that authority. Keep app secrets and recovery credentials in 1Password.
+Each deployment creates its own Proxmox API token with a six-hour expiry (the
+GitHub-hosted job limit) and removes it on exit
+([`scripts/pve-token.sh`](../scripts/pve-token.sh)). Host configuration no longer
+creates tokens, and the 1Password token-writing roles are gone. The runner reaches
+hosts as root over SSH (Tailscale SSH in the lab), so it has host administration
+authority anyway; a restricted API token does not reduce that. Guests get an expiring
+per-run SSH key through the guest agent instead of a long-lived key. Keep app secrets
+and recovery credentials in 1Password. Live Tailscale SSH root access and Ansible
+file transfer remain unproven until the accounts exist.
 
 | Holder | Proposed access |
 | --- | --- |
@@ -245,64 +213,55 @@ account setup and recovery may require human authentication; normal deploys do n
 Document how to replace each long-lived credential. Masking alone does not make
 arbitrary logs or artifacts safe.
 
-Authenticate SSH using host keys obtained through the authenticated installer
-callback or first-boot registration; test that Tailscale SSH presents those keys.
-Fetch the Proxmox CA through that verified channel for Terraform TLS, with a matching
-API hostname. A CA without hostname validation is insufficient. The initial
-Terraform resources use only the API. Test bpg's own SSH when a resource needs it;
-do not add a second SSH port or key distribution system speculatively.
+SSH host keys and the Proxmox CA come from first-boot registration, authenticated by
+the install generation's nonce. Deployments use them with strict host-key checking and
+`https://<name>.skaria.cloud:8006/`, which matches the installer-issued certificate.
+Terraform trusts the CA through `SSL_CERT_FILE` (bpg has no CA option) and still
+checks the name. The fixture proves both rejections. That Tailscale SSH presents the
+registered `/etc/ssh` keys is expected from tailscaled but not yet observed. Terraform
+uses only the API.
 
-### Reusable USB enrollment (protocol still to prove)
+### Reusable USB enrollment (implemented; see build status for proof)
 
-Proposed service: `enroll.skaria.cloud`, with one SQLite-backed Durable Object for
-enrollment records. Deploy the approved host inventory with the Worker from main;
-Git remains the desired configuration and the record store tracks installation
-progress and authenticated host identity. Requires wired network and outbound internet.
+[`enroll/`](../enroll/) is a Worker at `enroll.skaria.cloud` with one SQLite-backed
+Durable Object. Git ([`hosts.json`](../hosts.json), deployed with the Worker from main)
+declares hosts; the store records consumed generations, host keys, CA, disks, and the
+Tailscale device. Requires wired network and outbound internet.
 
-1. Git declares a stable identity (Dell service tag initially), name, OS-disk selector,
-   network settings, and install generation. Resolve the selector against the
-   installer's reported disks; exactly one must match before returning its serial
-   in the answer. This lets a host declaration choose the OS disk without wiping
-   attached data disks. Reinstallation needs an explicit new generation in Git.
-2. The reusable USB authenticates over HTTPS with a revocable token. The Worker
-   checks the inventory and claims that generation atomically. The answer contains
-   a private per-attempt credential in the first-boot URL and installer callback.
-   It is a secret: answers, URLs, and fetched scripts cannot enter public logs or artifacts.
-3. The installer callback records SSH host keys. The first-boot hook installs a
-   persistent systemd enrollment task: it can register those same keys if the
-   callback was lost, then obtain a host-scoped Tailscale join key. The host joins
-   directly; no subnet router or existing lab machine is needed. Persist its
-   Tailscale identity and reuse the issued key across retries. Reconcile the recorded
-   device before replacing an expired key; never delete devices merely by name.
-4. The Worker records the authenticated device and requests a fixed workflow on main.
-   GitHub joins Tailscale independently, configures the host, uses a per-run API token,
-   applies Terraform/Ansible, and checks access and health before reporting ready.
+1. Git declares the DMI serial (Dell service tag), name, install generation, and
+   optionally network settings and an OS-disk override. The installer's request
+   carries DMI and NIC data but no disk list, and its single-disk filter silently
+   takes the first match (pve-installer `get_single_udev_index`). The Worker therefore
+   emits only exact udev filters, defaulting to `DEVNAME=/dev/nvme0n1` (the OptiPlex
+   Micro M.2 slot), and refuses globs. A machine with several NVMe disks needs a serial
+   override, which enrollment's disk report supplies for later generations.
+2. The USB sends its revocable token as `Authorization: Bearer` (pve-installer 9.2
+   `--answer-auth-token`). The Worker claims the generation synchronously before
+   answering, so concurrent or retried requests get 409. The answer carries the
+   generation nonce only in the first-boot URL; it is secret and stays out of logs.
+3. The first-boot hook installs a persistent systemd service. It registers host keys,
+   CA, and disks with the nonce and receives one single-use, pre-authorized
+   `tag:homelab` key; retries reuse it. The host joins Tailscale directly and reports
+   its node ID. The Worker checks the device's hostname and tag through the Tailscale
+   API, refuses a different device for the same record, and dispatches `deploy.yml` on
+   main. The native installer webhook is not used: first-boot registration alone
+   covers a lost callback, and an expired key needs a new generation.
+4. The deploy workflow joins Tailscale through GitHub federation, uses the recorded
+   address and keys, points `<name>.skaria.cloud` at the host, deploys, then records
+   the verified commit and retires the nonce.
 
-Separate destructive installation from resumable configuration. Serve the answer
-at most once per generation; subsequent installer requests are refused. If the
-answer response is lost or installation fails, a new generation in Git authorizes
-another attempt. First-boot configuration can retry with its scoped credential,
-which is retired after verified enrollment. Do not assume a missed callback means
-the disk was never installed. The ISO test must establish the native fetch behavior.
+A lost answer or failed install needs a new generation in Git; a missing callback
+never re-authorizes a wipe. The USB token proves possession, not hardware identity:
+a copied token plus a spoofed serial could claim a pending host. Enrolled hosts get no
+outbound tailnet grants, deployment uses the device the Worker verified, and a lost
+USB is revoked by changing its hash. The Worker dispatches only `deploy.yml` on `main`,
+although its GitHub token is repo-scoped. Cloudflare uses normal HTTPS validation.
+A new or restored store refuses installs until a person opens it, so missing or stale
+records never make declared hosts eligible again.
 
-The USB token proves possession, not hardware identity. A copied token plus spoofed
-public identifiers could claim a pending host. Restrict newly joined devices from
-accessing other lab machines, bind the deployment to the recorded Tailscale device,
-and revoke a lost USB. GitHub Actions write permission is repo-scoped, not restricted
-by GitHub to one workflow; the Worker itself must use a fixed workflow and ref.
-Use normal HTTPS certificate validation for Cloudflare, not a pinned leaf certificate.
-
-USB preparation: one documented command builds the image from a pinned Proxmox ISO,
-repository code, and a per-USB credential on the user's computer, using a container
-for the build tools if needed. Source and test images use disposable credentials;
-the real credential-bearing image stays local. Occasional ISO refresh is separate
-from onboarding each host. Keep a recovery SSH public key in the installer and its
-private key available offline or through 1Password.
-
-To prove before accepting: authenticated answer retrieval on the exact pinned ISO
-(`--answer-auth-token` support varies), callback and first-boot delivery, retry
-semantics, and booting the installed disk with the USB still inserted. Refusing a
-second wipe is not sufficient if the host then stays stuck in the installer.
+`enroll/build-iso.sh` builds the image with the pinned 9.2-1 ISO and the Proxmox
+assistant in a Debian container. The answer contains the recovery SSH public key for
+LAN access. Tests use disposable tokens; the real image stays on the user's computer.
 
 ### State and one-time setup
 
@@ -371,16 +330,16 @@ VLANs, tunnel failover, and advanced scheduling can wait. Each later design must
 explain its trigger, credentials, completion check, and recovery; no framework is
 needed to document these.
 
-## Existing prototype
+## Factory release contract: Home Lab side
 
-- [Proxmox bootstrap](../proxmox/playbooks/bootstrap-proxmox.yml): automation user,
-  SSH, sudoers, Proxmox role/ACLs, and API token; the secret store is a selectable role.
-- [1Password integration](1password.md): uses a service-account token from the local
-  CLI session and a shared PVE Root credential (not presumed to be the future model).
-- [Terraform](../terraform/main.tf): one VM cloned from a template; endpoint and token
-  are input variables. VM migration (`migrate`) is not enabled.
-- [Development container](../proxmox/dev/README.md): macOS/OrbStack Proxmox container.
-- No merge deployment, installer pipeline, guest image pipeline, or backup workflow exists.
+No factory repository, release artifact, or bot exists (checked 2026-12-08), so no
+factory integration was built or tested. The sample app shows the Home Lab half of
+the contract with ordinary Ansible: a version pinned in Git (`app_version`), a
+Terraform-provisioned guest, a persistent path (`/var/lib/homelab-probe`), an
+application-consistent backup, restore into an empty guest, and a health check
+(the HTTP record check). A factory release would add an immutable artifact digest,
+resource requirements, and secret references; Renovate or a factory workflow would
+open the version PR. 1Password read-only automation waits until factory has secrets.
 
 ## Proposed build sequence
 

@@ -3,7 +3,7 @@
 # host's Tailscale address, run deploy.sh, record the verified commit per host, and save
 # private recovery exports. Needs Tailscale access to tag:homelab and these variables:
 # ENROLL_URL DEPLOY_TOKEN CLOUDFLARE_API_TOKEN CLOUDFLARE_ZONE_ID
-# TF_TOKEN_app_terraform_io TF_CLOUD_ORGANIZATION
+# TF_TOKEN_app_terraform_io TF_CLOUD_ORGANIZATION RESTIC_PASSWORD RCLONE_DRIVE_CONFIG
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 export HOMELAB_WORKDIR=${HOMELAB_WORKDIR:-$(mktemp -d)}
@@ -44,8 +44,10 @@ printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$work/k
 read -r _ node _ < "$work/hosts.tsv"
 export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
 export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
+jq -n --arg p "$RESTIC_PASSWORD" --arg c "$RCLONE_DRIVE_CONFIG" \
+  '{backup_repository: "rclone:gdrive:homelab/probe", backup_password: $p, rclone_config: $c}' > "$work/backup.json"
 result=failed
-if "$repo/scripts/deploy.sh"; then result=verified; fi
+if "$repo/scripts/deploy.sh" -e "@$work/backup.json"; then result=verified; fi
 terraform -chdir="$repo/terraform" state pull > "$work/terraform.tfstate"
 save "terraform/$(date -u +%Y%m%dT%H%M%SZ).tfstate" "$work/terraform.tfstate"
 

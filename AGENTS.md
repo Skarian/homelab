@@ -28,3 +28,13 @@
 - Updated dev startup to prefer 1Password PVE Root and removed password echo.
 - Added `docs/1password.md` and reorganized documentation between `docs/` and `proxmox/README.md` for clear workflows.
 - Verified bootstrap idempotency on fresh dev environment (second run changed=0).
+
+## 2026-12-08 — Build sequence implementation (Opus)
+
+- Connected Proxbase test now runs on PRs through `scripts/deploy.sh`, with per-run
+  expiring API tokens, verified SSH host keys and Terraform TLS, and backup/restore.
+- Removed the 1Password token-writing roles and the Linux automation user.
+- Added the enrollment Worker (`enroll/`), USB image build, QEMU/UEFI install test,
+  deploy workflow, and `docs/operations.md`. External accounts are not set up yet.
+- The user cannot supply disk serials or touch devices: the OS disk defaults to
+  `/dev/nvme0n1` and the Worker refuses glob filters (installer takes first match).
