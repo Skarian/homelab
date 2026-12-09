@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# One phase of the connected Proxbase test per workflow step; phases share $workdir.
 set -euo pipefail
 repo=$PWD
 fixture="$repo/proxmox/tests/proxbase"
@@ -16,6 +17,10 @@ load_credentials() {
   TF_VAR_pve_api_token=$(jq -r .token "$workdir/credentials.json")
   TF_VAR_pve_endpoint=$(jq -r .endpoint "$workdir/credentials.json")
   echo "::add-mask::${TF_VAR_pve_api_token#*=}"
+}
+
+guest_ip() {
+  terraform output -json vm_ipv4_addresses | jq -er 'flatten | map(select(startswith("10.0.2."))) | first'
 }
 
 if [[ -f "$workdir/credentials.json" ]]; then load_credentials; fi
@@ -56,36 +61,32 @@ Host *
 ''')
 PY
 
-echo '::group::Run the repository bootstrap twice'
 bootstrap=(ansible-playbook -i "$workdir/inventory.json"
   -e "@$repo/proxmox/inventories/group_vars/proxmox.yml"
   -e "@$workdir/test-vars.json" "$repo/proxmox/playbooks/bootstrap-proxmox.yml")
 "${bootstrap[@]}"
 cp "$workdir/credentials.json" "$workdir/credentials-before.json"
 "${bootstrap[@]}"
+# The second run must keep the token it created, then both credentials must work.
 cmp "$workdir/credentials-before.json" "$workdir/credentials.json"
 ssh -F "$workdir/ssh-config" trial-pve 'test "$(id -un)" = terraform'
 load_credentials
 curl -fsS --cacert "$(jq -r .caCert "$workdir/proxbase.json")" \
   -H "Authorization: PVEAPIToken=$TF_VAR_pve_api_token" \
   "${TF_VAR_pve_endpoint}api2/json/nodes" | jq -e '.data | length == 1'
-echo '::endgroup::'
-echo 'Repository bootstrap, retained token, API authentication, and automation SSH: **passed**.' >> "$GITHUB_STEP_SUMMARY"
 }
 
 template() {
-echo '::group::Prepare a Debian template with the guest agent'
 proxbase cp "$fixture/prepare-template.sh" trial:pve1:/tmp/prepare-template.sh
 proxbase ssh trial pve1 -- bash /tmp/prepare-template.sh
-echo '::endgroup::'
 }
 
 provision() {
-echo '::group::Provision through the repository Terraform configuration'
 mkdir "$workdir/terraform"
 cp "$repo"/terraform/*.tf "$workdir/terraform/"
 cd "$workdir/terraform"
 terraform init -no-color
+# Record the guest's serial console; the workflow prints it only if a step fails.
 proxbase cp "$fixture/serial-console.py" trial:pve1:/tmp/serial-console.py
 proxbase ssh trial pve1 -- python3 /tmp/serial-console.py > "$workdir/guest-console.log" 2>&1 &
 console_pid=$!
@@ -93,57 +94,47 @@ trap 'kill "$console_pid" 2>/dev/null || true' EXIT
 terraform apply -auto-approve -no-color
 kill "$console_pid" 2>/dev/null || true
 trap - EXIT
-guest_ip=$(terraform output -json vm_ipv4_addresses | jq -er 'flatten | map(select(startswith("10.0.2."))) | first')
+ip=$(guest_ip)
 terraform plan -detailed-exitcode -no-color
 cat >> "$workdir/ssh-config" <<EOF
 Host trial-guest
-  HostName $guest_ip
+  HostName $ip
   User debian
   ProxyJump trial-pve
 EOF
 ansible all -i trial-guest, -u debian --ssh-common-args "-F $workdir/ssh-config" \
   -m ansible.builtin.wait_for_connection
 ssh -F "$workdir/ssh-config" trial-guest 'sudo cloud-init status --wait'
-echo '::endgroup::'
-echo 'Repository Terraform clone, cloud-init, guest agent, and guest SSH: **passed**.' >> "$GITHUB_STEP_SUMMARY"
 }
 
 app() {
 cd "$workdir/terraform"
-guest_ip=$(terraform output -json vm_ipv4_addresses | jq -er 'flatten | map(select(startswith("10.0.2."))) | first')
-python3 - <<'PY'
-import json
-import os
-from pathlib import Path
-work = Path(os.environ['CONNECTED_WORKDIR'])
-(work / 'app-inventory.json').write_text(json.dumps({'all': {'children': {'app': {'hosts': {
-    'trial-guest': {'ansible_user': 'debian', 'ansible_ssh_common_args': f'-F {work / "ssh-config"}'}
-}}}}}))
-PY
-deploy=(ansible-playbook -i "$workdir/app-inventory.json" "$fixture/app.yml")
+ip=$(guest_ip)
+cat > "$workdir/app-inventory.ini" <<EOF
+[app]
+trial-guest ansible_user=debian ansible_ssh_common_args="-F $workdir/ssh-config"
+EOF
+deploy=(ansible-playbook -i "$workdir/app-inventory.ini" "$fixture/app.yml")
+check=(ssh -F "$workdir/ssh-config" trial-pve python3 - "$ip")
 record="persistent-record-$GITHUB_RUN_ID"
 echo '::group::Deploy application v1 and write a database record over HTTP'
 "${deploy[@]}" -e app_version=v1
-ssh -F "$workdir/ssh-config" trial-pve python3 - "$guest_ip" v1 "$record" write < "$fixture/check-app.py"
+"${check[@]}" v1 "$record" write < "$fixture/check-app.py"
 echo '::endgroup::'
 echo '::group::Deploy application v2 and read the same database record over HTTP'
 "${deploy[@]}" -e app_version=v2
-ssh -F "$workdir/ssh-config" trial-pve python3 - "$guest_ip" v2 "$record" read < "$fixture/check-app.py"
-terraform plan -detailed-exitcode -no-color
+"${check[@]}" v2 "$record" read < "$fixture/check-app.py"
 echo '::endgroup::'
-echo 'Application v1 → v2 update with SQLite data retained through restart: **passed**.' >> "$GITHUB_STEP_SUMMARY"
+terraform plan -detailed-exitcode -no-color
 }
 
 destroy() {
 cd "$workdir/terraform"
-echo '::group::Remove the application VM through Terraform'
 terraform destroy -auto-approve -no-color
 test -z "$(terraform state list)"
-echo '::endgroup::'
 }
 
-case "${1:-all}" in
+case "${1:-}" in
   bootstrap|template|provision|app|destroy) "$1" ;;
-  all) bootstrap; template; provision; app; destroy ;;
-  *) echo "Unknown test phase: $1" >&2; exit 1 ;;
+  *) echo "Usage: $0 bootstrap|template|provision|app|destroy" >&2; exit 2 ;;
 esac

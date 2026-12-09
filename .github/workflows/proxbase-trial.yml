@@ -27,14 +27,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Record runner capabilities
-        run: |
-          uname -a
-          lscpu
-          free -h
-          df -h "$HOME"
-          printf '## Proxbase trial\n\nRunner: `%s` / `%s`\n\n' "$RUNNER_OS" "$RUNNER_ARCH" >> "$GITHUB_STEP_SUMMARY"
-
       - name: Cache Proxmox installation images
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -43,7 +35,6 @@ jobs:
           restore-keys: proxbase-${{ runner.os }}-${{ runner.arch }}-0.4.2-9.2-1
 
       - name: Create disposable Proxmox node
-        id: pve
         uses: virtbase/proxbase@91b71286ff62482057c290d259747dabc584aabf # v0.4.2
         with:
           version: v0.4.2
@@ -51,20 +42,6 @@ jobs:
           config: proxmox/tests/proxbase/cluster.yml
           pve-version: "9.2-1"
           cache: false # The cache above also keys on the node's disk configuration.
-
-      - name: Check Proxmox API and SSH
-        id: api
-        env:
-          PVE_ENV: ${{ steps.pve.outputs.env-file }}
-        run: |
-          set -euo pipefail
-          source "$PVE_ENV"
-          proxbase status trial --check
-          curl -fsS --cacert "$PROXBASE_CA_CERT" \
-            -H "Authorization: PVEAPIToken=$PROXMOX_VE_API_TOKEN" \
-            "${PROXMOX_VE_ENDPOINT}api2/json/version" | jq -e .data.version
-          proxbase ssh trial pve1 -- pveversion
-          echo 'Proxmox API, token authentication, and SSH: **passed**.' >> "$GITHUB_STEP_SUMMARY"
 
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
@@ -79,23 +56,18 @@ jobs:
           echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
 
       - name: Run repository bootstrap twice and test its credentials
-        id: bootstrap
         run: bash proxmox/tests/proxbase/connected.sh bootstrap
 
       - name: Prepare Debian template with the guest agent
-        id: template
         run: bash proxmox/tests/proxbase/connected.sh template
 
       - name: Provision the application VM with repository Terraform
-        id: provision
         run: bash proxmox/tests/proxbase/connected.sh provision
 
       - name: Deploy and update the application with persistent data
-        id: app
         run: bash proxmox/tests/proxbase/connected.sh app
 
       - name: Destroy the application VM with Terraform
-        id: destroy
         run: bash proxmox/tests/proxbase/connected.sh destroy
 
       - name: Collect Proxmox diagnostics on failure
@@ -106,30 +78,6 @@ jobs:
           fi
           proxbase cp proxmox/tests/proxbase/diagnose.sh trial:pve1:/tmp/diagnose.sh
           proxbase ssh trial pve1 -- bash /tmp/diagnose.sh
-
-      - name: Summarize trial
-        if: always()
-        env:
-          PVE_RESULT: ${{ steps.pve.outcome }}
-          API_RESULT: ${{ steps.api.outcome }}
-          BOOTSTRAP_RESULT: ${{ steps.bootstrap.outcome }}
-          TEMPLATE_RESULT: ${{ steps.template.outcome }}
-          PROVISION_RESULT: ${{ steps.provision.outcome }}
-          APP_RESULT: ${{ steps.app.outcome }}
-          DESTROY_RESULT: ${{ steps.destroy.outcome }}
-        run: |
-          {
-            printf '\n| Check | Result |\n| --- | --- |\n'
-            printf '| Proxmox creation | %s |\n' "$PVE_RESULT"
-            printf '| API and SSH | %s |\n' "$API_RESULT"
-            printf '| Repository bootstrap | %s |\n' "$BOOTSTRAP_RESULT"
-            printf '| Debian template | %s |\n' "$TEMPLATE_RESULT"
-            printf '| Repository Terraform | %s |\n' "$PROVISION_RESULT"
-            printf '| Application update and persistent data | %s |\n' "$APP_RESULT"
-            printf '| Terraform destroy | %s |\n' "$DESTROY_RESULT"
-            printf '\nUses a temporary secret store. Live 1Password, USB enrollment, external access, and backup recovery are separate scenarios.\n'
-          } >> "$GITHUB_STEP_SUMMARY"
-          df -h "$HOME"
 
       - name: Remove disposable cluster
         if: always()
