@@ -41,7 +41,7 @@ echo "$name $key" > "$work/guest_known_hosts"
 echo "expiry-time=\"$(date -u -d '+6 hours' +%Y%m%d%H%M)\" $(cat "$work/run-key.pub")" |
   node qm guest exec "$id" --pass-stdin 1 -- sh -c "'install -d -o debian -g debian -m 700 /home/debian/.ssh && cat > /home/debian/.ssh/authorized_keys && chown debian: /home/debian/.ssh/authorized_keys'" |
   jq -e '.exitcode == 0'
-cat > "$work/ssh_config" <<EOF
+cat > "$work/guest-ssh-config" <<EOF
 Host $name
   HostName $ip
   HostKeyAlias $name
@@ -50,7 +50,7 @@ Host $name
   IdentityFile $work/run-key
   UserKnownHostsFile $work/guest_known_hosts
 EOF
-cat "$HOMELAB_SSH_CONFIG" >> "$work/ssh_config"
+cat "$HOMELAB_SSH_CONFIG" >> "$work/guest-ssh-config"
 printf '[app]\n%s\n' "$name" > "$work/apps.ini"
-ANSIBLE_SSH_ARGS="-F $work/ssh_config" ansible-playbook -i "$work/apps.ini" \
+ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" ansible-playbook -i "$work/apps.ini" \
   "$repo/apps/probe/app.yml" "$@"

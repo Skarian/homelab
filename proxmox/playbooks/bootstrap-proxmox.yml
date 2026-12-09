@@ -7,14 +7,14 @@
     pve_user: terraform@pve
     pve_group: terraform-users
     pve_role: TerraformUser
-    template_vm_id: 9001
     vm_storage: "{{ lookup('env', 'PVE_VM_STORAGE') or 'local-lvm' }}"
 
   tasks:
     - name: Prepare the guest template
       ansible.builtin.script:
         cmd: ../prepare-template.sh {{ vm_storage }}
-        creates: /etc/pve/qemu-server/{{ template_vm_id }}.conf
+      register: template_prepare
+      changed_when: "'Created template 9001' in template_prepare.stdout"
 
     # Purpose: create a least-privilege role for Terraform and bind it to a group/user.
     - name: Check existing roles

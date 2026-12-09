@@ -35,8 +35,10 @@
             - dest: /etc/homelab-backup.env
               content: |
                 RESTIC_REPOSITORY={{ backup_repository }}
-                RESTIC_PASSWORD={{ backup_password }}
+                RESTIC_PASSWORD_FILE=/etc/homelab-restic-password
                 RCLONE_CONFIG=/etc/homelab-rclone.conf
+            - dest: /etc/homelab-restic-password
+              content: "{{ backup_password }}"
             - dest: /etc/homelab-rclone.conf
               content: "{{ rclone_config }}"
             - dest: /etc/homelab-rclone.known_hosts # for SSH-based remotes
@@ -54,7 +56,7 @@
                 [Service]
                 Type=oneshot
                 EnvironmentFile=/etc/homelab-backup.env
-                ExecStart=/usr/bin/python3 -c "import sqlite3; sqlite3.connect('/var/lib/homelab-probe/data.sqlite3').backup(sqlite3.connect('/var/backups/probe.sqlite3'))"
+                ExecStart=/usr/bin/python3 -c "import sqlite3; sqlite3.connect('file:/var/lib/homelab-probe/data.sqlite3?mode=ro', uri=True).backup(sqlite3.connect('/var/backups/probe.sqlite3'))"
                 ExecStart=/bin/sh -c 'restic cat config >/dev/null 2>&1 || restic init'
                 ExecStart=/usr/bin/restic backup --host probe /var/backups/probe.sqlite3
             - dest: /etc/systemd/system/homelab-backup.timer
@@ -65,17 +67,13 @@
                 [Install]
                 WantedBy=timers.target
 
-        - name: Enable the backup timer
-          ansible.builtin.systemd_service:
-            name: homelab-backup.timer
-            state: started
-            enabled: true
-            daemon_reload: true
-
         - name: Restore the latest backup into a guest without data
           ansible.builtin.shell: |
+            set -eu
             set -a; . /etc/homelab-backup.env
-            restic cat config >/dev/null 2>&1 && restic snapshots --host probe --latest 1 --json | grep -q '"id"' || exit 0
+            restic cat config >/dev/null 2>&1 || restic init
+            snapshots=$(restic snapshots --host probe --latest 1 --json)
+            printf '%s' "$snapshots" | grep -q '"id"' || exit 0
             restic restore latest --host probe --target / --include /var/backups/probe.sqlite3
             install -o debian -g debian -m 0644 /var/backups/probe.sqlite3 /var/lib/homelab-probe/data.sqlite3
             echo restored
@@ -83,6 +81,13 @@
             creates: /var/lib/homelab-probe/data.sqlite3
           register: restore
           changed_when: "'restored' in restore.stdout"
+
+        - name: Enable the backup timer
+          ansible.builtin.systemd_service:
+            name: homelab-backup.timer
+            state: started
+            enabled: true
+            daemon_reload: true
 
     - name: Install this application version
       ansible.builtin.template:

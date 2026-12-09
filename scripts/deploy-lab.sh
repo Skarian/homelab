@@ -21,7 +21,9 @@ enroll hosts > "$work/records.json"
 enroll export > "$work/enroll-export.json"
 save "enroll/$(date -u +%Y%m%dT%H%M%SZ).json" "$work/enroll-export.json"
 jq -e .open "$work/records.json" > /dev/null || echo "Enrollment is closed until restored records are confirmed." >> "$report"
-jq -r '.hosts | to_entries[] | select(.value.address) | [.key, .value.name, .value.address] | @tsv' \
+jq -r --slurpfile desired "$repo/hosts.json" '.hosts | to_entries[] | select(.value.address
+  and $desired[0][.value.name].serial == .key and $desired[0][.value.name].generation == .value.generation)
+  | [.key, .value.name, .value.address] | @tsv' \
   "$work/records.json" > "$work/hosts.tsv"
 if [[ ! -s $work/hosts.tsv ]]; then echo "No enrolled hosts; nothing to deploy." >> "$report"; exit 0; fi
 
@@ -41,7 +43,8 @@ while IFS=$'\t' read -r serial name address; do
 done < "$work/hosts.tsv"
 printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$work/known_hosts" >> "$work/ssh_config"
 
-read -r _ node _ < "$work/hosts.tsv"
+node=$(jq -r .node_name "$repo/terraform/deployment.auto.tfvars.json")
+cut -f2 "$work/hosts.tsv" | grep -Fxq "$node" || { echo "Waiting for declared application host $node" >> "$report"; exit 1; }
 export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
 export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
 jq -n --arg p "$RESTIC_PASSWORD" --arg c "$RCLONE_DRIVE_CONFIG" \

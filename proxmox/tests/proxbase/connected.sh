@@ -5,7 +5,7 @@ repo=$PWD
 fixture=$repo/proxmox/tests/proxbase
 workdir=$RUNNER_TEMP/homelab-connected
 export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=trial-pve
-export HOMELAB_SSH_CONFIG=$workdir/node-ssh-config HOMELAB_INVENTORY=$workdir/inventory.ini
+export HOMELAB_SSH_CONFIG=$workdir/ssh_config HOMELAB_INVENTORY=$workdir/inventory.ini
 export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
 export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local TF_VAR_vm_name=connected-app
 mkdir -p "$workdir"
@@ -83,16 +83,21 @@ ssh-keygen -q -t ed25519 -N '' -f "$workdir/backup-key"
 node 'mkdir -p /var/lib/homelab-backups && cat >> /root/.ssh/authorized_keys' < "$workdir/backup-key.pub"
 jq -n --arg ip "$node_ip" --rawfile key "$workdir/backup-key" \
   --arg known "$(node 'cat /etc/ssh/ssh_host_*_key.pub' | awk -v ip="$node_ip" '{print ip, $1, $2}')" '{
-    backup_repository: "rclone:node:/var/lib/homelab-backups/probe", backup_password: "test-only",
+    backup_repository: "rclone:node:/var/lib/homelab-backups/probe", backup_password: "test-only $HOME & space",
     rclone_known_hosts: $known,
     rclone_config: "[node]\ntype = sftp\nhost = \($ip)\nuser = root\nknown_hosts_file = /etc/homelab-rclone.known_hosts\nkey_pem = \($key | rtrimstr("\n") | gsub("\n"; "\\n"))\n"
   }' > "$workdir/backup-vars.json"
 "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
-ssh -F "$workdir/ssh_config" connected-app "sudo systemctl start homelab-backup.service || { sudo journalctl -u homelab-backup --no-pager; exit 1; }"
+ssh -F "$workdir/guest-ssh-config" connected-app "sudo systemctl start homelab-backup.service || { sudo journalctl -u homelab-backup --no-pager; exit 1; }"
 (
   pve_token trial-pve
   SSL_CERT_FILE=$workdir/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
 )
+# A failed restore must stop deployment before an empty application can start.
+if "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json" -e backup_password=wrong; then
+  echo 'Deployment accepted an unreadable backup repository' >&2; exit 1
+fi
+ssh -F "$workdir/guest-ssh-config" connected-app 'test ! -e /var/lib/homelab-probe/data.sqlite3'
 "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
 check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 tokens_gone

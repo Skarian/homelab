@@ -5,8 +5,8 @@ How the implemented pieces are set up and used. Status and evidence live in the
 
 ## One-time setup (not yet done)
 
-None of these accounts or credentials exist yet; nothing below has run against
-real services. Store each credential where its column says, never in Git.
+These deployment integrations are not configured; the live path has not run.
+Existing personal accounts can be used. Store credentials where listed, never in Git.
 
 | Service | Create | Store as |
 | --- | --- | --- |
@@ -58,6 +58,11 @@ Declare it in [`hosts.json`](../hosts.json) and merge:
 { "pve1": { "serial": "<Dell service tag>", "generation": 1 } }
 ```
 
+The sample application's host is declared in
+[`terraform/deployment.auto.tfvars.json`](../terraform/deployment.auto.tfvars.json).
+Adding another host does not move the application. Removed or superseded enrollment
+records are retained for recovery but are not deployment targets.
+
 - `serial` is the DMI system serial (the Dell service tag). If it is unknown, boot the
   USB: the Worker refuses the host and logs `refused unknown identity <serial>`
   (`npx wrangler tail` in `enroll/`).
@@ -89,3 +94,7 @@ key logs in as root.
 - **Terraform state:** HCP keeps history; each deployment also saves `terraform/` state
   to R2.
 - **Application data:** restic snapshots, restored automatically into a guest without data.
+  An unreadable repository stops deployment; it must not start an empty application.
+
+The live test still needs to prove Tailscale SSH root access, SFTP, and the guest
+ProxyJump connection, in addition to HCP locking, DNS, and Google Drive access.
