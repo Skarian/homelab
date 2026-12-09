@@ -67,7 +67,7 @@ check() { # name serial os-disk-serial port other-serial
   ! on "$4" "$vm/wrong_known_hosts" true 2> "$vm/ssh.err"
   grep 'Host key verification failed' "$vm/ssh.err"
   # Installed onto the declared NVMe disk; the SATA data disk keeps its contents.
-  test "$(on "$4" "$vm/known_hosts" 'lsblk -dno SERIAL "/dev/$(lsblk -no PKNAME "$(pvs --noheadings -o pv_name | tr -d " ")")"')" = "$3"
+  test "$(on "$4" "$vm/known_hosts" 'lsblk -dno SERIAL "/dev/$(lsblk -dno PKNAME "$(pvs --noheadings -o pv_name | tr -d " ")")"')" = "$3"
   test "$(head -c ${#marker} "$vm/data.raw")" = "$marker"
   # The host received its Tailscale key; the reusable USB credential stayed off the disk.
   test "$(on "$4" "$vm/known_hosts" cat /var/lib/homelab-enroll/authkey)" = \
