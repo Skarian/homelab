@@ -16,6 +16,7 @@ npx wrangler dev --ip 127.0.0.1 --port 8787 --var "HOSTS:$(jq -c . test/hosts.js
   --var DEPLOY_TOKEN:deploy-test-token --var "RECOVERY_SSH_KEY:$(cat "$work/recovery.pub")" \
   --var PUBLIC_URL:http://10.0.2.2:8787 --var FAKE_TAILSCALE:1 > "$work/worker.log" 2>&1 &
 until api open -X POST; do sleep 1; done
+tail -f "$work/worker.log" | grep --line-buffered -v '^\s*$' &
 
 USB_TOKEN=$usb_token ./build-iso.sh "$work/enroll.iso" http://10.0.2.2:8787/answer
 

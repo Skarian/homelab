@@ -56,9 +56,9 @@ jobs:
         run: bash enroll/iso-test.sh
 
       - name: Capture installer screens on failure
-        if: failure()
+        if: failure() || cancelled()
         run: |
-          cat "$RUNNER_TEMP/homelab-iso/worker.log" || true
+          tail -n 20 "$RUNNER_TEMP"/homelab-iso/*/qemu.log || true
           for monitor in "$RUNNER_TEMP"/homelab-iso/*/monitor; do
             python3 -c 'import socket, sys, time
           s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
@@ -66,7 +66,7 @@ jobs:
           done
 
       - name: Upload installer screens on failure
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: installer-screens
