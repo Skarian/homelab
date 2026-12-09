@@ -134,7 +134,7 @@ and installer media; no real account, lab network, or OptiPlex has been used.
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
 | 3. Installer handoff | Worker, USB build, first-boot service, QEMU/UEFI test | Worker failure cases (`npx vitest run`); ISO boot: ISO_EVIDENCE | Physical firmware boot order |
 | 4. External services | `deploy.yml`, `deploy-lab.sh`, HCP `cloud` block, DNS, R2 exports, per-host report | Nothing live | All accounts in [operations](operations.md#one-time-setup-not-yet-done); Tailscale SSH root/SFTP, state locking, fresh-runner state reuse |
-| 5. Factory and data | Sample-app backup/restore through restic and rclone | Local SFTP backend: backup, guest destroyed, fresh guest restored (RESTORE_EVIDENCE) | Factory repo and release; Google Drive OAuth; 1Password app secrets |
+| 5. Factory and data | Sample-app backup/restore through restic and rclone | Local SFTP backend: backup, guest destroyed, fresh guest restored ([run](https://github.com/Skarian/homelab/actions/runs/48211863282)) | Factory repo and release; Google Drive OAuth; 1Password app secrets |
 | 6. Physical OptiPlex | Default NVMe policy; onboarding steps in operations | Virtual only | Service tag, network, recovery key; USB boot, disks, NICs, walk-away with USB inserted |
 | 7. Stateful move | Not implemented | — | See below |
 

@@ -5,7 +5,7 @@ const call = (method, path, token, body) => exports.default.fetch(`http://enroll
   method, headers: { Authorization: `Bearer ${token}` }, body: body && JSON.stringify(body),
 })
 const deploy = (method, path, body) => call(method, path, 'deploy-test-token', body)
-const answer = (serial, token = 'usb-test-token') => call('POST', '/answer', token, { sysinfo: { dmi: { system: { serial } } } })
+const answer = (serial, token = 'usb-test-token') => call('POST', '/answer', token, { $schema: { version: '1.0' }, dmi: { system: { serial } }, network_interfaces: [] })
 const nonceOf = answerText => answerText.match(/first-boot\/([0-9a-f]+)"/)[1]
 const keys = (nonce, host_keys = 'ssh-ed25519 AAAAHOST root@alpha\n') =>
   call('POST', '/enroll/keys', nonce, { host_keys, ca: 'CA', disks: [] })

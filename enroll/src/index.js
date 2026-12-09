@@ -32,12 +32,12 @@ export class Store extends DurableObject {
   // Sync KV calls between awaits are atomic: no other request runs in between.
   async answer(request) {
     const token = await sha256(bearer(request))
-    const { sysinfo } = await request.json()
+    const { dmi } = await request.json() // pve-installer flattens its system info
     const nonce = secret()
     const nonceHash = await sha256(nonce)
     if (!this.kv.get('open')) return text('enrollment closed until records are restored', 503)
     if (!this.env.USB_TOKEN_SHA256 || token !== this.env.USB_TOKEN_SHA256) return text('bad installer token', 401)
-    const serial = sysinfo?.dmi?.system?.serial
+    const serial = dmi?.system?.serial
     const [name, host] = Object.entries(JSON.parse(this.env.HOSTS ?? '{}')).find(([, h]) => h.serial === serial) ?? []
     if (!host) {
       console.log(`refused unknown identity ${serial}`)
