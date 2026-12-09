@@ -88,7 +88,7 @@ jq -n --arg ip "$node_ip" --rawfile key "$workdir/backup-key" \
     rclone_config: "[node]\ntype = sftp\nhost = \($ip)\nuser = root\nknown_hosts_file = /etc/homelab-rclone.known_hosts\nkey_pem = \($key | rtrimstr("\n") | gsub("\n"; "\\n"))\n"
   }' > "$workdir/backup-vars.json"
 "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
-ssh -F "$workdir/ssh_config" connected-app sudo systemctl start homelab-backup.service
+ssh -F "$workdir/ssh_config" connected-app "sudo systemctl start homelab-backup.service || { sudo journalctl -u homelab-backup --no-pager; exit 1; }"
 (
   pve_token trial-pve
   SSL_CERT_FILE=$workdir/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
