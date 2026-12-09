@@ -2,139 +2,90 @@
 # One phase of the connected Proxbase test per workflow step; phases share $workdir.
 set -euo pipefail
 repo=$PWD
-fixture="$repo/proxmox/tests/proxbase"
-workdir="$RUNNER_TEMP/homelab-connected"
+fixture=$repo/proxmox/tests/proxbase
+workdir=$RUNNER_TEMP/homelab-connected
+export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=trial-pve
+export HOMELAB_SSH_CONFIG=$workdir/node-ssh-config HOMELAB_INVENTORY=$workdir/inventory.ini
+export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
+export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local TF_VAR_vm_name=connected-app
 mkdir -p "$workdir"
-export CONNECTED_WORKDIR="$workdir"
-export ANSIBLE_CONFIG="$repo/proxmox/ansible.cfg"
-export ANSIBLE_ROLES_PATH="$fixture/roles:$repo/proxmox/roles"
-export TF_VAR_node_name=pve1 TF_VAR_template_vm_id=9001 TF_VAR_vm_name=connected-app
-export TF_VAR_vm_datastore_id=local TF_VAR_bridge=vmbr0
-export TF_VAR_ssh_public_key_path="$workdir/automation-key.pub"
+source "$repo/scripts/pve-token.sh"
+node() { ssh -F "$HOMELAB_SSH_CONFIG" trial-pve "$@"; }
+tokens_gone() { node pveum user token list terraform@pve --output-format json | jq -e 'length == 0'; }
+check_app() { node python3 - "$(terraform -chdir="$TF_DIR" output -json guest | jq -r .ip)" "$@" < "$fixture/check-app.py"; }
 
-load_credentials() {
-  export TF_VAR_pve_api_token TF_VAR_pve_endpoint
-  TF_VAR_pve_api_token=$(jq -r .token "$workdir/credentials.json")
-  TF_VAR_pve_endpoint=$(jq -r .endpoint "$workdir/credentials.json")
-  echo "::add-mask::${TF_VAR_pve_api_token#*=}"
-}
-
-guest_ip() {
-  terraform output -json vm_ipv4_addresses | jq -er 'flatten | map(select(startswith("10.0.2."))) | first'
-}
-
-if [[ -f "$workdir/credentials.json" ]]; then load_credentials; fi
-
-bootstrap() {
+# Trust comes from the fixture: Proxbase pins each node's host key when it installs it
+# and exports the cluster CA over that verified connection.
 proxbase env trial --format json > "$workdir/proxbase.json"
-ssh-keygen -q -t ed25519 -N '' -f "$workdir/automation-key"
+export TF_VAR_pve_endpoint
+TF_VAR_pve_endpoint=$(jq -r .endpoint "$workdir/proxbase.json")
 
-python3 - <<'PY'
-import json
-import os
-from pathlib import Path
-
-work = Path(os.environ['CONNECTED_WORKDIR'])
-env = json.loads((work / 'proxbase.json').read_text())
-node = env['nodes'][0]
-inventory = {'all': {'children': {'proxmox': {'hosts': {'pve1': {
-    'ansible_host': node['sshHost'], 'ansible_port': node['sshPort'],
-    'ansible_user': 'root', 'ansible_ssh_private_key_file': env['sshKey'],
-    'pve_endpoint': env['endpoint'],
-}}}}}}
-(work / 'inventory.json').write_text(json.dumps(inventory))
-(work / 'test-vars.json').write_text(json.dumps({
-    'bootstrap_secrets_role': 'test_secrets',
-    'bootstrap_public_key_path': str(work / 'automation-key.pub'),
-    'bootstrap_credentials_path': str(work / 'credentials.json'),
-}))
-(work / 'ssh-config').write_text(f'''
-Host trial-pve
-  HostName {node['sshHost']}
-  Port {node['sshPort']}
-  User terraform
+deploy() {
+proxbase ssh trial pve1 -- true # writes Proxbase's pinned known_hosts
+jq -r '"Host trial-pve\n  HostName 127.0.0.1\n  Port \(.nodes[0].sshPort)\n  User root\n  IdentityFile \(.sshKey)"' \
+  "$workdir/proxbase.json" > "$HOMELAB_SSH_CONFIG"
+cat >> "$HOMELAB_SSH_CONFIG" <<EOF
 Host *
-  IdentityFile {work / 'automation-key'}
   IdentitiesOnly yes
-  StrictHostKeyChecking no
-  UserKnownHostsFile /dev/null
-''')
-PY
+  StrictHostKeyChecking yes
+  UserKnownHostsFile ${XDG_DATA_HOME:-$HOME/.local/share}/proxbase/clusters/trial/run/known_hosts
+EOF
+cp "$(jq -r .caCert "$workdir/proxbase.json")" "$PVE_CA_FILE"
+printf '[proxmox]\npve1 ansible_host=trial-pve ansible_user=root\n' > "$HOMELAB_INVENTORY"
+mkdir "$TF_DIR"
+cp "$repo"/terraform/{main,provider,versions}.tf "$TF_DIR/" # local state instead of HCP
 
-bootstrap=(ansible-playbook -i "$workdir/inventory.json"
-  -e "@$repo/proxmox/inventories/group_vars/proxmox.yml"
-  -e "@$workdir/test-vars.json" "$repo/proxmox/playbooks/bootstrap-proxmox.yml")
-"${bootstrap[@]}"
-cp "$workdir/credentials.json" "$workdir/credentials-before.json"
-"${bootstrap[@]}"
-# The second run must keep the token it created, then both credentials must work.
-cmp "$workdir/credentials-before.json" "$workdir/credentials.json"
-ssh -F "$workdir/ssh-config" trial-pve 'test "$(id -un)" = terraform'
-load_credentials
-curl -fsS --cacert "$(jq -r .caCert "$workdir/proxbase.json")" \
-  -H "Authorization: PVEAPIToken=$TF_VAR_pve_api_token" \
-  "${TF_VAR_pve_endpoint}api2/json/nodes" | jq -e '.data | length == 1'
-}
+echo '::group::Reject a node presenting a different SSH host key'
+ssh-keygen -q -t ed25519 -N '' -f "$workdir/impostor"
+port=$(jq -r '.nodes[0].sshPort' "$workdir/proxbase.json")
+echo "[127.0.0.1]:$port $(cut -d' ' -f1,2 "$workdir/impostor.pub")" > "$workdir/impostor_known_hosts"
+! node -o UserKnownHostsFile="$workdir/impostor_known_hosts" true 2> "$workdir/ssh.err"
+grep 'Host key verification failed' "$workdir/ssh.err"
+echo '::endgroup::'
 
-template() {
-proxbase cp "$fixture/prepare-template.sh" trial:pve1:/tmp/prepare-template.sh
-proxbase ssh trial pve1 -- bash /tmp/prepare-template.sh
-}
-
-provision() {
-mkdir "$workdir/terraform"
-cp "$repo"/terraform/*.tf "$workdir/terraform/"
-cd "$workdir/terraform"
-terraform init -no-color
 # Record the guest's serial console; the workflow prints it only if a step fails.
 proxbase cp "$fixture/serial-console.py" trial:pve1:/tmp/serial-console.py
 proxbase ssh trial pve1 -- python3 /tmp/serial-console.py > "$workdir/guest-console.log" 2>&1 &
 console_pid=$!
-trap 'kill "$console_pid" 2>/dev/null || true' EXIT
-terraform apply -auto-approve -no-color
+"$repo/scripts/deploy.sh" -e app_version=v1
 kill "$console_pid" 2>/dev/null || true
-trap - EXIT
-ip=$(guest_ip)
-terraform plan -detailed-exitcode -no-color
-cat >> "$workdir/ssh-config" <<EOF
-Host trial-guest
-  HostName $ip
-  User debian
-  ProxyJump trial-pve
-EOF
-ansible all -i trial-guest, -u debian --ssh-common-args "-F $workdir/ssh-config" \
-  -m ansible.builtin.wait_for_connection
-ssh -F "$workdir/ssh-config" trial-guest 'sudo cloud-init status --wait'
+check_app v1 "persistent-record-$GITHUB_RUN_ID" write
+tokens_gone
+
+echo '::group::Reject an API certificate from an untrusted CA or for another name'
+(
+  pve_token trial-pve
+  cd "$TF_DIR"
+  ! SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt terraform plan -no-color 2> "$workdir/tls.err"
+  grep 'certificate signed by unknown authority' "$workdir/tls.err"
+  echo "127.0.0.1 impostor.invalid" | sudo tee -a /etc/hosts
+  ! SSL_CERT_FILE=$workdir/ca-bundle.pem TF_VAR_pve_endpoint=${TF_VAR_pve_endpoint/127.0.0.1/impostor.invalid} \
+    terraform plan -no-color 2> "$workdir/tls.err"
+  grep 'certificate is valid for' "$workdir/tls.err"
+)
+echo '::endgroup::'
 }
 
-app() {
-cd "$workdir/terraform"
-ip=$(guest_ip)
-cat > "$workdir/app-inventory.ini" <<EOF
-[app]
-trial-guest ansible_user=debian ansible_ssh_common_args="-F $workdir/ssh-config"
-EOF
-deploy=(ansible-playbook -i "$workdir/app-inventory.ini" "$fixture/app.yml")
-check=(ssh -F "$workdir/ssh-config" trial-pve python3 - "$ip")
-record="persistent-record-$GITHUB_RUN_ID"
-echo '::group::Deploy application v1 and write a database record over HTTP'
-"${deploy[@]}" -e app_version=v1
-"${check[@]}" v1 "$record" write < "$fixture/check-app.py"
-echo '::endgroup::'
-echo '::group::Deploy application v2 and read the same database record over HTTP'
-"${deploy[@]}" -e app_version=v2
-"${check[@]}" v2 "$record" read < "$fixture/check-app.py"
-echo '::endgroup::'
-terraform plan -detailed-exitcode -no-color
+update() {
+# A second deployment must leave host configuration and infrastructure unchanged.
+"$repo/scripts/deploy.sh" -e app_version=v2 | tee "$workdir/update.log"
+grep -E '^pve1 +: .* changed=0 ' "$workdir/update.log"
+grep 'No changes. Your infrastructure matches the configuration.' "$workdir/update.log"
+check_app v2 "persistent-record-$GITHUB_RUN_ID" read
+tokens_gone
 }
 
 destroy() {
-cd "$workdir/terraform"
-terraform destroy -auto-approve -no-color
-test -z "$(terraform state list)"
+(
+  pve_token trial-pve
+  export SSL_CERT_FILE=$workdir/ca-bundle.pem
+  terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
+  test -z "$(terraform -chdir="$TF_DIR" state list)"
+)
+tokens_gone
 }
 
 case "${1:-}" in
-  bootstrap|template|provision|app|destroy) "$1" ;;
-  *) echo "Usage: $0 bootstrap|template|provision|app|destroy" >&2; exit 2 ;;
+  deploy|update|destroy) "$1" ;;
+  *) echo "Usage: $0 deploy|update|destroy" >&2; exit 2 ;;
 esac

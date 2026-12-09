@@ -1,8 +1,10 @@
 ---
-- name: Deploy the persistent test application
+- name: Deploy the sample application with persistent data
   hosts: app
   become: true
   gather_facts: false
+  vars:
+    app_version: v1
   tasks:
     - name: Create application and data directories
       ansible.builtin.file:

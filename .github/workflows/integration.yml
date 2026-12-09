@@ -1,23 +1,22 @@
-name: Proxbase trial
+name: Proxmox integration
 
+# Public PR checks: a disposable Proxmox node on the runner, no repository secrets.
 on:
-  push:
-    branches: [experiment/proxbase-actions]
+  pull_request:
     paths:
-      - .github/workflows/proxbase-trial.yml
-      - proxmox/tests/proxbase/**
-      - proxmox/playbooks/**
-      - proxmox/roles/**
-      - proxmox/inventories/group_vars/**
-      - proxmox/ansible.cfg
+      - .github/workflows/integration.yml
+      - apps/**
+      - proxmox/**
+      - scripts/**
       - terraform/**
+      - "!proxmox/**/*.md"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  trial:
+  connected:
     runs-on: ubuntu-24.04
     env:
       TF_IN_AUTOMATION: "true"
@@ -52,20 +51,13 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/ansible"
           "$RUNNER_TEMP/ansible/bin/pip" install ansible-core
-          "$RUNNER_TEMP/ansible/bin/ansible-galaxy" collection install ansible.posix
           echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
 
-      - name: Run repository bootstrap twice and test its credentials
-        run: bash proxmox/tests/proxbase/connected.sh bootstrap
+      - name: Deploy with verified identities and a per-run API token
+        run: bash proxmox/tests/proxbase/connected.sh deploy
 
-      - name: Prepare Debian template with the guest agent
-        run: bash proxmox/tests/proxbase/connected.sh template
-
-      - name: Provision the application VM with repository Terraform
-        run: bash proxmox/tests/proxbase/connected.sh provision
-
-      - name: Deploy and update the application with persistent data
-        run: bash proxmox/tests/proxbase/connected.sh app
+      - name: Redeploy without changes and update the application with its data
+        run: bash proxmox/tests/proxbase/connected.sh update
 
       - name: Destroy the application VM with Terraform
         run: bash proxmox/tests/proxbase/connected.sh destroy

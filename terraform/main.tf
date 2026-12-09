@@ -1,12 +1,22 @@
-variable "node_name"       { type = string } # e.g. "pve"
-variable "template_vm_id"  { type = number } # e.g. 9001
-variable "vm_name"         { type = string } # e.g. "debian-test-01"
-variable "vm_datastore_id" { type = string } # e.g. "local-lvm" or your ZFS pool storage ID
-variable "bridge"          { type = string } # e.g. "vmbr0"
-
-variable "ssh_public_key_path" {
-  type        = string
-  description = "Path to your SSH public key, e.g. ~/.ssh/id_ed25519.pub"
+variable "node_name" {
+  type    = string
+  default = "pve1"
+}
+variable "template_vm_id" {
+  type    = number
+  default = 9001 # proxmox/prepare-template.sh
+}
+variable "vm_name" {
+  type    = string
+  default = "probe"
+}
+variable "vm_datastore_id" {
+  type    = string
+  default = "local-lvm"
+}
+variable "bridge" {
+  type    = string
+  default = "vmbr0"
 }
 
 resource "proxmox_virtual_environment_vm" "debian" {
@@ -70,13 +80,17 @@ resource "proxmox_virtual_environment_vm" "debian" {
       }
     }
 
+    # Deployments add an expiring per-run SSH key through the guest agent.
     user_account {
       username = "debian"
-      keys     = [trimspace(file(var.ssh_public_key_path))]
     }
   }
 }
 
-output "vm_ipv4_addresses" {
-  value = proxmox_virtual_environment_vm.debian.ipv4_addresses
+output "guest" {
+  value = {
+    id   = proxmox_virtual_environment_vm.debian.vm_id
+    name = var.vm_name
+    ip   = [for ip in flatten(proxmox_virtual_environment_vm.debian.ipv4_addresses) : ip if ip != "127.0.0.1"][0]
+  }
 }
