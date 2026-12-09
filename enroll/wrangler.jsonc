@@ -1,0 +1,19 @@
+// Deployed from main by .github/workflows/deploy.yml, which supplies HOSTS from
+// hosts.json and RECOVERY_SSH_KEY. Secrets: USB_TOKEN_SHA256, DEPLOY_TOKEN,
+// TAILSCALE_CLIENT_ID, TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN (Actions write on this repo).
+{
+  "name": "homelab-enroll",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "routes": [{ "pattern": "enroll.skaria.cloud", "custom_domain": true }],
+  "rules": [{ "type": "Text", "globs": ["**/*.sh"] }],
+  "durable_objects": { "bindings": [{ "name": "STORE", "class_name": "Store" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Store"] }],
+  "vars": {
+    "PUBLIC_URL": "https://enroll.skaria.cloud",
+    "DOMAIN": "skaria.cloud",
+    "TIMEZONE": "UTC",
+    "GITHUB_REPO": "Skarian/homelab",
+    "TAILSCALE_TAG": "tag:homelab"
+  }
+}

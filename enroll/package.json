@@ -1,0 +1,19 @@
+{
+  "name": "homelab-enroll",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.11.1",
+    "vitest": "4.1.12",
+    "wrangler": "4.172.1"
+  },
+  "allowScripts": {
+    "workerd@1.20261207.1": true,
+    "esbuild@0.28.2": true
+  }
+}

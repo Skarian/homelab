@@ -1,0 +1,209 @@
+import { DurableObject } from 'cloudflare:workers'
+import firstBoot from './first-boot.sh'
+
+// The installer's single-disk filter silently takes the first match, so selectors must be exact.
+const DEFAULT_DISK = { DEVNAME: '/dev/nvme0n1' } // OptiPlex Micro M.2 slot; other disks are kept
+const text = (body, status = 200) => new Response(body, { status })
+const bearer = request => request.headers.get('Authorization')?.match(/^Bearer (.+)$/)?.[1] ?? ''
+const sha256 = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))]
+  .map(byte => byte.toString(16).padStart(2, '0')).join('')
+const secret = () => [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('')
+const str = JSON.stringify // JSON strings are valid TOML basic strings
+
+export default {
+  fetch: (request, env) => env.STORE.get(env.STORE.idFromName('enrollment')).fetch(request),
+}
+
+export class Store extends DurableObject {
+  kv = this.ctx.storage.kv
+
+  async fetch(request) {
+    const { pathname } = new URL(request.url)
+    const [, route, arg] = pathname.split('/')
+    const handler = {
+      'POST answer': this.answer, 'GET first-boot': this.firstBoot, 'POST enroll': this.enroll,
+      'GET hosts': this.deployer(this.hosts), 'POST retire': this.deployer(this.retire),
+      'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
+      'POST open': this.deployer(this.open),
+    }[`${request.method} ${route}`]
+    return handler ? handler.call(this, request, arg) : text('not found', 404)
+  }
+
+  // Sync KV calls between awaits are atomic: no other request runs in between.
+  async answer(request) {
+    const token = await sha256(bearer(request))
+    const { sysinfo } = await request.json()
+    const nonce = secret()
+    const nonceHash = await sha256(nonce)
+    if (!this.kv.get('open')) return text('enrollment closed until records are restored', 503)
+    if (!this.env.USB_TOKEN_SHA256 || token !== this.env.USB_TOKEN_SHA256) return text('bad installer token', 401)
+    const serial = sysinfo?.dmi?.system?.serial
+    const [name, host] = Object.entries(JSON.parse(this.env.HOSTS ?? '{}')).find(([, h]) => h.serial === serial) ?? []
+    if (!host) {
+      console.log(`refused unknown identity ${serial}`)
+      return text('unknown identity', 403)
+    }
+    const disk = host.disk ?? DEFAULT_DISK
+    if (Object.values(disk).some(value => /[*?[\]]/.test(value))) return text('disk selector must be exact', 422)
+    const record = this.kv.get(`host:${serial}`)
+    if (record?.generation >= host.generation) {
+      console.log(`refused ${name}: generation ${host.generation} already served`)
+      return text('generation already served; declare a new generation in Git to reinstall', 409)
+    }
+    if (record?.nonce) this.kv.delete(`nonce:${record.nonce}`)
+    this.kv.put(`host:${serial}`, { name, generation: host.generation, state: 'answered', nonce: nonceHash })
+    this.kv.put(`nonce:${nonceHash}`, serial)
+    console.log(`answered ${name} generation ${host.generation}`)
+    return text(this.render(name, host, disk, nonce))
+  }
+
+  render(name, host, disk, nonce) {
+    const network = host.network
+      ? `source = "from-answer"\ncidr = ${str(host.network.cidr)}\ngateway = ${str(host.network.gateway)}\n` +
+        `dns = ${str(host.network.dns)}\nfilter.ID_NET_NAME_MAC = ${str(`*${host.network.mac.replaceAll(':', '').toLowerCase()}`)}`
+      : 'source = "from-dhcp"'
+    return `[global]
+keyboard = "en-us"
+country = "us"
+fqdn = ${str(`${name}.${this.env.DOMAIN}`)}
+mailto = ${str(`root@${this.env.DOMAIN}`)}
+timezone = ${str(this.env.TIMEZONE)}
+root-password-hashed = "!"
+root-ssh-keys = [${str(this.env.RECOVERY_SSH_KEY)}]
+
+[network]
+${network}
+
+[disk-setup]
+filesystem = "ext4"
+${Object.entries(disk).map(([key, value]) => `filter.${key} = ${str(value)}`).join('\n')}
+
+[first-boot]
+source = "from-url"
+url = ${str(`${this.env.PUBLIC_URL}/first-boot/${nonce}`)}
+ordering = "network-online"
+`
+  }
+
+  async firstBoot(request, nonce) {
+    const record = this.kv.get(`host:${this.kv.get(`nonce:${await sha256(nonce ?? '')}`)}`)
+    if (!record) return text('unknown or retired install', 404)
+    return text(firstBoot.replaceAll('__URL__', this.env.PUBLIC_URL)
+      .replaceAll('__NAME__', record.name).replaceAll('__NONCE__', nonce))
+  }
+
+  // The host proves its install generation with the nonce from its answer.
+  async enroll(request, step) {
+    const nonceHash = await sha256(bearer(request))
+    const body = await request.json()
+    const serial = this.kv.get(`nonce:${nonceHash}`)
+    const record = serial && this.kv.get(`host:${serial}`)
+    if (!record) return text('unknown or retired install', 401)
+    record.last_seen = new Date().toISOString()
+    if (step === 'keys') {
+      if (record.node_id) return text('already joined Tailscale', 409)
+      if (record.host_keys && record.host_keys !== body.host_keys) return text('host keys differ from the registered keys', 409)
+      Object.assign(record, { host_keys: body.host_keys, ca: body.ca, disks: body.disks, state: record.state === 'answered' ? 'registered' : record.state })
+      this.kv.put(`host:${serial}`, record)
+      // Retries reuse the issued single-use key; a host only gets one.
+      const authkey = record.authkey ?? await this.tailscaleKey()
+      const latest = this.kv.get(`host:${serial}`)
+      latest.authkey ??= authkey
+      this.kv.put(`host:${serial}`, latest)
+      return text(latest.authkey)
+    }
+    if (step === 'joined') {
+      if (!record.host_keys) return text('register host keys first', 409)
+      if (record.node_id && record.node_id !== body.node_id) return text('a different Tailscale device is recorded; reconcile it first', 409)
+      const device = await this.tailscaleDevice(body.node_id, record.name)
+      if (device.hostname !== record.name || !device.tags?.includes(this.env.TAILSCALE_TAG)) return text('device does not match this host', 409)
+      const latest = this.kv.get(`host:${serial}`)
+      Object.assign(latest, { node_id: body.node_id, address: device.addresses[0], state: 'joined', last_seen: record.last_seen })
+      delete latest.authkey
+      this.kv.put(`host:${serial}`, latest)
+      await this.dispatchDeploy(`enrolled ${record.name}`)
+      return text('ok')
+    }
+    return text('not found', 404)
+  }
+
+  async tailscale(path, init = {}) {
+    const { access_token } = await (await fetch('https://api.tailscale.com/api/v2/oauth/token', {
+      method: 'POST',
+      body: new URLSearchParams({ client_id: this.env.TAILSCALE_CLIENT_ID, client_secret: this.env.TAILSCALE_CLIENT_SECRET }),
+    })).json()
+    const response = await fetch(`https://api.tailscale.com/api/v2${path}`, { ...init, headers: { Authorization: `Bearer ${access_token}` } })
+    if (!response.ok) throw new Error(`Tailscale ${path}: ${response.status}`)
+    return response.json()
+  }
+
+  async tailscaleKey() {
+    if (this.env.FAKE_TAILSCALE) return `tskey-test-${secret()}`
+    const { key } = await this.tailscale('/tailnet/-/keys', {
+      method: 'POST',
+      body: JSON.stringify({
+        capabilities: { devices: { create: { reusable: false, ephemeral: false, preauthorized: true, tags: [this.env.TAILSCALE_TAG] } } },
+        expirySeconds: 90 * 24 * 3600,
+      }),
+    })
+    return key
+  }
+
+  tailscaleDevice(id, name) {
+    if (this.env.FAKE_TAILSCALE) return { hostname: name, tags: [this.env.TAILSCALE_TAG], addresses: ['100.64.0.1'] }
+    return this.tailscale(`/device/${encodeURIComponent(id)}`)
+  }
+
+  async dispatchDeploy(reason) {
+    if (!this.env.GITHUB_TOKEN) return
+    const response = await fetch(`https://api.github.com/repos/${this.env.GITHUB_REPO}/actions/workflows/deploy.yml/dispatches`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.env.GITHUB_TOKEN}`, 'User-Agent': 'homelab-enroll', Accept: 'application/vnd.github+json' },
+      body: JSON.stringify({ ref: 'main', inputs: { reason } }),
+    })
+    if (!response.ok) throw new Error(`deploy dispatch: ${response.status}`)
+  }
+
+  deployer(handler) {
+    return async (request, arg) => {
+      if (!this.env.DEPLOY_TOKEN || bearer(request) !== this.env.DEPLOY_TOKEN) return text('bad deploy token', 401)
+      return handler.call(this, request, arg)
+    }
+  }
+
+  hosts() {
+    const hosts = {}
+    for (const [key, { nonce, authkey, ...record }] of this.kv.list({ prefix: 'host:' })) hosts[key.slice(5)] = record
+    return Response.json({ open: Boolean(this.kv.get('open')), hosts })
+  }
+
+  // Verified enrollment retires the install generation's nonce.
+  retire(request, serial) {
+    const record = this.kv.get(`host:${serial}`)
+    if (record?.state !== 'joined') return text('host has not joined', 409)
+    this.kv.delete(`nonce:${record.nonce}`)
+    delete record.nonce
+    this.kv.put(`host:${serial}`, { ...record, state: 'verified' })
+    return text('ok')
+  }
+
+  export() {
+    return Response.json(Object.fromEntries(this.kv.list()))
+  }
+
+  // Restored records stay closed to installs until a person confirms them against Git.
+  async import(request) {
+    const entries = Object.entries(await request.json())
+    this.ctx.storage.transactionSync(() => {
+      for (const [key] of this.kv.list()) this.kv.delete(key)
+      for (const [key, value] of entries) this.kv.put(key, value)
+      this.kv.put('open', false)
+    })
+    return text('imported; enrollment closed')
+  }
+
+  open() {
+    this.kv.put('open', true)
+    return text('enrollment open')
+  }
+}

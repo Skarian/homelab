@@ -1,0 +1,5 @@
+{
+  "alpha": { "serial": "HOMELAB-TEST-A", "generation": 1 },
+  "beta": { "serial": "HOMELAB-TEST-B", "generation": 1, "disk": { "ID_SERIAL_SHORT": "BETA-OS" } },
+  "glob": { "serial": "HOMELAB-TEST-G", "generation": 1, "disk": { "ID_SERIAL": "*Samsung*" } }
+}
