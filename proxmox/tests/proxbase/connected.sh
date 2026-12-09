@@ -75,6 +75,29 @@ check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 tokens_gone
 }
 
+restore() {
+# Back up through an SFTP remote on the node (Google Drive in the lab), replace the
+# guest, and let the next deployment restore its data into the fresh guest.
+node_ip=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
+ssh-keygen -q -t ed25519 -N '' -f "$workdir/backup-key"
+node 'mkdir -p /var/lib/homelab-backups && cat >> /root/.ssh/authorized_keys' < "$workdir/backup-key.pub"
+jq -n --arg ip "$node_ip" --rawfile key "$workdir/backup-key" \
+  --arg known "$node_ip $(node cat /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f1,2)" '{
+    backup_repository: "rclone:node:/var/lib/homelab-backups/probe", backup_password: "test-only",
+    rclone_known_hosts: $known,
+    rclone_config: "[node]\ntype = sftp\nhost = \($ip)\nuser = root\nknown_hosts_file = /etc/homelab-rclone.known_hosts\nkey_pem = \($key | rtrimstr("\n") | gsub("\n"; "\\n"))\n"
+  }' > "$workdir/backup-vars.json"
+"$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
+ssh -F "$workdir/ssh_config" connected-app sudo systemctl start homelab-backup.service
+(
+  pve_token trial-pve
+  SSL_CERT_FILE=$workdir/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
+)
+"$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
+check_app v2 "persistent-record-$GITHUB_RUN_ID" read
+tokens_gone
+}
+
 destroy() {
 (
   pve_token trial-pve
@@ -86,6 +109,6 @@ tokens_gone
 }
 
 case "${1:-}" in
-  deploy|update|destroy) "$1" ;;
-  *) echo "Usage: $0 deploy|update|destroy" >&2; exit 2 ;;
+  deploy|update|restore|destroy) "$1" ;;
+  *) echo "Usage: $0 deploy|update|restore|destroy" >&2; exit 2 ;;
 esac

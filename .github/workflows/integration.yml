@@ -59,6 +59,9 @@ jobs:
       - name: Redeploy without changes and update the application with its data
         run: bash proxmox/tests/proxbase/connected.sh update
 
+      - name: Back up the application, replace its guest, and restore the data
+        run: bash proxmox/tests/proxbase/connected.sh restore
+
       - name: Destroy the application VM with Terraform
         run: bash proxmox/tests/proxbase/connected.sh destroy
 
