@@ -21,7 +21,8 @@ export class Store extends DurableObject {
     const { pathname } = new URL(request.url)
     const [, route, arg] = pathname.split('/')
     const handler = {
-      'POST answer': this.answer, 'GET first-boot': this.firstBoot, 'POST enroll': this.enroll,
+      'POST answer': this.answer, 'GET first-boot': this.firstBoot,
+      'POST enroll': (request, step) => this.ctx.blockConcurrencyWhile(() => this.enroll(request, step)),
       'GET hosts': this.deployer(this.hosts), 'POST verified': this.deployer(this.verified),
       'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
       'POST open': this.deployer(this.open),
@@ -43,6 +44,7 @@ export class Store extends DurableObject {
       console.log(`refused unknown identity ${serial}`)
       return text('unknown identity', 403)
     }
+    if (!Number.isSafeInteger(host.generation) || host.generation < 1) return text('declare a positive install generation', 422)
     const disk = host.disk ?? DEFAULT_DISK
     if (Object.values(disk).some(value => /[*?[\]]/.test(value))) return text('disk selector must be exact', 422)
     const record = this.kv.get(`host:${serial}`)

@@ -31,6 +31,7 @@ test('installer credential and identity are required before any destructive answ
   expect((await answer('HOMELAB-TEST-A', 'wrong')).status).toBe(401)
   expect((await answer('HOMELAB-TEST-X')).status).toBe(403)
   expect((await answer('HOMELAB-TEST-G')).status).toBe(422) // a glob could match a data disk
+  expect((await answer('HOMELAB-TEST-N')).status).toBe(422) // missing generation would bypass the once-only claim
   expect((await call('GET', '/hosts', 'usb-test-token')).status).toBe(401)
 })
 
@@ -54,7 +55,9 @@ test('a generation is served once, even to concurrent or retried requests', asyn
 test('a host whose callback was lost can still enroll, retries reuse its key, and impostors are refused', async () => {
   const nonce = nonceOf(await (await answer('HOMELAB-TEST-A')).text())
   expect(await (await call('GET', `/first-boot/${nonce}`)).text()).toContain(nonce)
-  const key = await (await keys(nonce)).text()
+  const replies = await Promise.all([keys(nonce), keys(nonce)])
+  const [key, repeated] = await Promise.all(replies.map(reply => reply.text()))
+  expect(repeated).toBe(key)
   expect(key).toMatch(/^tskey-test-/)
   expect(await (await keys(nonce)).text()).toBe(key)
   expect((await keys(nonce, 'ssh-ed25519 AAAAOTHER impostor\n')).status).toBe(409)
@@ -68,8 +71,8 @@ test('a verified deployment records its commit and retires the generation creden
   const nonce = nonceOf(await (await answer('HOMELAB-TEST-A')).text())
   expect((await deploy('POST', '/verified/HOMELAB-TEST-A', { commit: 'c1' })).status).toBe(409)
   await keys(nonce)
-  expect((await call('POST', '/enroll/joined', nonce, { node_id: 'n1' })).status).toBe(200)
-  expect((await call('POST', '/enroll/joined', nonce, { node_id: 'n2' })).status).toBe(409)
+  const joins = await Promise.all(['n1', 'n2'].map(node_id => call('POST', '/enroll/joined', nonce, { node_id })))
+  expect(joins.map(reply => reply.status).sort()).toEqual([200, 409])
   expect((await deploy('POST', '/verified/HOMELAB-TEST-A', { commit: 'c1' })).status).toBe(200)
   expect((await keys(nonce)).status).toBe(401)
   expect((await call('GET', `/first-boot/${nonce}`)).status).toBe(404)
