@@ -102,9 +102,9 @@ hardware where useful. Standard GitHub Linux runners are the test location. The
 existing container and Proxbase are both fixture options; neither has formally
 been selected, though Proxbase now runs the connected trial (see Testing).
 
-**R07. Factory is the first workload (2026-12-06).** Physical assignment,
-inference-server location, and guest placement remain open and are designed in
-the factory repository. Test the combined software path before physical onboarding.
+**R07. Factory is the first workload (2026-12-06).** Physical assignment and guest
+placement remain open in Home Lab. Factory defines its application and model-endpoint
+requirements. Test the combined software path before physical onboarding.
 
 **R08. Lean implementation and validation (2026-12-06).** Home Lab keeps a small
 infrastructure fixture and a factory release smoke test. Factory owns detailed
@@ -144,11 +144,11 @@ Issues the trial found and fixed:
 - Bootstrap used the wrong `authorized_key` module path; it now uses `ansible.posix`.
 - Proxmox 9 removed `VM.Monitor`; the bootstrap selects `VM.GuestAgent.Audit`
   when available and reconciles an existing role's privileges.
-- Debian 12's cloud-init 22.4 deletes `/etc/machine-id` on clean, which broke boot;
-  the template keeps an empty file.
+- Debian 12's `cloud-init clean --machine-id` deletes a file systemd needs during
+  boot; the template leaves `/etc/machine-id` empty instead.
 - The node needed a 64G root disk, and the image cache key now includes the node
   configuration so disk changes get a fresh image.
-- The test waits for guest SSH and application readiness instead of using deadlines.
+- Guest SSH and application readiness checks avoid startup races.
   Failed runs print the guest boot console and Proxmox diagnostics.
 
 Coverage limits (truthful as of this run):

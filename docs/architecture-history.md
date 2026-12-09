@@ -107,8 +107,8 @@ Cloudflare Workers cannot host Proxmox. No paid host was ordered.
   using a separate Terraform configuration.
 - [Connected run](https://github.com/Skarian/homelab/actions/runs/47708810665) at `26d821c`: the
   real bootstrap and repository Terraform, an application update with persistent data, and
-  cleanup, in 11 min 9 s. Continuous diagnostic polling and provider debug logging were then
-  replaced by failure-only diagnostics.
+  cleanup, in 11 min 9 s. Continuous diagnostic polling and provider debug logging had been
+  replaced by failure-only diagnostics before this run.
 - Proxbase supplies its own installer answers and first-boot hook, so it does not test our
   USB enrollment path. That limits coverage but does not rule it out for post-install integration.
 
