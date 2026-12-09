@@ -82,7 +82,7 @@ node_ip=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
 ssh-keygen -q -t ed25519 -N '' -f "$workdir/backup-key"
 node 'mkdir -p /var/lib/homelab-backups && cat >> /root/.ssh/authorized_keys' < "$workdir/backup-key.pub"
 jq -n --arg ip "$node_ip" --rawfile key "$workdir/backup-key" \
-  --arg known "$node_ip $(node cat /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f1,2)" '{
+  --arg known "$(node 'cat /etc/ssh/ssh_host_*_key.pub' | awk -v ip="$node_ip" '{print ip, $1, $2}')" '{
     backup_repository: "rclone:node:/var/lib/homelab-backups/probe", backup_password: "test-only",
     rclone_known_hosts: $known,
     rclone_config: "[node]\ntype = sftp\nhost = \($ip)\nuser = root\nknown_hosts_file = /etc/homelab-rclone.known_hosts\nkey_pem = \($key | rtrimstr("\n") | gsub("\n"; "\\n"))\n"
