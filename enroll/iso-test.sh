@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Boot the real installer under Secure Boot. Choose one smallest internal disk,
+# discover the first machine automatically, and refuse a second without a reservation.
+set -euo pipefail
+cd "$(dirname "$0")"
+work=${RUNNER_TEMP:-/tmp}/homelab-iso
+mkdir -p "$work"
+marker=homelab-data-disk-marker
+usb_token=$(openssl rand -hex 32)
+api() { curl -fsS -H 'Authorization: Bearer deploy-test-token' "http://127.0.0.1:8787/$1" "${@:2}"; }
+
+ssh-keygen -q -t ed25519 -N '' -C recovery -f "$work/recovery"
+npx wrangler dev --ip 127.0.0.1 --port 8787 --var "HOSTS:$(jq -c . test/hosts.json)" \
+  --var "USB_TOKEN_SHA256:$(printf %s "$usb_token" | sha256sum | cut -d' ' -f1)" \
+  --var DEPLOY_TOKEN:deploy-test-token --var "RECOVERY_SSH_KEY:$(cat "$work/recovery.pub")" \
+  --var PUBLIC_URL:http://10.0.2.2:8787 --var FAKE_TAILSCALE:1 > "$work/worker.log" 2>&1 &
+until api open -X POST; do sleep 1; done
+tail -f "$work/worker.log" | grep --line-buffered -v '^\s*$' &
+
+USB_TOKEN=$usb_token ./build-iso.sh "$work/enroll.iso" http://10.0.2.2:8787/answer
+
+boot() { # name ssh-port mac; no firmware serial or UUID is supplied
+  local vm=$work/$1
+  mkdir -p "$vm"
+  truncate -s 32G "$vm/large.raw"
+  truncate -s 16G "$vm/tie-nvme.raw" "$vm/tie-sata.raw"
+  truncate -s 4G "$vm/usb-data.raw"
+  for disk in "$vm"/*.raw; do printf %s "$marker" | dd of="$disk" conv=notrunc status=none; done
+  cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$vm/vars.fd"
+  qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu host -smp 2 -m 3G -display none \
+    -global driver=cfi.pflash01,property=secure,value=on \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
+    -drive if=pflash,format=raw,file="$vm/vars.fd" \
+    -drive if=none,id=large,format=raw,file="$vm/large.raw" -device nvme,drive=large,serial=LARGE \
+    -drive if=none,id=small,format=raw,file="$vm/tie-nvme.raw" -device nvme,drive=small,serial=TIE-NVME \
+    -device ahci,id=ahci -drive if=none,id=sata,format=raw,file="$vm/tie-sata.raw" -device ide-hd,drive=sata,bus=ahci.0,serial=TIE-SATA \
+    -device qemu-xhci -drive if=none,id=usb,format=raw,readonly=on,file="$work/enroll.iso" -device usb-storage,drive=usb \
+    -drive if=none,id=usb-data,format=raw,file="$vm/usb-data.raw" -device usb-storage,drive=usb-data \
+    -netdev user,id=net,hostfwd=tcp:127.0.0.1:"$2"-:22 -device virtio-net-pci,netdev=net,mac="$3",romfile= \
+    -monitor unix:"$vm/monitor",server,nowait > "$vm/qemu.log" 2>&1 &
+  echo $! > "$vm/pid"
+}
+boot enroll-test 2221 52:54:00:00:00:11
+echo '::group::Discover a machine with no predeclared hardware identifiers'
+until api hosts | jq -e '.hosts["enroll-test"].macs == ["52:54:00:00:00:11"]' >/dev/null; do sleep 5; done
+echo 'PASS: enroll-test claimed using automatically reported NIC identity'
+echo '::endgroup::'
+
+boot unreserved 2220 52:54:00:00:00:10
+echo '::group::Refuse a second machine after the reservation is consumed'
+until grep -q 'refused new machine: 0 pending names' "$work/worker.log"; do sleep 5; done
+for disk in "$work/unreserved"/*.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
+kill "$(cat "$work/unreserved/pid")"
+echo '::endgroup::'
+
+echo '::group::Wait for enroll-test to install, boot from disk, and register'
+until api hosts | jq -e '[.hosts[] | select(.host_keys)] | length == 1' >/dev/null; do sleep 10; done
+api export > "$work/records.json"
+echo '::endgroup::'
+
+known_hosts() { # name port
+  jq -r --arg n "$1" --arg p "$2" '.["host:" + $n].host_keys | split("\n")[] | select(. != "")
+    | "[127.0.0.1]:\($p) " + (split(" ")[0:2] | join(" "))' "$work/records.json"
+}
+on() { # port known_hosts command...
+  ssh -i "$work/recovery" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$2" \
+    -p "$1" root@127.0.0.1 "${@:3}"
+}
+vm=$work/enroll-test
+echo '::group::Verify disk choice, preserved data, and host identity'
+known_hosts enroll-test 2221 > "$vm/known_hosts"
+ssh-keygen -q -t ed25519 -N '' -f "$work/impostor"
+printf '[127.0.0.1]:2221 %s\n' "$(cat "$work/impostor.pub")" > "$vm/wrong_known_hosts"
+if on 2221 "$vm/wrong_known_hosts" true 2> "$vm/ssh.err"; then echo 'SSH accepted an impostor key'; exit 1; fi
+grep 'Host key verification failed' "$vm/ssh.err"
+# shellcheck disable=SC2016 # Expand these commands on the guest.
+selected=$(on 2221 "$vm/known_hosts" 'lsblk -dno SERIAL "/dev/$(lsblk -dno PKNAME "$(pvs --noheadings -o pv_name | tr -d " ")")"')
+case $selected in TIE-NVME) chosen=tie-nvme;; TIE-SATA) chosen=tie-sata;; *) echo "Wrong disk: $selected"; exit 1;; esac
+for disk in large tie-nvme tie-sata usb-data; do
+  if [[ $disk == "$chosen" ]]; then
+    test "$(head -c ${#marker} "$vm/$disk.raw")" != "$marker"
+  else
+    test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
+  fi
+done
+# shellcheck disable=SC2016 # Read the guest's Secure Boot variable.
+on 2221 "$vm/known_hosts" 'test "$(od -An -j4 -N1 -tu1 /sys/firmware/efi/efivars/SecureBoot-* | tr -d " ")" = 1'
+echo "PASS: $selected selected; other disks preserved; Secure Boot enabled"
+# The host received its fake Tailscale key; the reusable USB credential stayed off disk.
+until on 2221 "$vm/known_hosts" test -s /var/lib/homelab-enroll/authkey; do sleep 1; done
+test "$(on 2221 "$vm/known_hosts" cat /var/lib/homelab-enroll/authkey)" = \
+  "$(jq -r '.["host:enroll-test"].authkey' "$work/records.json")"
+on 2221 "$vm/known_hosts" "! grep -rqsF $usb_token /etc /root /usr/local /var/lib /var/log"
+# Enrollment resumes after reboot, with both USB drives still attached.
+boot_id=$(on 2221 "$vm/known_hosts" cat /proc/sys/kernel/random/boot_id)
+on 2221 "$vm/known_hosts" reboot || true
+until on 2221 "$vm/known_hosts" "! grep -qx $boot_id /proc/sys/kernel/random/boot_id &&
+  journalctl -b -u homelab-enroll | grep -q 'Starting homelab-enroll'" 2>/dev/null; do sleep 5; done
+if grep 'refused enroll-test' "$work/worker.log"; then exit 1; fi
+echo '::endgroup::'

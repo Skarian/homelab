@@ -1,0 +1,74 @@
+name: Enrollment
+
+# Public PR checks with disposable test credentials only.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/enrollment.yml
+      - enroll/**
+      - "!enroll/**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: enroll
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci
+      - run: npx vitest run
+
+  iso:
+    runs-on: ubuntu-24.04
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache the pinned Proxmox VE ISO
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/homelab
+          key: proxmox-ve-9.2-1
+
+      - name: Install QEMU and UEFI firmware
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf
+
+      - run: npm ci
+        working-directory: enroll
+
+      - name: Discover one machine and install onto its smallest internal disk
+        run: bash enroll/iso-test.sh
+
+      - name: Capture installer screens on failure
+        if: failure() || cancelled()
+        run: |
+          tail -n 20 "$RUNNER_TEMP"/homelab-iso/*/qemu.log || true
+          for monitor in "$RUNNER_TEMP"/homelab-iso/*/monitor; do
+            python3 -c 'import socket, sys, time
+          s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+          s.send(f"screendump {sys.argv[1]}.ppm\n".encode()); time.sleep(2)' "$monitor" || true
+          done
+
+      - name: Upload installer screens on failure
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer-screens
+          path: ${{ runner.temp }}/homelab-iso/*/monitor.ppm
+          if-no-files-found: ignore

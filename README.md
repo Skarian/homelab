@@ -1,16 +1,21 @@
 # homelab
 
-Homelab Infrastructure‑as‑Code repo for Proxmox + Terraform with 1Password‑backed secrets.
+Infrastructure as code for a Proxmox home lab at skaria.cloud. Hosts install
+themselves from a reusable USB, enroll through a small Cloudflare Worker, and are
+configured from `main` by GitHub Actions.
 
-## At a glance
+## Layout
 
-- Ansible bootstraps Proxmox, creates RBAC, and stores API tokens in 1Password.
-- Terraform provisions VMs using the Proxmox API token from 1Password.
-- Dev environment provides a disposable Proxmox container for local testing.
+- [`hosts.json`](hosts.json): machine names and install generations; hardware is discovered
+- [`enroll/`](enroll/): enrollment Worker, USB image build, and installer boot test
+- [`proxmox/`](proxmox/README.md): repeatable host configuration (template, RBAC)
+- [`terraform/`](terraform/): guests, with HCP state in Local execution mode
+- [`apps/probe/`](apps/probe/): sample application with SQLite data and backups
+- [`scripts/`](scripts/): `deploy.sh` (one entrypoint for CI, main, and recovery) and
+  `deploy-lab.sh` (real-lab access, DNS, reporting, exports)
 
-## Where to start
+## Docs
 
-- `docs/1password.md` — secrets model and bootstrap flow
-- `proxmox/` — Ansible bootstrap for Proxmox nodes
-- `terraform/` — Terraform templates for Proxmox VMs
-- `proxmox/dev/README.md` — local Proxmox dev container
+- [Architecture plan](docs/architecture-plan.md): decisions, design, and build status
+- [Operations](docs/operations.md): one-time setup, USB image, onboarding, recovery
+- [Connected test](proxmox/tests/proxbase/README.md)

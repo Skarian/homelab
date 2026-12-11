@@ -28,3 +28,42 @@
 - Updated dev startup to prefer 1Password PVE Root and removed password echo.
 - Added `docs/1password.md` and reorganized documentation between `docs/` and `proxmox/README.md` for clear workflows.
 - Verified bootstrap idempotency on fresh dev environment (second run changed=0).
+
+## 2026-12-08 — Build sequence implementation (Opus)
+
+- Connected Proxbase test now runs on PRs through `scripts/deploy.sh`, with per-run
+  expiring API tokens, verified SSH host keys and Terraform TLS, and backup/restore.
+- Removed the 1Password token-writing roles and the Linux automation user.
+- Added the enrollment Worker (`enroll/`), USB image build, QEMU/UEFI install test,
+  deploy workflow, and `docs/operations.md`. External accounts are not set up yet.
+- The user cannot supply disk serials or touch devices: the OS disk defaults to
+  `/dev/nvme0n1` and the Worker refuses glob filters (installer takes first match).
+
+## 2026-12-10 — Smallest-disk installer trial
+
+- Replaced the NVMe default with an installer-side smallest-internal-disk helper;
+  exclude USB/removable drives and break capacity ties automatically by device name.
+- The real ISO trial uses `enroll-test`, marked disks of different types and sizes,
+  and Secure Boot. All three checks passed on `5bf6f4e`: the ISO selected one 16 GiB
+  NVMe disk and preserved the tied SATA, larger NVMe and smaller USB markers.
+  Automatic machine discovery was the next milestone; physical testing remains.
+
+## 2026-12-10 — Automatic machine discovery
+
+- Rollback checkpoint before this change: `c387798` (tested disk code `5bf6f4e`).
+- The Worker binds one pending name to automatically reported NIC MACs. Service
+  tags and firmware UUIDs are descriptive only. Records/deployment lookups use names.
+- All three GitHub checks passed on `664bada`: ten Worker tests, real ISO discovery,
+  and connected Proxmox integration. With no supplied machine serial or UUID, the
+  first VM claimed `enroll-test`; a second was refused with disk markers preserved.
+  Disk selection, Secure Boot, SSH verification and reboot still pass. Physical and
+  live-account tests remain. Inventory keys stay stable; automatic rename is deferred.
+
+## 2026-12-10 — Live credentials and onboarding visibility plan
+
+- The next slice uses one dedicated `skaria.cloud` 1Password vault and a read-only
+  service-account token in GitHub. Provider and Worker secrets come from that vault.
+- Real-account acceptance tests use disposable resources; public PR checks retain
+  fake credentials. Add visible stages from USB contact through verified deployment.
+- Updated the plan and operations contract only. Vault loading, live tests and the
+  proposed private Worker status page are not implemented or configured yet.

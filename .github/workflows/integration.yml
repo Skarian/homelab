@@ -1,0 +1,82 @@
+name: Proxmox integration
+
+# Public PR checks: a disposable Proxmox node on the runner, no repository secrets.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/integration.yml
+      - apps/**
+      - proxmox/**
+      - scripts/**
+      - terraform/**
+      - "!proxmox/**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  connected:
+    runs-on: ubuntu-24.04
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache Proxmox installation images
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/proxbase
+          key: proxbase-${{ runner.os }}-${{ runner.arch }}-0.4.2-9.2-1-${{ hashFiles('proxmox/tests/proxbase/cluster.yml') }}
+          restore-keys: proxbase-${{ runner.os }}-${{ runner.arch }}-0.4.2-9.2-1
+
+      - name: Create disposable Proxmox node
+        uses: virtbase/proxbase@91b71286ff62482057c290d259747dabc584aabf # v0.4.2
+        with:
+          version: v0.4.2
+          name: trial
+          config: proxmox/tests/proxbase/cluster.yml
+          pve-version: "9.2-1"
+          cache: false # The cache above also keys on the node's disk configuration.
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.14.0
+          terraform_wrapper: false
+
+      - name: Install Ansible
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install ansible-core
+          echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
+
+      - name: Deploy with verified identities and a per-run API token
+        run: bash proxmox/tests/proxbase/connected.sh deploy
+
+      - name: Redeploy without changes and update the application with its data
+        run: bash proxmox/tests/proxbase/connected.sh update
+
+      - name: Back up the application, replace its guest, and restore the data
+        run: bash proxmox/tests/proxbase/connected.sh restore
+
+      - name: Destroy the application VM with Terraform
+        run: bash proxmox/tests/proxbase/connected.sh destroy
+
+      - name: Collect Proxmox diagnostics on failure
+        if: failure()
+        run: |
+          if [[ -f "$RUNNER_TEMP/homelab-connected/guest-console.log" ]]; then
+            cat "$RUNNER_TEMP/homelab-connected/guest-console.log"
+          fi
+          proxbase cp proxmox/tests/proxbase/diagnose.sh trial:pve1:/tmp/diagnose.sh
+          proxbase ssh trial pve1 -- bash /tmp/diagnose.sh
+
+      - name: Remove disposable cluster
+        if: always()
+        run: |
+          if command -v proxbase >/dev/null; then
+            proxbase destroy trial --yes
+          fi

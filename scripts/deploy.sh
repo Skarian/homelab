@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Bring the lab to the state declared in this checkout. CI, deployments from main, and
+# recovery laptops run the same command (pause GitHub deployments before a laptop run).
+#
+# HOMELAB_SSH_CONFIG  ssh config for the Proxmox node(s), with verified host keys
+# HOMELAB_INVENTORY   Ansible inventory whose `proxmox` group lists those nodes
+# HOMELAB_NODE        ssh alias of the node behind the API endpoint
+# PVE_CA_FILE         CA that issued the node's API certificate
+# TF_VAR_pve_endpoint API URL whose hostname is in that certificate
+# HOMELAB_WORKDIR     private scratch directory
+# Extra arguments go to the application playbook.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+work=$HOMELAB_WORKDIR
+cd "${TF_DIR:-$repo/terraform}"
+source "$repo/scripts/pve-token.sh"
+export ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg
+cat "${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}" "$PVE_CA_FILE" > "$work/ca-bundle.pem"
+export SSL_CERT_FILE=$work/ca-bundle.pem
+node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
+
+ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \
+  "$repo/proxmox/playbooks/bootstrap-proxmox.yml"
+
+pve_token "$HOMELAB_NODE"
+terraform init -input=false -no-color
+terraform plan -input=false -no-color -out="$work/plan"
+# Deleting or replacing a resource can destroy data, so it must be allowed explicitly.
+terraform show -json "$work/plan" | jq -e --arg allowed "${ALLOW_DELETE:-}" '
+  [.resource_changes[] | select(.change.actions | index("delete")) | .address]
+  - ($allowed | split(" ")) | if length > 0 then error("plan deletes \(.)") else true end'
+terraform apply -input=false -no-color "$work/plan"
+
+guest=$(terraform output -json guest)
+id=$(jq -r .id <<<"$guest") name=$(jq -r .name <<<"$guest") ip=$(jq -r .ip <<<"$guest")
+# The verified node supplies the guest's new host key and installs an expiring run key.
+until key=$(node qm guest exec "$id" -- cat /etc/ssh/ssh_host_ed25519_key.pub |
+  jq -er 'select(.exitcode == 0)."out-data"'); do sleep 2; done
+echo "$name $key" > "$work/guest_known_hosts"
+[[ -f $work/run-key ]] || ssh-keygen -q -t ed25519 -N '' -C homelab-run -f "$work/run-key"
+echo "expiry-time=\"$(date -u -d '+6 hours' +%Y%m%d%H%M)\" $(cat "$work/run-key.pub")" |
+  node qm guest exec "$id" --pass-stdin 1 -- sh -c "'install -d -o debian -g debian -m 700 /home/debian/.ssh && cat > /home/debian/.ssh/authorized_keys && chown debian: /home/debian/.ssh/authorized_keys'" |
+  jq -e '.exitcode == 0'
+cat > "$work/guest-ssh-config" <<EOF
+Host $name
+  HostName $ip
+  HostKeyAlias $name
+  User debian
+  ProxyJump $HOMELAB_NODE
+  IdentityFile $work/run-key
+  UserKnownHostsFile $work/guest_known_hosts
+EOF
+cat "$HOMELAB_SSH_CONFIG" >> "$work/guest-ssh-config"
+printf '[app]\n%s\n' "$name" > "$work/apps.ini"
+ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" ansible-playbook -i "$work/apps.ini" \
+  "$repo/apps/probe/app.yml" "$@"
