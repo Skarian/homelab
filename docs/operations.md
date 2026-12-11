@@ -52,9 +52,9 @@ bearer credential: keep it private, and revoke it by changing `USB_TOKEN_SHA256`
 
 ## Onboarding a host
 
-Automatic discovery is implemented and passes the Worker tests; its real-image
-trial is pending. Smallest-disk selection already passed its
-[GitHub trial](https://github.com/Skarian/homelab/actions/runs/48687114405), including Secure Boot.
+Automatic discovery and smallest-disk selection passed the
+[real-image GitHub trial](https://github.com/Skarian/homelab/actions/runs/48691494754)
+on `664bada`, including Secure Boot. Physical hardware and live accounts remain untested.
 Tests use `enroll-test`; real machine names are chosen in Git.
 
 Declare it in [`hosts.json`](../hosts.json) and merge:

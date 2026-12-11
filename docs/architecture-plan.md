@@ -144,18 +144,19 @@ adding a smaller eligible disk makes it the target of the next authorized reinst
 
 ## Build status
 
-As of 2026-12-10 on PR #1, ISO-tested code `5bf6f4e`; automatic discovery passes
-ten local Worker tests and awaits its ISO run. "Fixture" means GitHub-hosted runners
-with real Proxmox and installer media; no real account, lab network, or OptiPlex has been used.
+As of 2026-12-10 on PR #1, all three checks pass on `664bada`: ten Worker tests,
+real ISO discovery and [connected Proxmox](https://github.com/Skarian/homelab/actions/runs/48691494685).
+"Fixture" means GitHub-hosted runners with real Proxmox and installer media; no real
+account, lab network, or OptiPlex has been used.
 
 | Step | Implemented | Proven | Outstanding |
 | --- | --- | --- | --- |
 | 1. PR CI | `integration.yml` and `enrollment.yml` on relevant PR paths, no secrets | [connected run](https://github.com/Skarian/homelab/actions/runs/48206142330) on a PR | — |
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
-| 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48687114405) on `5bf6f4e`: six Worker tests; real 9.2-1 ISO boots with Secure Boot; selects one tied 16 GiB disk and preserves all other markers, including a smaller USB; unknown serial refused; SSH verification, fake-key handoff, USB-token exclusion and reboot with USB attached pass. Ten updated Worker tests pass locally | Real-ISO proof of automatic discovery; physical firmware and disks; live Tailscale join |
+| 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48691494754) on `664bada`: ten Worker tests; real 9.2-1 ISO claims a name without supplied machine identifiers; second VM refused with markers intact; one tied 16 GiB disk selected and all other markers preserved; Secure Boot, SSH verification, fake-key handoff, USB-token exclusion and reboot pass | Physical firmware and disks; live Tailscale join |
 | 4. External services | `deploy.yml`, `deploy-lab.sh`, HCP `cloud` block, DNS, R2 exports, per-host report | Nothing live | All accounts in [operations](operations.md#one-time-setup-not-yet-done); Tailscale SSH root/SFTP, state locking, fresh-runner state reuse |
 | 5. Factory and data | Sample-app backup/restore through restic and rclone | Local SFTP backend: backup, guest destroyed, fresh guest restored ([run](https://github.com/Skarian/homelab/actions/runs/48211863282)) | Factory repo and release; Google Drive OAuth; 1Password app secrets |
-| 6. Physical OptiPlex | Smallest-disk flow tested virtually; automatic discovery implemented | Virtual only | Discovery ISO proof; network, recovery key; physical USB boot, disks, NICs, walk-away with USB inserted |
+| 6. Physical OptiPlex | Smallest-disk flow and automatic discovery tested virtually | Virtual only | Network, recovery key; physical USB boot, disks, NICs, walk-away with USB inserted |
 | 7. Stateful move | Not implemented | — | See below |
 
 Proxbase findings that still apply: Proxmox 9 replaced `VM.Monitor` with
@@ -241,12 +242,13 @@ checks the name. The fixture proves both rejections. That Tailscale SSH presents
 registered `/etc/ssh` keys is expected from tailscaled but not yet observed. Terraform
 uses only the API.
 
-### Reusable USB enrollment (automatic discovery implemented; ISO proof pending)
+### Reusable USB enrollment (automatic discovery proven in QEMU)
 
-**Current proof boundary:** the previous ISO run (`5bf6f4e`) proved disk selection
-with a synthetic predeclared machine serial. The new trial removes that prerequisite.
-It boots a VM with no supplied DMI serial or UUID against only
-`{"enroll-test":{"generation":1}}`, then refuses a second VM after the name is claimed.
+**Current proof boundary:** the [real ISO run on `664bada`](https://github.com/Skarian/homelab/actions/runs/48691494754/job/149667756442)
+booted a VM with no supplied DMI serial or UUID against only
+`{"enroll-test":{"generation":1}}`. Its reported NIC MAC bound that name; a second
+VM was refused after the claim and retained its disk markers. Live accounts and
+physical hardware remain untested.
 
 **Accepted and implemented approach (R10):** Git reserves one name, such as
 `enroll-test`, for the next new machine booted with the authorized USB. The USB
@@ -289,19 +291,18 @@ passed UEFI/Secure Boot, disk selection, preservation markers and reboot checks.
 Disk-policy changes require refreshing the reusable USB. Automatic discovery is a
 Worker change; it uses the installer payload already sent by that same USB.
 
-Before calling onboarding proven, test that flow with no predeclared identifier,
-an absent or placeholder system serial, and the actual installer payload. Smallest
-disk selection (R11) must run before disk writes. The current answer request contains
-no disk list; selection happens locally before installation. The updated fixture has
+The actual installer payload now proves discovery without a predeclared identifier.
+Smallest-disk selection (R11) runs locally before writes; the answer request contains
+no disk list. The fixture has
 a 32 GiB first-enumerated NVMe disk, tied 16 GiB NVMe/SATA disks, and a 4 GiB writable
 USB disk, with markers on each. The run selected the 16 GiB NVMe disk and preserved
-the other three markers. Both VMs used distinct explicit MACs; the unknown VM was
-refused and retained all its markers. An initial empty registration request got a
+the other three markers. Both VMs used distinct emulated NIC MACs, absent from the
+Git inventory; the second VM was refused and retained all its markers. An initial empty registration request got a
 500 response; the first-boot service retried successfully about 30 seconds later.
-Ten Worker tests now pass locally, including concurrent claims, recognition while
+Ten Worker tests pass locally and on GitHub, including concurrent claims, recognition while
 another name is pending, generation changes and retired credentials, missing/invalid
-MACs, duplicate firmware identifiers and conflicting NIC bindings. The updated ISO
-trial must verify that the actual installer payload produces the expected MAC binding.
+MACs, duplicate firmware identifiers and conflicting NIC bindings. The ISO trial
+asserts the exact reported MAC in the stored binding before starting the second VM.
 
 [`enroll/`](../enroll/) is a Worker at `enroll.skaria.cloud` with one SQLite-backed
 Durable Object. Git ([`hosts.json`](../hosts.json), deployed with the Worker from main)
@@ -453,8 +454,8 @@ small PRs with the completion evidence below; these are milestones, not one gian
    one smallest eligible disk without prompting on ties, and preserves every other
    disk's marker. A second VM is refused with disks untouched. First boot receives
    its private credential, and reboot with the image attached boots the installed
-   disk. Prove the proposed installer wrapper on the pinned ISO before extending
-   deployment. Fast Worker tests cover reservation claims, recognition, authorized
+   disk. **Passed on `664bada`** with the actual installer wrapper. Fast Worker tests
+   cover reservation claims, recognition, authorized
    reinstalls, lost callbacks, and missing state. No generic provisioning framework.
 
 4. **Connect the real external services on a disposable machine.** Set up the

@@ -46,13 +46,15 @@
 - The real ISO trial uses `enroll-test`, marked disks of different types and sizes,
   and Secure Boot. All three checks passed on `5bf6f4e`: the ISO selected one 16 GiB
   NVMe disk and preserved the tied SATA, larger NVMe and smaller USB markers.
-  Automatic machine discovery and physical hardware testing are still pending.
+  Automatic machine discovery was the next milestone; physical testing remains.
 
 ## 2026-12-10 — Automatic machine discovery
 
 - Rollback checkpoint before this change: `c387798` (tested disk code `5bf6f4e`).
 - The Worker binds one pending name to automatically reported NIC MACs. Service
   tags and firmware UUIDs are descriptive only. Records/deployment lookups use names.
-- Ten Worker tests pass locally; the ISO trial now supplies no machine serial or
-  UUID and starts a second machine only after the first claims the reservation.
-  GitHub boot proof is pending. Inventory keys stay stable; automatic rename is deferred.
+- All three GitHub checks passed on `664bada`: ten Worker tests, real ISO discovery,
+  and connected Proxmox integration. With no supplied machine serial or UUID, the
+  first VM claimed `enroll-test`; a second was refused with disk markers preserved.
+  Disk selection, Secure Boot, SSH verification and reboot still pass. Physical and
+  live-account tests remain. Inventory keys stay stable; automatic rename is deferred.
