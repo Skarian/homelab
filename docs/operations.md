@@ -52,6 +52,10 @@ bearer credential: keep it private, and revoke it by changing `USB_TOKEN_SHA256`
 
 ## Onboarding a host
 
+The steps below still require a predeclared machine serial. Automatic identity
+discovery (R10) is pending; smallest-disk selection (R11) is in its real-image trial.
+See [the plan](architecture-plan.md#decision-record). Tests use `enroll-test`, not `factory`.
+
 Declare it in [`hosts.json`](../hosts.json) and merge:
 
 ```json
@@ -66,11 +70,10 @@ records are retained for recovery but are not deployment targets.
 - `serial` is the DMI system serial (the Dell service tag). If it is unknown, boot the
   USB: the Worker refuses the host and logs `refused unknown identity <serial>`
   (`npx wrangler tail` in `enroll/`).
-- The OS disk defaults to `/dev/nvme0n1`, the OptiPlex Micro's M.2 slot. Other disks
-  are not touched. Override with an exact udev property, e.g.
-  `"disk": {"ID_SERIAL_SHORT": "..."}`. The installer takes the first match of a
-  filter, so the Worker refuses globs. Enrollment records every disk's model and
-  serial, so a reinstall can pin the serial.
+- The new USB helper chooses the smallest writable internal disk by total capacity,
+  excluding USB/removable drives. Equal sizes use device-name order without prompting.
+  This also applies to authorized reinstalls. No per-host disk selector is used.
+  Rebuild the USB for this version: older images cannot resolve the disk placeholder.
 - `network` is optional (`cidr`, `gateway`, `dns`, `mac`); otherwise DHCP. Use a DHCP
   reservation or a static address outside the pool.
 - Reinstalling requires `generation` + 1. A generation's answer is served once; a

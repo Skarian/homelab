@@ -30,19 +30,15 @@ test('missing or restored records keep installs closed until a person opens enro
 test('installer credential and identity are required before any destructive answer', async () => {
   expect((await answer('HOMELAB-TEST-A', 'wrong')).status).toBe(401)
   expect((await answer('HOMELAB-TEST-X')).status).toBe(403)
-  expect((await answer('HOMELAB-TEST-G')).status).toBe(422) // a glob could match a data disk
   expect((await answer('HOMELAB-TEST-N')).status).toBe(422) // missing generation would bypass the once-only claim
   expect((await call('GET', '/hosts', 'usb-test-token')).status).toBe(401)
 })
 
-test('an answer selects only the declared disk and carries no installer credential', async () => {
+test('an answer delegates disk selection to the installer and carries no USB credential', async () => {
   const alpha = await (await answer('HOMELAB-TEST-A')).text()
-  expect(alpha).toContain('filter.DEVNAME = "/dev/nvme0n1"')
-  expect(alpha).toContain('fqdn = "alpha.skaria.cloud"')
+  expect(alpha).toContain('filter.DEVNAME = "__OS_DISK__"')
+  expect(alpha).toContain('fqdn = "enroll-test.skaria.cloud"')
   expect(alpha).not.toContain('usb-test-token')
-  const beta = await (await answer('HOMELAB-TEST-B')).text()
-  expect(beta).toContain('filter.ID_SERIAL_SHORT = "BETA-OS"')
-  expect(beta).not.toContain('DEVNAME')
 })
 
 test('a generation is served once, even to concurrent or retried requests', async () => {
@@ -63,7 +59,7 @@ test('a host whose callback was lost can still enroll, retries reuse its key, an
   expect((await keys(nonce, 'ssh-ed25519 AAAAOTHER impostor\n')).status).toBe(409)
   expect((await keys('guessed-nonce')).status).toBe(401)
   const hosts = await (await deploy('GET', '/hosts')).json()
-  expect(hosts.hosts['HOMELAB-TEST-A']).toMatchObject({ name: 'alpha', state: 'registered' })
+  expect(hosts.hosts['HOMELAB-TEST-A']).toMatchObject({ name: 'enroll-test', state: 'registered' })
   expect(JSON.stringify(hosts)).not.toContain(key)
 })
 

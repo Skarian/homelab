@@ -38,3 +38,10 @@
   deploy workflow, and `docs/operations.md`. External accounts are not set up yet.
 - The user cannot supply disk serials or touch devices: the OS disk defaults to
   `/dev/nvme0n1` and the Worker refuses glob filters (installer takes first match).
+
+## 2026-12-10 — Smallest-disk installer trial
+
+- Replaced the NVMe default with an installer-side smallest-internal-disk helper;
+  exclude USB/removable drives and break capacity ties automatically by device name.
+- The real ISO trial uses `enroll-test`, marked disks of different types and sizes,
+  and Secure Boot. Boot proof is pending; automatic machine discovery is still pending.

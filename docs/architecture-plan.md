@@ -1,6 +1,6 @@
 # Homelab architecture plan
 
-Status: implementation authorized, updated 2026-12-08. This is the working document for
+Status: implementation authorized, updated 2026-12-10. This is the working document for
 skaria.cloud. It separates **decisions** the user has made from **proposals** that
 are still under discussion. The existing repository is a prototype, not a constraint.
 Earlier candidates and reviews are summarized in [the history](architecture-history.md);
@@ -36,7 +36,9 @@ Confirmed by the user:
   commands, and the result reports which targets succeeded or remain incomplete.
 - Per-machine disk details (serials, udev properties) are not known in advance, and
   the user cannot inspect the device to find them (2026-12-08). OS-disk selection
-  must work from a default policy.
+  uses the smallest disk by total capacity (2026-12-10); no serial input is required.
+- Custom-built PCs may have no useful system serial or service tag (2026-12-10).
+  Enrollment must discover identifiers automatically; the user need not supply them.
 - Onboarding a machine means declaring it in Git and booting a reusable USB.
   Normal setup then finishes without console, dashboard, or laptop commands. A
   small enrollment service on Cloudflare Workers is acceptable. Replacing the USB
@@ -123,6 +125,23 @@ selects an immutable factory release through an update PR, auto-merged when
 eligible. Artifact format, bot, and exact contract remain open. No factory
 repository, workflow, or deployment exists yet.
 
+**R10. Enroll one new machine at a time (2026-12-10).** Git reserves the chosen
+name for the next new machine booted with the authorized USB. Enrollment discovers
+and records its identifiers automatically. The user accepts USB possession as the
+initial authorization and will keep it in a safe. Use `enroll-test` in test examples;
+`factory` is reserved for the real machine.
+
+**R11. Smallest disk is the installation target (2026-12-10).** Choose by total
+device capacity, not partition size or free space. Eligible targets are writable
+internal disks only, excluding the installer medium and USB/removable storage.
+If several eligible disks share the smallest capacity, choose one and continue;
+the user explicitly accepts any tied disk. Use a deterministic ordering for that
+choice, without another approval step. The user accepted this installer policy
+and authorized the next real-image test.
+The policy applies to each explicitly authorized installation, including reinstalls;
+it does not move a running installation when another disk is attached. Consequently,
+adding a smaller eligible disk makes it the target of the next authorized reinstall.
+
 ## Build status
 
 As of 2026-12-08 on PR #1. "Fixture" means GitHub-hosted runners with real Proxmox
@@ -135,7 +154,7 @@ and installer media; no real account, lab network, or OptiPlex has been used.
 | 3. Installer handoff | Worker, USB build, first-boot service, QEMU/UEFI test | Worker failure cases (`npx vitest run`). [ISO run](https://github.com/Skarian/homelab/actions/runs/48218642397), pinned 9.2-1 as UEFI USB: Bearer answer fetch; unknown host refused, disk untouched; NVMe default and serial override chosen over a first-enumerated SATA disk whose marker survives; first-boot service retries until the CA exists, registers keys, receives the test Worker's fake Tailscale key (real join unproven); wrong host key rejected; USB token absent from disk; reboot with USB attached boots the disk, enrollment resumes, no second answer | Physical firmware boot order |
 | 4. External services | `deploy.yml`, `deploy-lab.sh`, HCP `cloud` block, DNS, R2 exports, per-host report | Nothing live | All accounts in [operations](operations.md#one-time-setup-not-yet-done); Tailscale SSH root/SFTP, state locking, fresh-runner state reuse |
 | 5. Factory and data | Sample-app backup/restore through restic and rclone | Local SFTP backend: backup, guest destroyed, fresh guest restored ([run](https://github.com/Skarian/homelab/actions/runs/48211863282)) | Factory repo and release; Google Drive OAuth; 1Password app secrets |
-| 6. Physical OptiPlex | Default NVMe policy; onboarding steps in operations | Virtual only | Service tag, network, recovery key; USB boot, disks, NICs, walk-away with USB inserted |
+| 6. Physical OptiPlex | Current NVMe default; R10/R11 replacement pending | Virtual only | Automatic identity and smallest-disk flow; network, recovery key; USB boot, disks, NICs, walk-away with USB inserted |
 | 7. Stateful move | Not implemented | — | See below |
 
 Proxbase findings that still apply: Proxmox 9 replaced `VM.Monitor` with
@@ -221,20 +240,70 @@ checks the name. The fixture proves both rejections. That Tailscale SSH presents
 registered `/etc/ssh` keys is expected from tailscaled but not yet observed. Terraform
 uses only the API.
 
-### Reusable USB enrollment (implemented; see build status for proof)
+### Reusable USB enrollment (implemented for predeclared serials)
+
+**Onboarding gap (2026-12-10):** tests supply synthetic system serials in advance.
+They do not prove onboarding a custom PC whose identifiers are unknown. The fixed
+NVMe target also proves only the tested disk layout, not a general OS-disk policy.
+
+**Accepted approach, not yet implemented (R10):** Git reserves one name, such as
+`enroll-test`, for the next new machine booted with the authorized USB. The USB
+credential authorizes initial admission; registered keys authenticate later access.
+No hardware identifier or disk serial is required from the user.
+
+**Opus review recommendation (2026-12-10), not implemented:** recognize machines
+by the NIC MAC addresses already reported by the installer. Keep firmware UUIDs
+and serials as descriptive data, not prerequisites. A valid USB request follows:
+
+- MACs match one stored machine: only a higher Git generation authorizes reinstall.
+  Otherwise refuse; an existing machine never takes another pending name.
+- No match: exactly one unbound Git name can be claimed. Store its MACs, generation,
+  and nonce atomically before returning the answer. No pending name or several
+  pending names means no installation. Requests without usable MACs cannot bind.
+- MACs match several records: refuse the conflicting identity. Duplicate firmware
+  UUIDs or placeholder serials do not cause this conflict.
+- A lost answer consumes the claim; bump the bound machine's generation to retry.
+  Complete motherboard/NIC replacement needs an explicit binding reset. A moved USB
+  Ethernet adapter carries its identity with it. Keep bindings through renames;
+  changing a name must not silently create a new reservation.
+
+Records and deployment lookups must stop depending on the predeclared serial. Review
+`deploy-lab.sh`, verification routes, and recovery exports with the Worker change.
+Keep the existing refusal to enroll from a missing or unreconciled restored ledger.
+
+**Installer spike (implemented; boot proof pending):** The pinned 9.2-1 ISO contains
+`proxmox-fetch-answer` in `/pve-installer.squashfs`; its shell tools are in the base
+filesystem. `build-iso.sh` now installs `src/select-disk.sh` around the native fetcher:
+fetch the authorized answer, select the smallest eligible local disk using kernel
+capacity data, and replace an exact `__OS_DISK__` placeholder before the standard
+installer parses it. Ties are ordered by kernel device name. No eligible disk means no
+writes; an older image cannot match the placeholder and must also fail before writes.
+This replaces the Worker's NVMe default and per-host disk filters. The build preserves
+trusted overlay metadata using a Docker build capability and retains the ISO UUID.
+UEFI/Secure Boot, selection and preservation still require a passing real-image run.
+Policy changes require refreshing the reusable USB. R10 identity discovery remains
+unimplemented; this disk trial retains one synthetic predeclared machine serial.
+
+Before calling onboarding proven, test that flow with no predeclared identifier,
+an absent or placeholder system serial, and the actual installer payload. Smallest
+disk selection (R11) must run before disk writes. The current answer request contains
+no disk list; selection happens locally before installation. The updated fixture has
+a 32 GiB first-enumerated NVMe disk, tied 16 GiB NVMe/SATA disks, and a 4 GiB writable
+USB disk, with markers on each. It must select exactly one tied disk and preserve the
+other markers. Both VMs use distinct explicit MACs. The unknown VM must be refused
+without losing its disk markers. R10 still needs fast Worker tests for
+concurrent claims, recognition while another name is pending, generation changes,
+and identical placeholder firmware identifiers on machines with different MACs.
 
 [`enroll/`](../enroll/) is a Worker at `enroll.skaria.cloud` with one SQLite-backed
 Durable Object. Git ([`hosts.json`](../hosts.json), deployed with the Worker from main)
 declares hosts; the store records consumed generations, host keys, CA, disks, and the
-Tailscale device. Requires wired network and outbound internet.
+Tailscale device. Requires wired network and outbound internet. The following is
+the current implementation; replace serial-based recognition when R10 lands.
 
 1. Git declares the DMI serial (Dell service tag), name, install generation, and
-   optionally network settings and an OS-disk override. The installer's request
-   carries DMI and NIC data but no disk list, and its single-disk filter silently
-   takes the first match (pve-installer `get_single_udev_index`). The Worker therefore
-   emits only exact udev filters, defaulting to `DEVNAME=/dev/nvme0n1` (the OptiPlex
-   Micro M.2 slot), and refuses globs. A machine with several NVMe disks needs a serial
-   override, which enrollment's disk report supplies for later generations.
+   optionally network settings. The answer uses the exact `__OS_DISK__` placeholder;
+   the USB helper replaces it with the locally selected smallest internal disk.
 2. The USB sends its revocable token as `Authorization: Bearer` (pve-installer 9.2
    `--answer-auth-token`). The Worker claims the generation synchronously before
    answering, so concurrent or retried requests get 409. The answer carries the
@@ -252,7 +321,8 @@ Tailscale device. Requires wired network and outbound internet.
 
 A lost answer or failed install needs a new generation in Git; a missing callback
 never re-authorizes a wipe. The USB token proves possession, not hardware identity:
-a copied token plus a spoofed serial could claim a pending host. Enrolled hosts get no
+under R10, the token alone can claim the pending name, join the tailnet, and receive
+that machine's deployment. This is the accepted USB-possession trust model. Enrolled hosts get no
 outbound tailnet grants, deployment uses the device the Worker verified, and a lost
 USB is revoked by changing its hash. The Worker dispatches only `deploy.yml` on `main`,
 although its GitHub token is repo-scoped. Cloudflare uses normal HTTPS validation.
@@ -282,9 +352,13 @@ cannot bootstrap themselves from an empty repo. Automate the configuration after
 those initial authorizations. Add the unattended 1Password app-secret identity when
 factory needs it. This setup is not repeated for each new machine.
 
-Before the physical pilot, choose a DHCP reservation or declared static address
-outside the DHCP pool. The installer can turn its DHCP-derived address into static
-configuration; leaving it unreserved risks address conflicts.
+Before the physical pilot, settle LAN address assignment without per-machine MAC
+entry or router visits. The installer can turn its DHCP-derived address into static
+configuration; leaving it unreserved risks address conflicts. Proposed paths are
+automated router reservations, if supported, or a static range outside the DHCP pool
+configured once, with NIC selection discovered locally. The current Worker's static
+network path requires a supplied MAC and must change. This does not block the virtual
+installer spike; the real router/subnet configuration is still unknown.
 
 ### Machine names
 
@@ -365,11 +439,13 @@ small PRs with the completion evidence below; these are milestones, not one gian
    test the actual answer retrieval, disk selection, and installed first-boot code.
    Proxbase v0.4.2 supplies its own answers and hook, so its current test does not
    establish this. Use a small QEMU/UEFI boot test alongside the existing fixture. Done
-   when one image installs two approved virtual identities, refuses an unknown
-   identity, preserves a marker on a second disk, passes a private credential to
-   first boot, and boots the installed disk with the image still attached. Fast
-   Worker tests cover ambiguous disks, duplicate claims, lost callbacks, and missing
-   enrollment state. No installer fork or generic provisioning framework.
+   when an unidentified VM takes the sole pending `enroll-test` name, installs onto
+   one smallest eligible disk without prompting on ties, and preserves every other
+   disk's marker. A second VM is refused with disks untouched. First boot receives
+   its private credential, and reboot with the image attached boots the installed
+   disk. Prove the proposed installer wrapper on the pinned ISO before extending
+   deployment. Fast Worker tests cover reservation claims, recognition, authorized
+   reinstalls, lost callbacks, and missing state. No generic provisioning framework.
 
 4. **Connect the real external services on a disposable machine.** Set up the
    Worker, Tailscale policy, DNS access, and independent state. Exercise the actual
@@ -388,7 +464,7 @@ small PRs with the completion evidence below; these are milestones, not one gian
    fresh guest. Test local-model connectivity with a stand-in; real GPU behavior
    needs its own hardware check. Keep state and enrollment exports recoverable too.
 
-6. **Onboard one physical OptiPlex.** Record its actual disk and network identity.
+6. **Onboard one physical OptiPlex.** Enrollment records disk and network identity.
    Use the same tested image preparation and onboarding path. Verify firmware boot
    behavior, the selected disk, networking, virtualization, and LAN recovery SSH.
    Done when booting the USB results in a configured host and the tested factory

@@ -1,8 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
 import firstBoot from './first-boot.sh'
 
-// The installer's single-disk filter silently takes the first match, so selectors must be exact.
-const DEFAULT_DISK = { DEVNAME: '/dev/nvme0n1' } // OptiPlex Micro M.2 slot; other disks are kept
 const text = (body, status = 200) => new Response(body, { status })
 const bearer = request => request.headers.get('Authorization')?.match(/^Bearer (.+)$/)?.[1] ?? ''
 const sha256 = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))]
@@ -45,8 +43,6 @@ export class Store extends DurableObject {
       return text('unknown identity', 403)
     }
     if (!Number.isSafeInteger(host.generation) || host.generation < 1) return text('declare a positive install generation', 422)
-    const disk = host.disk ?? DEFAULT_DISK
-    if (Object.values(disk).some(value => /[*?[\]]/.test(value))) return text('disk selector must be exact', 422)
     const record = this.kv.get(`host:${serial}`)
     if (record?.generation >= host.generation) {
       console.log(`refused ${name}: generation ${host.generation} already served`)
@@ -56,10 +52,10 @@ export class Store extends DurableObject {
     this.kv.put(`host:${serial}`, { name, generation: host.generation, state: 'answered', nonce: nonceHash })
     this.kv.put(`nonce:${nonceHash}`, serial)
     console.log(`answered ${name} generation ${host.generation}`)
-    return text(this.render(name, host, disk, nonce))
+    return text(this.render(name, host, nonce))
   }
 
-  render(name, host, disk, nonce) {
+  render(name, host, nonce) {
     const network = host.network
       ? `source = "from-answer"\ncidr = ${str(host.network.cidr)}\ngateway = ${str(host.network.gateway)}\n` +
         `dns = ${str(host.network.dns)}\nfilter.ID_NET_NAME_MAC = ${str(`*${host.network.mac.replaceAll(':', '').toLowerCase()}`)}`
@@ -78,7 +74,7 @@ ${network}
 
 [disk-setup]
 filesystem = "ext4"
-${Object.entries(disk).map(([key, value]) => `filter.${key} = ${str(value)}`).join('\n')}
+filter.DEVNAME = "__OS_DISK__"
 
 [first-boot]
 source = "from-url"

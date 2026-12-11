@@ -52,7 +52,7 @@ jobs:
       - run: npm ci
         working-directory: enroll
 
-      - name: Install two hosts from the real image and refuse an unknown one
+      - name: Install onto one smallest internal disk and preserve the others
         run: bash enroll/iso-test.sh
 
       - name: Capture installer screens on failure
