@@ -50,6 +50,11 @@ Confirmed by the user:
   that should open in a browser on another PC. Both use the Cloudflare-managed
   domain skaria.cloud.
 - Normal operation must not require repeated interactive 1Password logins.
+- Show onboarding progress after USB boot without needing the machine's console:
+  last confirmed stage, last contact, deployment run and verified result.
+- Use a dedicated `skaria.cloud` 1Password vault as the credential source, with one
+  service-account credential stored in GitHub. Real-account development tests must
+  exercise the same credential flow as deployment; make this setup easy to copy.
 - Test the automation before installing real machines. Simulated hardware and
   external services are acceptable; replacing Proxmox itself with mocks is not.
   No spare local machine or standing server rental. A dedicated staging cluster
@@ -142,6 +147,17 @@ The policy applies to each explicitly authorized installation, including reinsta
 it does not move a running installation when another disk is attached. Consequently,
 adding a smaller eligible disk makes it the target of the next authorized reinstall.
 
+**R12. Central credential source and real-account tests (2026-12-10).** The user
+wants a dedicated `skaria.cloud` 1Password vault, one GitHub bootstrap credential,
+and development tests using real credentials. This replaces the plan to defer
+1Password until factory and store each provider credential separately in GitHub.
+The trusted acceptance test must use real providers. The proposed split below
+retains credential-free unit and public PR checks.
+
+**R13. Visible progress after USB boot (2026-12-10).** The user needs to see the
+machine's progress through installation, enrollment and deployment. A small private
+view backed by the existing Worker is proposed below; no progress UI exists yet.
+
 ## Build status
 
 As of 2026-12-10 on PR #1, all three checks pass on `664bada`: ten Worker tests,
@@ -154,7 +170,7 @@ account, lab network, or OptiPlex has been used.
 | 1. PR CI | `integration.yml` and `enrollment.yml` on relevant PR paths, no secrets | [connected run](https://github.com/Skarian/homelab/actions/runs/48206142330) on a PR | — |
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
 | 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48691494754) on `664bada`: ten Worker tests; real 9.2-1 ISO claims a name without supplied machine identifiers; second VM refused with markers intact; one tied 16 GiB disk selected and all other markers preserved; Secure Boot, SSH verification, fake-key handoff, USB-token exclusion and reboot pass | Physical firmware and disks; live Tailscale join |
-| 4. External services | `deploy.yml`, `deploy-lab.sh`, HCP `cloud` block, DNS, R2 exports, per-host report | Nothing live | All accounts in [operations](operations.md#one-time-setup-not-yet-done); Tailscale SSH root/SFTP, state locking, fresh-runner state reuse |
+| 4. External services | `deploy.yml`, `deploy-lab.sh`, HCP `cloud` block, DNS, R2 exports, per-host report | Nothing live | One-vault credential loading, real-account acceptance test, visible progress; accounts in [operations](operations.md#one-time-setup-not-yet-done); Tailscale SSH root/SFTP, state locking, fresh-runner state reuse |
 | 5. Factory and data | Sample-app backup/restore through restic and rclone | Local SFTP backend: backup, guest destroyed, fresh guest restored ([run](https://github.com/Skarian/homelab/actions/runs/48211863282)) | Factory repo and release; Google Drive OAuth; 1Password app secrets |
 | 6. Physical OptiPlex | Smallest-disk flow and automatic discovery tested virtually | Virtual only | Network, recovery key; physical USB boot, disks, NICs, walk-away with USB inserted |
 | 7. Stateful move | Not implemented | — | See below |
@@ -206,7 +222,7 @@ interrupted migration. A Git revert does not reverse database changes. Scheduled
 can detect drift but are not continuous monitoring. Running applications must not
 depend on a runner.
 
-### Credentials (implemented and tested in the fixture)
+### Credentials (fixture proven; vault integration planned)
 
 Each deployment creates its own Proxmox API token with a six-hour expiry (the
 GitHub-hosted job limit) and removes it on exit
@@ -222,17 +238,41 @@ file transfer remain unproven until the accounts exist.
 | --- | --- |
 | Agent preparing a PR | Configuration and secret references only |
 | PR checks | No lab credentials or private network access |
-| Trusted main deployment | Cloudflare deployment and state-backend credentials in a main-only environment; Tailscale access through GitHub identity federation |
-| Temporary runner | Tailscale SSH access and a per-run Proxmox API token; app secrets from a scoped 1Password service account when needed |
+| Trusted main deployment and acceptance test | One read-only 1Password service-account token in a main-only GitHub environment; provider secrets loaded from the dedicated vault; Tailscale access through GitHub identity federation |
+| Temporary runner | Only the loaded credentials needed for its job, Tailscale SSH access and a per-run Proxmox API token |
 | Enrollment Worker | USB-token verifier, tag-limited Tailscale key issuer, repo-scoped workflow-dispatch credential; no 1Password access |
 | Managed host or app | Its own runtime secrets in protected files; no vault-wide token |
 | Recovery operator | Documented way to obtain credentials and run the same commands outside GitHub |
 
-The factory milestone adds one read-only 1Password automation identity for app
-secrets. Avoid separate vault writers just to save tokens we can recreate. Initial
-account setup and recovery may require human authentication; normal deploys do not.
-Document how to replace each long-lived credential. Masking alone does not make
-arbitrary logs or artifacts safe.
+GitHub stores `OP_SERVICE_ACCOUNT_TOKEN`; the account can read only the dedicated
+vault. Git contains configurable `op://<vault>/<item>/<field>` references. Use the
+official secret-loading action, with its token scoped to that step. Local trusted
+integration runs resolve the same references with the 1Password CLI. Service-account
+access removes routine interactive prompts; initial account setup remains one-time work.
+
+The runner deploys the Worker's required secrets from the vault: Tailscale issuer,
+workflow-dispatch credential and deploy token; derive the USB-token hash from the
+vault's USB credential. Hosts and the Worker never receive the vault-wide token.
+Per-run Proxmox tokens remain generated, not written back to the vault. Keep the
+private recovery SSH key outside the automation-readable vault; its public key can
+be shared. Provider credentials still live in Worker secret storage where needed,
+but deployment synchronizes them from one source. Masking does not make arbitrary
+logs, first-boot URLs or installer-image artifacts safe to publish.
+
+**Trusted acceptance test (planned):** use real Cloudflare, Tailscale, HCP and Drive
+credentials from this vault, the real ISO and the deployment entrypoint. Give it a
+separate enrollment Worker/store and USB token, host/DNS names, Terraform workspace
+and backup prefix. It must never claim the real lab's pending name or share its
+state. These are disposable resources in the same accounts, not a standing staging
+cluster. The shared service account still carries lab authority; namespacing is not
+a separate security boundary. Clean up only that run's recorded resources.
+
+Run this from trusted main code, automatically for relevant changes and on explicit
+dispatch. Keep unit tests, rejection tests and public PR checks credential-free;
+never execute an untrusted PR head in the secret-bearing job. Their existing fake
+keys remain useful, but passing them does not replace the real-account acceptance
+test. Copies of the repo populate the documented vault items, set one GitHub secret
+and their non-secret account/domain settings, then run the same setup.
 
 SSH host keys and the Proxmox CA come from first-boot registration, authenticated by
 the install generation's nonce. Deployments use them with strict host-key checking and
@@ -241,6 +281,32 @@ Terraform trusts the CA through `SSL_CERT_FILE` (bpg has no CA option) and still
 checks the name. The fixture proves both rejections. That Tailscale SSH presents the
 registered `/etc/ssh` keys is expected from tailscaled but not yet observed. Terraform
 uses only the API.
+
+### Progress after USB boot (planned)
+
+Reuse the enrollment records for a small read-only page at
+`enroll.skaria.cloud/status`, with a proposed Cloudflare Access login. Keep the
+installer endpoints on their existing machine credentials, so a browser login never
+blocks an install. Protect the status data route as well as the page, including
+alternate Worker URLs. No frontend framework or separate monitoring database.
+
+Show confirmed stages: **waiting for USB → installer contacted / waiting for first
+boot → first boot reached → Tailscale joined → deployment queued/running → host and
+guest configured → service checks passed**. Each update includes its time; show
+retry/failure information, a GitHub run link, desired commit and last verified commit.
+If no further report arrives, show when contact stopped and that progress is unknown.
+Answer delivery does not prove installation completed, and first-boot-script download
+does not prove it ran. The installer has no continuous telemetry in our current path;
+do not invent a percentage or add an arbitrary deadline.
+
+The first-boot service reports through its generation credential; CI reports with
+the deploy credential, bound to the generation, commit and run. Old runs must not
+overwrite newer progress. Keep stages and safe error summaries separate from secrets
+and raw command output. Mark ready only after the intended services pass checks;
+this is a deployment result, not a claim of continuous service monitoring.
+
+Prove the view in the real-account trial: observe a paused stage, an actual retry or
+failure, a successful completion, and rejection of unauthenticated status access.
 
 ### Reusable USB enrollment (automatic discovery proven in QEMU)
 
@@ -359,8 +425,9 @@ Stop enrollment until records are reconciled; existing workloads keep running.
 One-time setup connects Cloudflare, Tailscale, GitHub, and the state backend, creates
 the scoped credentials, and prepares the USB. Account ownership and initial access
 cannot bootstrap themselves from an empty repo. Automate the configuration after
-those initial authorizations. Add the unattended 1Password app-secret identity when
-factory needs it. This setup is not repeated for each new machine.
+those initial authorizations. Populate the dedicated vault for the live integration
+milestone; factory later adds its own secret items. This setup is not repeated for
+each new machine.
 
 Before the physical pilot, settle LAN address assignment without per-machine MAC
 entry or router visits. The installer can turn its DHCP-derived address into static
@@ -424,7 +491,7 @@ Terraform-provisioned guest, a persistent path (`/var/lib/homelab-probe`), an
 application-consistent backup, restore into an empty guest, and a health check
 (the HTTP record check). A factory release would add an immutable artifact digest,
 resource requirements, and secret references; Renovate or a factory workflow would
-open the version PR. 1Password read-only automation waits until factory has secrets.
+open the version PR. Factory extends the vault integration established by the live test.
 
 ## Proposed build sequence
 
@@ -458,14 +525,16 @@ small PRs with the completion evidence below; these are milestones, not one gian
    cover reservation claims, recognition, authorized
    reinstalls, lost callbacks, and missing state. No generic provisioning framework.
 
-4. **Connect the real external services on a disposable machine.** Set up the
-   Worker, Tailscale policy, DNS access, and independent state. Exercise the actual
-   image from trusted main code against isolated test identities and state, with no
-   existing lab node. Prove Tailscale SSH root access and Ansible file transfer.
+4. **Connect the real external services on a disposable machine.** First implement
+   the one-vault credential flow and progress view above. Set up the Worker,
+   Tailscale policy, DNS access, and independent state. Exercise the actual image
+   from trusted main code using real vault credentials and disposable resources,
+   without an existing lab node. Prove Tailscale SSH root access and Ansible file transfer.
    Then connect merge/enrollment triggers to the same deployment entrypoint. Done
    when named SSH and the sample app work, an update preserves data, a fresh runner
    reuses remote state, competing Terraform writers are locked out, and cleanup
-   removes the test resources. Report the verified commit per target.
+   removes the test resources. Show the stages, last contact, failures and verified
+   commit per target without requiring the machine's console.
 
 5. **Test factory and data recovery in a guest.** Home Lab provisions its VM; the
    separate factory repo supplies a pinned release and detailed agent tests. Add
@@ -498,6 +567,9 @@ of this sequence, with service-readiness checks instead of arbitrary boot deadli
 [scheduled workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule),
 [GitHub environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments),
 [1Password service accounts](https://www.1password.dev/service-accounts),
+[1Password GitHub Actions](https://www.1password.dev/ci-cd/github-actions),
+[GitHub trusted workflow guidance](https://docs.github.com/en/actions/reference/security/secure-use),
+[Cloudflare Access for Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/),
 [Tailscale GitHub Action](https://tailscale.com/docs/integrations/github/github-action),
 [Tailscale auth keys](https://tailscale.com/docs/features/access-control/auth-keys),
 [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh),

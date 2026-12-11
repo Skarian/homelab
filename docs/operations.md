@@ -6,21 +6,33 @@ How the implemented pieces are set up and used. Status and evidence live in the
 ## One-time setup (not yet done)
 
 These deployment integrations are not configured; the live path has not run.
-Existing personal accounts can be used. Store credentials where listed, never in Git.
+The agreed next version uses one dedicated `skaria.cloud` 1Password vault and one
+GitHub environment secret, `OP_SERVICE_ACCOUNT_TOKEN`, scoped read-only to that vault.
+The table is the target setup: `deploy.yml` still reads separate GitHub secrets and
+must be updated before following this flow. Existing personal accounts can be used.
 
-| Service | Create | Store as |
+| Service | Create | Credential source / non-secret configuration |
 | --- | --- | --- |
-| GitHub | Environment `production`, deployments from `main` only | (holds the secrets below) |
-| HCP Terraform | Organization, workspace `homelab` in **Local** execution mode, API token | var `TF_CLOUD_ORGANIZATION`, secret `TF_API_TOKEN` |
-| Cloudflare | API token: Workers Scripts and Routes edit, DNS edit on `skaria.cloud`, R2 edit; R2 bucket `homelab-recovery` | secret `CLOUDFLARE_API_TOKEN`, vars `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` |
-| Tailscale | Federated identity for this repo with tag `tag:ci`; OAuth client with `auth_keys` (tag `tag:homelab`) and device read for the Worker | vars `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE`; Worker secrets `TAILSCALE_CLIENT_ID`, `TAILSCALE_CLIENT_SECRET` |
-| GitHub token for the Worker | Fine-grained token, this repo, Actions read/write | Worker secret `GITHUB_TOKEN` |
-| Deploy token | `openssl rand -hex 32` | secret `ENROLL_DEPLOY_TOKEN` and Worker secret `DEPLOY_TOKEN` |
-| USB token | `openssl rand -hex 32`, kept on the computer that builds the USB | Worker secret `USB_TOKEN_SHA256` (its SHA-256) |
-| Google Drive | rclone remote named `gdrive` (`rclone config`, own OAuth client); restic password also kept in 1Password | secrets `RCLONE_DRIVE_CONFIG` (the config text), `RESTIC_PASSWORD` |
-| Recovery SSH key | Key pair kept offline or in 1Password | var `RECOVERY_SSH_KEY` (public key) |
+| GitHub / 1Password | Environment `production`, main-only; vault and read-only service account | GitHub secret `OP_SERVICE_ACCOUNT_TOKEN`; configurable vault name, default `skaria.cloud` |
+| HCP Terraform | Organization, workspace `homelab` in **Local** execution mode, API token | `op://skaria.cloud/terraform/api-token`; var `TF_CLOUD_ORGANIZATION` |
+| Cloudflare | API token: Workers Scripts and Routes edit, DNS edit on `skaria.cloud`, R2 edit; R2 bucket `homelab-recovery` | `op://skaria.cloud/cloudflare/api-token`; vars `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` |
+| Tailscale | Federated identity for this repo with tag `tag:ci`; OAuth client with `auth_keys` (tag `tag:homelab`) and device read for the Worker | `op://skaria.cloud/tailscale/client-id` and `client-secret`; vars `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE` |
+| GitHub token for the Worker | Fine-grained token, this repo, Actions read/write | `op://skaria.cloud/github/actions-token` |
+| Deploy token | Random token shared by the runner and Worker | `op://skaria.cloud/enrollment/deploy-token` |
+| USB token | Random token for the reusable USB | `op://skaria.cloud/enrollment/usb-token`; deploy its SHA-256 as Worker secret `USB_TOKEN_SHA256` |
+| Google Drive | rclone remote named `gdrive` and restic password | `op://skaria.cloud/backup/rclone-config` and `restic-password` |
+| Recovery SSH key | Key pair kept offline or outside the automation-readable vault | `op://skaria.cloud/recovery/public-key`; private key stays outside runner access |
 
-Worker secrets are set with `npx wrangler secret put NAME` in `enroll/`.
+The trusted job will load these references through the official 1Password action
+and synchronize only the Worker's required secrets with Wrangler. Machines and the
+Worker receive no 1Password service-account token. The same vault feeds local trusted
+tests through the CLI. Initial provider accounts, token creation and vault population
+are one-time work; copying the repo still needs those accounts and domain settings.
+
+The real-account acceptance test will use separate Worker/store, USB token, names,
+Terraform workspace and backup paths. Real credentials do not authorize tests to
+claim the real lab's pending name or overwrite its state. Public PR checks remain
+credential-free. See [the credential plan](architecture-plan.md#credentials-fixture-proven-vault-integration-planned).
 
 Merge these into the existing tailnet policy instead of replacing it. Enrolled hosts
 get no grant of their own, so a host that joins cannot reach other machines. If the
@@ -91,6 +103,15 @@ the Worker starts the deploy workflow. That workflow verifies the host, adds
 `<name>.skaria.cloud`, applies the declared configuration, and retires the install
 credential. Then `ssh root@<name>` works over Tailscale SSH. Over the LAN, the recovery
 key logs in as root.
+
+## Watching progress (planned)
+
+The proposed private `enroll.skaria.cloud/status` page will show the last confirmed
+stage from USB contact through service checks, last-contact time, retry/failure status,
+desired and verified commits, and the GitHub deployment link. It will reuse Worker
+records behind authenticated read-only access; no progress page exists yet.
+While the installer runs, the truthful state is "waiting for first boot". If reports
+stop, the page shows the last contact rather than claiming the machine is healthy.
 
 ## Recovery
 

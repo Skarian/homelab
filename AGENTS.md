@@ -58,3 +58,12 @@
   first VM claimed `enroll-test`; a second was refused with disk markers preserved.
   Disk selection, Secure Boot, SSH verification and reboot still pass. Physical and
   live-account tests remain. Inventory keys stay stable; automatic rename is deferred.
+
+## 2026-12-10 — Live credentials and onboarding visibility plan
+
+- The next slice uses one dedicated `skaria.cloud` 1Password vault and a read-only
+  service-account token in GitHub. Provider and Worker secrets come from that vault.
+- Real-account acceptance tests use disposable resources; public PR checks retain
+  fake credentials. Add visible stages from USB contact through verified deployment.
+- Updated the plan and operations contract only. Vault loading, live tests and the
+  proposed private Worker status page are not implemented or configured yet.
