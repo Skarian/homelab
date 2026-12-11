@@ -53,7 +53,8 @@ bearer credential: keep it private, and revoke it by changing `USB_TOKEN_SHA256`
 ## Onboarding a host
 
 The steps below still require a predeclared machine serial. Automatic identity
-discovery (R10) is pending; smallest-disk selection (R11) is in its real-image trial.
+discovery (R10) is pending; smallest-disk selection (R11) passed its real-image
+[GitHub trial](https://github.com/Skarian/homelab/actions/runs/48687114405), including Secure Boot.
 See [the plan](architecture-plan.md#decision-record). Tests use `enroll-test`, not `factory`.
 
 Declare it in [`hosts.json`](../hosts.json) and merge:

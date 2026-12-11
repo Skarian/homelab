@@ -144,17 +144,17 @@ adding a smaller eligible disk makes it the target of the next authorized reinst
 
 ## Build status
 
-As of 2026-12-08 on PR #1. "Fixture" means GitHub-hosted runners with real Proxmox
+As of 2026-12-10 on PR #1, tested code `5bf6f4e`. "Fixture" means GitHub-hosted runners with real Proxmox
 and installer media; no real account, lab network, or OptiPlex has been used.
 
 | Step | Implemented | Proven | Outstanding |
 | --- | --- | --- | --- |
 | 1. PR CI | `integration.yml` and `enrollment.yml` on relevant PR paths, no secrets | [connected run](https://github.com/Skarian/homelab/actions/runs/48206142330) on a PR | — |
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
-| 3. Installer handoff | Worker, USB build, first-boot service, QEMU/UEFI test | Worker failure cases (`npx vitest run`). [ISO run](https://github.com/Skarian/homelab/actions/runs/48218642397), pinned 9.2-1 as UEFI USB: Bearer answer fetch; unknown host refused, disk untouched; NVMe default and serial override chosen over a first-enumerated SATA disk whose marker survives; first-boot service retries until the CA exists, registers keys, receives the test Worker's fake Tailscale key (real join unproven); wrong host key rejected; USB token absent from disk; reboot with USB attached boots the disk, enrollment resumes, no second answer | Physical firmware boot order |
+| 3. Installer handoff | Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48687114405) on `5bf6f4e`: six Worker tests; real 9.2-1 ISO boots with Secure Boot; selects one tied 16 GiB disk and preserves all other markers, including a smaller USB; unknown serial refused; SSH verification, fake-key handoff, USB-token exclusion and reboot with USB attached pass | R10 automatic identity discovery; physical firmware and disks; live Tailscale join |
 | 4. External services | `deploy.yml`, `deploy-lab.sh`, HCP `cloud` block, DNS, R2 exports, per-host report | Nothing live | All accounts in [operations](operations.md#one-time-setup-not-yet-done); Tailscale SSH root/SFTP, state locking, fresh-runner state reuse |
 | 5. Factory and data | Sample-app backup/restore through restic and rclone | Local SFTP backend: backup, guest destroyed, fresh guest restored ([run](https://github.com/Skarian/homelab/actions/runs/48211863282)) | Factory repo and release; Google Drive OAuth; 1Password app secrets |
-| 6. Physical OptiPlex | Current NVMe default; R10/R11 replacement pending | Virtual only | Automatic identity and smallest-disk flow; network, recovery key; USB boot, disks, NICs, walk-away with USB inserted |
+| 6. Physical OptiPlex | Smallest-disk flow tested virtually; R10 identity discovery pending | Virtual only | Automatic identity; network, recovery key; physical USB boot, disks, NICs, walk-away with USB inserted |
 | 7. Stateful move | Not implemented | — | See below |
 
 Proxbase findings that still apply: Proxmox 9 replaced `VM.Monitor` with
@@ -271,7 +271,7 @@ Records and deployment lookups must stop depending on the predeclared serial. Re
 `deploy-lab.sh`, verification routes, and recovery exports with the Worker change.
 Keep the existing refusal to enroll from a missing or unreconciled restored ledger.
 
-**Installer spike (implemented; boot proof pending):** The pinned 9.2-1 ISO contains
+**Installer trial (passed on `5bf6f4e`):** The pinned 9.2-1 ISO contains
 `proxmox-fetch-answer` in `/pve-installer.squashfs`; its shell tools are in the base
 filesystem. `build-iso.sh` now installs `src/select-disk.sh` around the native fetcher:
 fetch the authorized answer, select the smallest eligible local disk using kernel
@@ -279,8 +279,9 @@ capacity data, and replace an exact `__OS_DISK__` placeholder before the standar
 installer parses it. Ties are ordered by kernel device name. No eligible disk means no
 writes; an older image cannot match the placeholder and must also fail before writes.
 This replaces the Worker's NVMe default and per-host disk filters. The build preserves
-trusted overlay metadata using a Docker build capability and retains the ISO UUID.
-UEFI/Secure Boot, selection and preservation still require a passing real-image run.
+trusted overlay metadata using a Linux scratch volume and Docker build capability,
+and retains the ISO UUID. [The real-image run](https://github.com/Skarian/homelab/actions/runs/48687114405/job/149652665029)
+passed UEFI/Secure Boot, disk selection, preservation markers and reboot checks.
 Policy changes require refreshing the reusable USB. R10 identity discovery remains
 unimplemented; this disk trial retains one synthetic predeclared machine serial.
 
@@ -289,9 +290,11 @@ an absent or placeholder system serial, and the actual installer payload. Smalle
 disk selection (R11) must run before disk writes. The current answer request contains
 no disk list; selection happens locally before installation. The updated fixture has
 a 32 GiB first-enumerated NVMe disk, tied 16 GiB NVMe/SATA disks, and a 4 GiB writable
-USB disk, with markers on each. It must select exactly one tied disk and preserve the
-other markers. Both VMs use distinct explicit MACs. The unknown VM must be refused
-without losing its disk markers. R10 still needs fast Worker tests for
+USB disk, with markers on each. The run selected the 16 GiB NVMe disk and preserved
+the other three markers. Both VMs used distinct explicit MACs; the unknown VM was
+refused and retained all its markers. An initial empty registration request got a
+500 response; the first-boot service retried successfully about 30 seconds later.
+R10 still needs fast Worker tests for
 concurrent claims, recognition while another name is pending, generation changes,
 and identical placeholder firmware identifiers on machines with different MACs.
 

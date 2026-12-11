@@ -44,4 +44,6 @@
 - Replaced the NVMe default with an installer-side smallest-internal-disk helper;
   exclude USB/removable drives and break capacity ties automatically by device name.
 - The real ISO trial uses `enroll-test`, marked disks of different types and sizes,
-  and Secure Boot. Boot proof is pending; automatic machine discovery is still pending.
+  and Secure Boot. All three checks passed on `5bf6f4e`: the ISO selected one 16 GiB
+  NVMe disk and preserved the tied SATA, larger NVMe and smaller USB markers.
+  Automatic machine discovery and physical hardware testing are still pending.
