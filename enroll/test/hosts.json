@@ -1,4 +1,3 @@
 {
-  "enroll-test": { "serial": "HOMELAB-TEST-A", "generation": 1 },
-  "invalid": { "serial": "HOMELAB-TEST-N" }
+  "enroll-test": { "generation": 1 }
 }

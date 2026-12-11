@@ -47,3 +47,12 @@
   and Secure Boot. All three checks passed on `5bf6f4e`: the ISO selected one 16 GiB
   NVMe disk and preserved the tied SATA, larger NVMe and smaller USB markers.
   Automatic machine discovery and physical hardware testing are still pending.
+
+## 2026-12-10 — Automatic machine discovery
+
+- Rollback checkpoint before this change: `c387798` (tested disk code `5bf6f4e`).
+- The Worker binds one pending name to automatically reported NIC MACs. Service
+  tags and firmware UUIDs are descriptive only. Records/deployment lookups use names.
+- Ten Worker tests pass locally; the ISO trial now supplies no machine serial or
+  UUID and starts a second machine only after the first claims the reservation.
+  GitHub boot proof is pending. Inventory keys stay stable; automatic rename is deferred.

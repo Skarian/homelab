@@ -144,17 +144,18 @@ adding a smaller eligible disk makes it the target of the next authorized reinst
 
 ## Build status
 
-As of 2026-12-10 on PR #1, tested code `5bf6f4e`. "Fixture" means GitHub-hosted runners with real Proxmox
-and installer media; no real account, lab network, or OptiPlex has been used.
+As of 2026-12-10 on PR #1, ISO-tested code `5bf6f4e`; automatic discovery passes
+ten local Worker tests and awaits its ISO run. "Fixture" means GitHub-hosted runners
+with real Proxmox and installer media; no real account, lab network, or OptiPlex has been used.
 
 | Step | Implemented | Proven | Outstanding |
 | --- | --- | --- | --- |
 | 1. PR CI | `integration.yml` and `enrollment.yml` on relevant PR paths, no secrets | [connected run](https://github.com/Skarian/homelab/actions/runs/48206142330) on a PR | — |
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
-| 3. Installer handoff | Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48687114405) on `5bf6f4e`: six Worker tests; real 9.2-1 ISO boots with Secure Boot; selects one tied 16 GiB disk and preserves all other markers, including a smaller USB; unknown serial refused; SSH verification, fake-key handoff, USB-token exclusion and reboot with USB attached pass | R10 automatic identity discovery; physical firmware and disks; live Tailscale join |
+| 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48687114405) on `5bf6f4e`: six Worker tests; real 9.2-1 ISO boots with Secure Boot; selects one tied 16 GiB disk and preserves all other markers, including a smaller USB; unknown serial refused; SSH verification, fake-key handoff, USB-token exclusion and reboot with USB attached pass. Ten updated Worker tests pass locally | Real-ISO proof of automatic discovery; physical firmware and disks; live Tailscale join |
 | 4. External services | `deploy.yml`, `deploy-lab.sh`, HCP `cloud` block, DNS, R2 exports, per-host report | Nothing live | All accounts in [operations](operations.md#one-time-setup-not-yet-done); Tailscale SSH root/SFTP, state locking, fresh-runner state reuse |
 | 5. Factory and data | Sample-app backup/restore through restic and rclone | Local SFTP backend: backup, guest destroyed, fresh guest restored ([run](https://github.com/Skarian/homelab/actions/runs/48211863282)) | Factory repo and release; Google Drive OAuth; 1Password app secrets |
-| 6. Physical OptiPlex | Smallest-disk flow tested virtually; R10 identity discovery pending | Virtual only | Automatic identity; network, recovery key; physical USB boot, disks, NICs, walk-away with USB inserted |
+| 6. Physical OptiPlex | Smallest-disk flow tested virtually; automatic discovery implemented | Virtual only | Discovery ISO proof; network, recovery key; physical USB boot, disks, NICs, walk-away with USB inserted |
 | 7. Stateful move | Not implemented | — | See below |
 
 Proxbase findings that still apply: Proxmox 9 replaced `VM.Monitor` with
@@ -240,18 +241,19 @@ checks the name. The fixture proves both rejections. That Tailscale SSH presents
 registered `/etc/ssh` keys is expected from tailscaled but not yet observed. Terraform
 uses only the API.
 
-### Reusable USB enrollment (implemented for predeclared serials)
+### Reusable USB enrollment (automatic discovery implemented; ISO proof pending)
 
-**Onboarding gap (2026-12-10):** tests supply synthetic system serials in advance.
-They do not prove onboarding a custom PC whose identifiers are unknown. The fixed
-NVMe target also proves only the tested disk layout, not a general OS-disk policy.
+**Current proof boundary:** the previous ISO run (`5bf6f4e`) proved disk selection
+with a synthetic predeclared machine serial. The new trial removes that prerequisite.
+It boots a VM with no supplied DMI serial or UUID against only
+`{"enroll-test":{"generation":1}}`, then refuses a second VM after the name is claimed.
 
-**Accepted approach, not yet implemented (R10):** Git reserves one name, such as
+**Accepted and implemented approach (R10):** Git reserves one name, such as
 `enroll-test`, for the next new machine booted with the authorized USB. The USB
 credential authorizes initial admission; registered keys authenticate later access.
 No hardware identifier or disk serial is required from the user.
 
-**Opus review recommendation (2026-12-10), not implemented:** recognize machines
+The Worker recognizes machines
 by the NIC MAC addresses already reported by the installer. Keep firmware UUIDs
 and serials as descriptive data, not prerequisites. A valid USB request follows:
 
@@ -264,12 +266,14 @@ and serials as descriptive data, not prerequisites. A valid USB request follows:
   UUIDs or placeholder serials do not cause this conflict.
 - A lost answer consumes the claim; bump the bound machine's generation to retry.
   Complete motherboard/NIC replacement needs an explicit binding reset. A moved USB
-  Ethernet adapter carries its identity with it. Keep bindings through renames;
-  changing a name must not silently create a new reservation.
+  Ethernet adapter carries its identity with it. Inventory keys are stable identities:
+  changing a key declares a new reservation; the old bound machine remains recognized
+  and is refused. Automatic renaming is not implemented.
 
-Records and deployment lookups must stop depending on the predeclared serial. Review
-`deploy-lab.sh`, verification routes, and recovery exports with the Worker change.
-Keep the existing refusal to enroll from a missing or unreconciled restored ledger.
+Records, deployment lookups, verification routes and recovery exports now use the
+declared name rather than a supplied serial. The existing refusal to enroll from a
+missing or unreconciled restored ledger remains. No live enrollment service has been
+configured; old serial-keyed trial exports are not automatically migrated.
 
 **Installer trial (passed on `5bf6f4e`):** The pinned 9.2-1 ISO contains
 `proxmox-fetch-answer` in `/pve-installer.squashfs`; its shell tools are in the base
@@ -282,8 +286,8 @@ This replaces the Worker's NVMe default and per-host disk filters. The build pre
 trusted overlay metadata using a Linux scratch volume and Docker build capability,
 and retains the ISO UUID. [The real-image run](https://github.com/Skarian/homelab/actions/runs/48687114405/job/149652665029)
 passed UEFI/Secure Boot, disk selection, preservation markers and reboot checks.
-Policy changes require refreshing the reusable USB. R10 identity discovery remains
-unimplemented; this disk trial retains one synthetic predeclared machine serial.
+Disk-policy changes require refreshing the reusable USB. Automatic discovery is a
+Worker change; it uses the installer payload already sent by that same USB.
 
 Before calling onboarding proven, test that flow with no predeclared identifier,
 an absent or placeholder system serial, and the actual installer payload. Smallest
@@ -294,23 +298,25 @@ USB disk, with markers on each. The run selected the 16 GiB NVMe disk and preser
 the other three markers. Both VMs used distinct explicit MACs; the unknown VM was
 refused and retained all its markers. An initial empty registration request got a
 500 response; the first-boot service retried successfully about 30 seconds later.
-R10 still needs fast Worker tests for
-concurrent claims, recognition while another name is pending, generation changes,
-and identical placeholder firmware identifiers on machines with different MACs.
+Ten Worker tests now pass locally, including concurrent claims, recognition while
+another name is pending, generation changes and retired credentials, missing/invalid
+MACs, duplicate firmware identifiers and conflicting NIC bindings. The updated ISO
+trial must verify that the actual installer payload produces the expected MAC binding.
 
 [`enroll/`](../enroll/) is a Worker at `enroll.skaria.cloud` with one SQLite-backed
 Durable Object. Git ([`hosts.json`](../hosts.json), deployed with the Worker from main)
 declares hosts; the store records consumed generations, host keys, CA, disks, and the
-Tailscale device. Requires wired network and outbound internet. The following is
-the current implementation; replace serial-based recognition when R10 lands.
+Tailscale device. Requires wired network and outbound internet.
 
-1. Git declares the DMI serial (Dell service tag), name, install generation, and
-   optionally network settings. The answer uses the exact `__OS_DISK__` placeholder;
+1. Git declares the name, install generation and optionally network settings. An
+   unrecognized machine claims the sole pending name using its automatically reported
+   NIC addresses. The answer uses the exact `__OS_DISK__` placeholder;
    the USB helper replaces it with the locally selected smallest internal disk.
 2. The USB sends its revocable token as `Authorization: Bearer` (pve-installer 9.2
    `--answer-auth-token`). The Worker claims the generation synchronously before
-   answering, so concurrent or retried requests get 409. The answer carries the
-   generation nonce only in the first-boot URL; it is secret and stays out of logs.
+   answering. A retry from that machine gets 409; a second new machine gets 403
+   because the reservation is consumed. The answer carries the generation nonce in
+   the first-boot URL. Treat that URL and request logs as private until it is retired.
 3. The first-boot hook installs a persistent systemd service. It registers host keys,
    CA, and disks with the nonce and receives one single-use, pre-authorized
    `tag:homelab` key; retries reuse it. The host joins Tailscale directly and reports
@@ -365,8 +371,9 @@ installer spike; the real router/subnet configuration is still unknown.
 
 ### Machine names
 
-A name in inventory sets the hostname, Tailscale name, and DNS record; physical identity
-stays separate so a rename does not recreate the host. `ssh neil@worker1.skaria.cloud`
+A stable inventory key sets the hostname, Tailscale name, and DNS record. Automatic
+renaming is not implemented; a renamed Git key is a new declaration and cannot be
+claimed by the old bound machine. `ssh neil@worker1.skaria.cloud`
 (account illustrative); MagicDNS allows `ssh neil@worker1`, and generated client config
 can allow `ssh worker1`. DNS records are updated from authenticated enrollment results.
 Name collisions are rejected, and host verification is never disabled.

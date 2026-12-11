@@ -31,26 +31,39 @@ export class Store extends DurableObject {
   // Sync KV calls between awaits are atomic: no other request runs in between.
   async answer(request) {
     const token = await sha256(bearer(request))
-    const { dmi } = await request.json() // pve-installer flattens its system info
+    const { dmi, network_interfaces = [] } = await request.json()
     const nonce = secret()
     const nonceHash = await sha256(nonce)
     if (!this.kv.get('open')) return text('enrollment closed until records are restored', 503)
     if (!this.env.USB_TOKEN_SHA256 || token !== this.env.USB_TOKEN_SHA256) return text('bad installer token', 401)
-    const serial = dmi?.system?.serial
-    const [name, host] = Object.entries(JSON.parse(this.env.HOSTS ?? '{}')).find(([, h]) => h.serial === serial) ?? []
-    if (!host) {
-      console.log(`refused unknown identity ${serial}`)
-      return text('unknown identity', 403)
+    const macs = [...new Set(network_interfaces.map(nic => String(nic.mac ?? '').toLowerCase()))]
+      .filter(mac => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac) &&
+        mac !== '00:00:00:00:00:00' && !(parseInt(mac, 16) & 1))
+    if (!macs.length) return text('no usable network-card address', 422)
+    const desired = JSON.parse(this.env.HOSTS ?? '{}')
+    const matches = [...this.kv.list({ prefix: 'host:' })]
+      .filter(([, record]) => record.macs?.some(mac => macs.includes(mac)))
+    if (matches.length > 1) return text('network cards match multiple machines', 409)
+    let name = matches[0]?.[0].slice(5)
+    if (!name) {
+      const pending = Object.keys(desired).filter(id => !this.kv.get(`host:${id}`))
+      if (pending.length !== 1) {
+        console.log(`refused new machine: ${pending.length} pending names`)
+        return text('declare exactly one pending machine name', pending.length ? 409 : 403)
+      }
+      name = pending[0]
     }
+    const host = desired[name]
+    if (!host) return text('this machine is no longer declared in Git', 403)
     if (!Number.isSafeInteger(host.generation) || host.generation < 1) return text('declare a positive install generation', 422)
-    const record = this.kv.get(`host:${serial}`)
+    const record = this.kv.get(`host:${name}`)
     if (record?.generation >= host.generation) {
       console.log(`refused ${name}: generation ${host.generation} already served`)
       return text('generation already served; declare a new generation in Git to reinstall', 409)
     }
     if (record?.nonce) this.kv.delete(`nonce:${record.nonce}`)
-    this.kv.put(`host:${serial}`, { name, generation: host.generation, state: 'answered', nonce: nonceHash })
-    this.kv.put(`nonce:${nonceHash}`, serial)
+    this.kv.put(`host:${name}`, { name, macs, dmi, generation: host.generation, state: 'answered', nonce: nonceHash })
+    this.kv.put(`nonce:${nonceHash}`, name)
     console.log(`answered ${name} generation ${host.generation}`)
     return text(this.render(name, host, nonce))
   }
@@ -94,20 +107,20 @@ ordering = "network-online"
   async enroll(request, step) {
     const nonceHash = await sha256(bearer(request))
     const body = await request.json()
-    const serial = this.kv.get(`nonce:${nonceHash}`)
-    const record = serial && this.kv.get(`host:${serial}`)
+    const name = this.kv.get(`nonce:${nonceHash}`)
+    const record = name && this.kv.get(`host:${name}`)
     if (!record) return text('unknown or retired install', 401)
     record.last_seen = new Date().toISOString()
     if (step === 'keys') {
       if (record.node_id) return text('already joined Tailscale', 409)
       if (record.host_keys && record.host_keys !== body.host_keys) return text('host keys differ from the registered keys', 409)
       Object.assign(record, { host_keys: body.host_keys, ca: body.ca, disks: body.disks, state: record.state === 'answered' ? 'registered' : record.state })
-      this.kv.put(`host:${serial}`, record)
+      this.kv.put(`host:${name}`, record)
       // Retries reuse the issued single-use key; a host only gets one.
       const authkey = record.authkey ?? await this.tailscaleKey()
-      const latest = this.kv.get(`host:${serial}`)
+      const latest = this.kv.get(`host:${name}`)
       latest.authkey ??= authkey
-      this.kv.put(`host:${serial}`, latest)
+      this.kv.put(`host:${name}`, latest)
       return text(latest.authkey)
     }
     if (step === 'joined') {
@@ -115,10 +128,10 @@ ordering = "network-online"
       if (record.node_id && record.node_id !== body.node_id) return text('a different Tailscale device is recorded; reconcile it first', 409)
       const device = await this.tailscaleDevice(body.node_id, record.name)
       if (device.hostname !== record.name || !device.tags?.includes(this.env.TAILSCALE_TAG)) return text('device does not match this host', 409)
-      const latest = this.kv.get(`host:${serial}`)
+      const latest = this.kv.get(`host:${name}`)
       Object.assign(latest, { node_id: body.node_id, address: device.addresses[0], state: 'joined', last_seen: record.last_seen })
       delete latest.authkey
-      this.kv.put(`host:${serial}`, latest)
+      this.kv.put(`host:${name}`, latest)
       await this.dispatchDeploy(`enrolled ${record.name}`)
       return text('ok')
     }
@@ -176,13 +189,13 @@ ordering = "network-online"
   }
 
   // A verified deployment records its commit and retires the install generation's nonce.
-  async verified(request, serial) {
+  async verified(request, name) {
     const { commit } = await request.json()
-    const record = this.kv.get(`host:${serial}`)
+    const record = this.kv.get(`host:${name}`)
     if (!['joined', 'verified'].includes(record?.state)) return text('host has not joined', 409)
     if (record.nonce) this.kv.delete(`nonce:${record.nonce}`)
     delete record.nonce
-    this.kv.put(`host:${serial}`, { ...record, state: 'verified', verified_commit: commit })
+    this.kv.put(`host:${name}`, { ...record, state: 'verified', verified_commit: commit })
     return text('ok')
   }
 

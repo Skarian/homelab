@@ -52,7 +52,7 @@ jobs:
       - run: npm ci
         working-directory: enroll
 
-      - name: Install onto one smallest internal disk and preserve the others
+      - name: Discover one machine and install onto its smallest internal disk
         run: bash enroll/iso-test.sh
 
       - name: Capture installer screens on failure

@@ -52,15 +52,15 @@ bearer credential: keep it private, and revoke it by changing `USB_TOKEN_SHA256`
 
 ## Onboarding a host
 
-The steps below still require a predeclared machine serial. Automatic identity
-discovery (R10) is pending; smallest-disk selection (R11) passed its real-image
+Automatic discovery is implemented and passes the Worker tests; its real-image
+trial is pending. Smallest-disk selection already passed its
 [GitHub trial](https://github.com/Skarian/homelab/actions/runs/48687114405), including Secure Boot.
-See [the plan](architecture-plan.md#decision-record). Tests use `enroll-test`, not `factory`.
+Tests use `enroll-test`; real machine names are chosen in Git.
 
 Declare it in [`hosts.json`](../hosts.json) and merge:
 
 ```json
-{ "pve1": { "serial": "<Dell service tag>", "generation": 1 } }
+{ "worker1": { "generation": 1 } }
 ```
 
 The sample application's host is declared in
@@ -68,9 +68,12 @@ The sample application's host is declared in
 Adding another host does not move the application. Removed or superseded enrollment
 records are retained for recovery but are not deployment targets.
 
-- `serial` is the DMI system serial (the Dell service tag). If it is unknown, boot the
-  USB: the Worker refuses the host and logs `refused unknown identity <serial>`
-  (`npx wrangler tail` in `enroll/`).
+- Keep enrolled names in Git and add exactly one new name at a time. The next new
+  machine booted with the USB claims that name. The installer reports its NIC MACs;
+  no service tag, motherboard UUID or disk serial is supplied by the user.
+- The Worker recognizes any recorded NIC before considering pending names. An
+  existing or retired machine cannot take a new name. Missing or duplicate firmware
+  identifiers do not matter; a request matching two different NIC bindings is refused.
 - The new USB helper chooses the smallest writable internal disk by total capacity,
   excluding USB/removable drives. Equal sizes use device-name order without prompting.
   This also applies to authorized reinstalls. No per-host disk selector is used.
@@ -78,7 +81,9 @@ records are retained for recovery but are not deployment targets.
 - `network` is optional (`cidr`, `gateway`, `dns`, `mac`); otherwise DHCP. Use a DHCP
   reservation or a static address outside the pool.
 - Reinstalling requires `generation` + 1. A generation's answer is served once; a
-  failed or interrupted install also needs a new generation.
+  failed or interrupted install also needs a new generation. Only the bound machine
+  can use that reinstall authorization. Keep inventory keys stable; renaming a key
+  declares a new machine, not an automatic rename of an enrolled host.
 
 Boot the USB and choose automated installation. The host installs, reboots from its
 disk, registers its SSH host keys and CA, joins Tailscale with a single-use key, and
@@ -95,6 +100,11 @@ key logs in as root.
 - **Enrollment records:** each deployment saves an export to R2 (`enroll/`). Durable
   Objects also keep 30 days of point-in-time recovery. To restore, POST the export to
   `/import`, compare its generations with `hosts.json`, then POST `/open`.
+  Records now use `host:<name>` and include discovered `macs`; old serial-keyed trial
+  exports must be reconciled before opening enrollment, never treated as an empty lab.
+- **All NICs replaced:** explicitly reset that machine's binding in an export/import,
+  removing its host record and any nonce mappings to its name before opening enrollment.
+  A moved USB Ethernet adapter carries its MAC identity with it; it is not a new identity.
 - **Terraform state:** HCP keeps history; each deployment also saves `terraform/` state
   to R2.
 - **Application data:** restic snapshots, restored automatically into a guest without data.

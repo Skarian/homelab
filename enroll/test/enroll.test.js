@@ -1,55 +1,114 @@
-import { exports } from 'cloudflare:workers'
+import { env, exports } from 'cloudflare:workers'
+import { runInDurableObject } from 'cloudflare:test'
 import { beforeEach, expect, test } from 'vitest'
+import hosts from './hosts.json' with { type: 'json' }
 
 const call = (method, path, token, body) => exports.default.fetch(`http://enroll.test${path}`, {
   method, headers: { Authorization: `Bearer ${token}` }, body: body && JSON.stringify(body),
 })
 const deploy = (method, path, body) => call(method, path, 'deploy-test-token', body)
-const answer = (serial, token = 'usb-test-token') => call('POST', '/answer', token, { $schema: { version: '1.0' }, dmi: { system: { serial } }, network_interfaces: [] })
+const a = '52:54:ab:cd:ef:11', b = '52:54:ab:cd:ef:22', c = '52:54:ab:cd:ef:33'
+const answer = (mac = a, token = 'usb-test-token', dmi = {}) => call('POST', '/answer', token, {
+  $schema: { version: '1.0' }, dmi, network_interfaces: mac ? [{ link: 'enp1s0', mac }] : [],
+})
+// Simulate a new Git inventory without adding a production configuration endpoint.
+const declare = hosts => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
+  instance => { instance.env.HOSTS = JSON.stringify(hosts) })
 const nonceOf = answerText => answerText.match(/first-boot\/([0-9a-f]+)"/)[1]
-const keys = (nonce, host_keys = 'ssh-ed25519 AAAAHOST root@alpha\n') =>
+const keys = (nonce, host_keys = 'ssh-ed25519 AAAAHOST root@enroll-test\n') =>
   call('POST', '/enroll/keys', nonce, { host_keys, ca: 'CA', disks: [] })
 
 beforeEach(async () => {
+  await declare(hosts)
   await deploy('POST', '/import', {})
   await deploy('POST', '/open')
 })
 
 test('missing or restored records keep installs closed until a person opens enrollment', async () => {
   await deploy('POST', '/import', {})
-  expect((await answer('HOMELAB-TEST-A')).status).toBe(503)
+  expect((await answer()).status).toBe(503)
   await deploy('POST', '/open')
-  expect((await answer('HOMELAB-TEST-A')).status).toBe(200)
+  expect((await answer()).status).toBe(200)
   const backup = await (await deploy('GET', '/export')).json()
   await deploy('POST', '/import', backup)
-  expect((await answer('HOMELAB-TEST-A')).status).toBe(503)
+  expect((await answer()).status).toBe(503)
   await deploy('POST', '/open')
-  expect((await answer('HOMELAB-TEST-A')).status).toBe(409) // the restored claim still counts
+  expect((await answer()).status).toBe(409)
 })
 
-test('installer credential and identity are required before any destructive answer', async () => {
-  expect((await answer('HOMELAB-TEST-A', 'wrong')).status).toBe(401)
-  expect((await answer('HOMELAB-TEST-X')).status).toBe(403)
-  expect((await answer('HOMELAB-TEST-N')).status).toBe(422) // missing generation would bypass the once-only claim
+test('a USB credential, usable MAC and explicit generation are required to claim a name', async () => {
+  expect((await answer(a, 'wrong')).status).toBe(401)
+  for (const mac of ['', 'not-a-mac', '00:00:00:00:00:00', 'ff:ff:ff:ff:ff:ff']) {
+    expect((await answer(mac)).status).toBe(422)
+  }
+  await declare({ 'enroll-test': {} })
+  expect((await answer()).status).toBe(422)
   expect((await call('GET', '/hosts', 'usb-test-token')).status).toBe(401)
+  expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual({})
 })
 
-test('an answer delegates disk selection to the installer and carries no USB credential', async () => {
-  const alpha = await (await answer('HOMELAB-TEST-A')).text()
-  expect(alpha).toContain('filter.DEVNAME = "__OS_DISK__"')
-  expect(alpha).toContain('fqdn = "enroll-test.skaria.cloud"')
-  expect(alpha).not.toContain('usb-test-token')
+test('a machine with no service tag claims the name and gets the disk-selection placeholder', async () => {
+  const response = await answer()
+  expect(response.status).toBe(200)
+  const body = await response.text()
+  expect(body).toContain('filter.DEVNAME = "__OS_DISK__"')
+  expect(body).toContain('fqdn = "enroll-test.skaria.cloud"')
+  expect(body).not.toContain('usb-test-token')
+  const { hosts } = await (await deploy('GET', '/hosts')).json()
+  expect(hosts['enroll-test']).toMatchObject({ name: 'enroll-test', macs: [a], dmi: {}, generation: 1 })
 })
 
-test('a generation is served once, even to concurrent or retried requests', async () => {
-  const statuses = (await Promise.all([answer('HOMELAB-TEST-A'), answer('HOMELAB-TEST-A')])).map(r => r.status)
-  expect(statuses.sort()).toEqual([200, 409])
-  // A lost response or missing callback does not authorize another wipe.
-  expect((await answer('HOMELAB-TEST-A')).status).toBe(409)
+test('two new machines cannot consume the same reservation, and a retry cannot reinstall', async () => {
+  const statuses = (await Promise.all([answer(a), answer(b)])).map(r => r.status)
+  expect(statuses.sort()).toEqual([200, 403])
+  const { hosts } = await (await deploy('GET', '/hosts')).json()
+  expect((await answer(hosts['enroll-test'].macs[0])).status).toBe(409)
+})
+
+test('an existing or retired machine never takes a new pending name', async () => {
+  await answer(a)
+  await declare({ ...hosts, second: { generation: 1 } })
+  expect((await answer(a.toUpperCase())).status).toBe(409)
+  expect((await answer(b)).status).toBe(200)
+  await declare({ third: { generation: 1 } })
+  expect((await answer(a)).status).toBe(403)
+  expect((await answer(c)).status).toBe(200)
+  const records = (await (await deploy('GET', '/hosts')).json()).hosts
+  expect(records.second.macs).toEqual([b])
+  expect(records.third.macs).toEqual([c])
+})
+
+test('a generation bump reinstalls only the bound machine and retires its old credential', async () => {
+  const oldNonce = nonceOf(await (await answer()).text())
+  await keys(oldNonce)
+  await declare({ 'enroll-test': { generation: 2 } })
+  expect((await answer(b)).status).toBe(403)
+  expect((await answer()).status).toBe(200)
+  expect((await answer()).status).toBe(409)
+  expect((await keys(oldNonce)).status).toBe(401)
+  expect((await call('GET', `/first-boot/${oldNonce}`)).status).toBe(404)
+})
+
+test('zero or several pending names cannot authorize an installation', async () => {
+  await declare({})
+  expect((await answer()).status).toBe(403)
+  await declare({ ...hosts, second: { generation: 1 } })
+  expect((await answer()).status).toBe(409)
+  expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual({})
+})
+
+test('duplicate firmware identifiers stay distinct; conflicting NIC bindings are refused', async () => {
+  const dmi = { system: { serial: 'To Be Filled By O.E.M.', uuid: '00000000-0000-0000-0000-000000000000' } }
+  expect((await answer(a, 'usb-test-token', dmi)).status).toBe(200)
+  await declare({ ...hosts, second: { generation: 1 } })
+  expect((await answer(b, 'usb-test-token', dmi)).status).toBe(200)
+  expect((await call('POST', '/answer', 'usb-test-token', {
+    dmi, network_interfaces: [{ link: 'eth0', mac: a }, { link: 'eth1', mac: b }],
+  })).status).toBe(409)
 })
 
 test('a host whose callback was lost can still enroll, retries reuse its key, and impostors are refused', async () => {
-  const nonce = nonceOf(await (await answer('HOMELAB-TEST-A')).text())
+  const nonce = nonceOf(await (await answer()).text())
   expect(await (await call('GET', `/first-boot/${nonce}`)).text()).toContain(nonce)
   const replies = await Promise.all([keys(nonce), keys(nonce)])
   const [key, repeated] = await Promise.all(replies.map(reply => reply.text()))
@@ -58,20 +117,20 @@ test('a host whose callback was lost can still enroll, retries reuse its key, an
   expect(await (await keys(nonce)).text()).toBe(key)
   expect((await keys(nonce, 'ssh-ed25519 AAAAOTHER impostor\n')).status).toBe(409)
   expect((await keys('guessed-nonce')).status).toBe(401)
-  const hosts = await (await deploy('GET', '/hosts')).json()
-  expect(hosts.hosts['HOMELAB-TEST-A']).toMatchObject({ name: 'enroll-test', state: 'registered' })
-  expect(JSON.stringify(hosts)).not.toContain(key)
+  const result = await (await deploy('GET', '/hosts')).json()
+  expect(result.hosts['enroll-test']).toMatchObject({ name: 'enroll-test', state: 'registered' })
+  expect(JSON.stringify(result)).not.toContain(key)
 })
 
 test('a verified deployment records its commit and retires the generation credential', async () => {
-  const nonce = nonceOf(await (await answer('HOMELAB-TEST-A')).text())
-  expect((await deploy('POST', '/verified/HOMELAB-TEST-A', { commit: 'c1' })).status).toBe(409)
+  const nonce = nonceOf(await (await answer()).text())
+  expect((await deploy('POST', '/verified/enroll-test', { commit: 'c1' })).status).toBe(409)
   await keys(nonce)
   const joins = await Promise.all(['n1', 'n2'].map(node_id => call('POST', '/enroll/joined', nonce, { node_id })))
   expect(joins.map(reply => reply.status).sort()).toEqual([200, 409])
-  expect((await deploy('POST', '/verified/HOMELAB-TEST-A', { commit: 'c1' })).status).toBe(200)
+  expect((await deploy('POST', '/verified/enroll-test', { commit: 'c1' })).status).toBe(200)
   expect((await keys(nonce)).status).toBe(401)
   expect((await call('GET', `/first-boot/${nonce}`)).status).toBe(404)
-  const hosts = await (await deploy('GET', '/hosts')).json()
-  expect(hosts.hosts['HOMELAB-TEST-A']).toMatchObject({ state: 'verified', verified_commit: 'c1', address: '100.64.0.1' })
+  const result = await (await deploy('GET', '/hosts')).json()
+  expect(result.hosts['enroll-test']).toMatchObject({ state: 'verified', verified_commit: 'c1', address: '100.64.0.1' })
 })
