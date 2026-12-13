@@ -25,7 +25,11 @@ export class Store extends DurableObject {
       'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
       'POST open': this.deployer(this.open),
     }[`${request.method} ${route}`]
-    return handler ? handler.call(this, request, arg) : text('not found', 404)
+    if (!handler) return text('not found', 404)
+    const response = await handler.call(this, request, arg)
+    // Never log raw URLs (first-boot carries a nonce), headers or response bodies.
+    if (route !== 'hosts' || !response.ok) console.log(request.method, route, response.status)
+    return response
   }
 
   // Sync KV calls between awaits are atomic: no other request runs in between.
@@ -62,7 +66,8 @@ export class Store extends DurableObject {
       return text('generation already served; declare a new generation in Git to reinstall', 409)
     }
     if (record?.nonce) this.kv.delete(`nonce:${record.nonce}`)
-    this.kv.put(`host:${name}`, { name, macs, dmi, generation: host.generation, state: 'answered', nonce: nonceHash })
+    this.kv.put(`host:${name}`, { name, macs, dmi, generation: host.generation, state: 'answered',
+      nonce: nonceHash, last_seen: new Date().toISOString() })
     this.kv.put(`nonce:${nonceHash}`, name)
     console.log(`answered ${name} generation ${host.generation}`)
     return text(this.render(name, host, nonce))
@@ -111,11 +116,20 @@ ordering = "network-online"
     const record = name && this.kv.get(`host:${name}`)
     if (!record) return text('unknown or retired install', 401)
     record.last_seen = new Date().toISOString()
+    if (step === 'retry') {
+      if (!['register', 'install', 'connect', 'confirm'].includes(body.phase)) return text('unknown phase', 400)
+      record.retry = body.phase
+      this.kv.put(`host:${name}`, record)
+      console.log(name, 'retrying', body.phase)
+      return text('ok')
+    }
     if (step === 'keys') {
       if (record.node_id) return text('already joined Tailscale', 409)
       if (record.host_keys && record.host_keys !== body.host_keys) return text('host keys differ from the registered keys', 409)
       Object.assign(record, { host_keys: body.host_keys, ca: body.ca, disks: body.disks, state: record.state === 'answered' ? 'registered' : record.state })
+      delete record.retry
       this.kv.put(`host:${name}`, record)
+      console.log(name, 'registered')
       // Retries reuse the issued single-use key; a host only gets one.
       const authkey = record.authkey ?? await this.tailscaleKey()
       const latest = this.kv.get(`host:${name}`)
@@ -131,7 +145,9 @@ ordering = "network-online"
       const latest = this.kv.get(`host:${name}`)
       Object.assign(latest, { node_id: body.node_id, address: device.addresses[0], state: 'joined', last_seen: record.last_seen })
       delete latest.authkey
+      delete latest.retry
       this.kv.put(`host:${name}`, latest)
+      console.log(name, 'joined')
       await this.dispatchDeploy(`enrolled ${record.name}`)
       return text('ok')
     }

@@ -10,21 +10,43 @@ export ENROLL_URL=https://enroll.$DOMAIN
 worker=homelab-enroll tag=tag:homelab
 unset TEST_HOST TF_DIR
 wrangler() { enroll/node_modules/.bin/wrangler "$@"; }
+progress() {
+  echo "- $(date -u +%T) UTC · $*" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+}
+delete_resource() {
+  local code
+  code=$(curl -sS -o "$work/delete.json" -w '%{http_code}' -X DELETE -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+    "https://api.cloudflare.com/client/v4/$1") || code=000
+  progress "DELETE $2 returned HTTP $code"
+  if [[ $code != 2?? ]]; then
+    if [[ $code != 000 ]]; then jq -r '.errors[]? | "Cloudflare \(.code): \(.message)"' "$work/delete.json"; fi
+    return 1
+  fi
+}
 cleanup() {
-  local status=$?
+  local status=$? cleanup_status=0
+  progress "Deployment exited $status"
   if [[ -n ${TEST_HOST:-} ]]; then
-    if [[ -n ${vm_pid:-} ]]; then kill "$vm_pid" 2>/dev/null || true; fi
+    if [[ -n ${vm_pid:-} ]]; then
+      kill "$vm_pid" 2>/dev/null || true
+      wait "$vm_pid" || progress "QEMU exited $? (shutdown requested during cleanup)"
+    fi
     if [[ -f $work/test-exports ]]; then
-      while read -r key; do wrangler r2 object delete "$key" --remote || status=1; done < "$work/test-exports"
+      while read -r key; do
+        progress "Removing R2 export $key"
+        wrangler r2 object delete "$key" --remote || cleanup_status=1
+      done < "$work/test-exports"
     fi
     if [[ -s $work/dns-id ]]; then
-      curl -fsS -X DELETE -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-        "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/dns_records/$(cat "$work/dns-id")" >/dev/null || status=1
+      delete_resource "zones/$CLOUDFLARE_ZONE_ID/dns_records/$(cat "$work/dns-id")" "$TEST_HOST.$DOMAIN" || cleanup_status=1
     fi
-    if [[ -e $work/published ]]; then wrangler delete --config "$work/wrangler.json" --force || status=1; fi
+    if [[ -e $work/published ]]; then
+      delete_resource "accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$worker" "$worker" || cleanup_status=1
+    fi
+    progress "Trial cleanup exited $cleanup_status"
   fi
   rm -rf -- "$work"
-  exit "$status"
+  exit "$((status != 0 ? status : cleanup_status))"
 }
 trap cleanup EXIT
 if [[ -n ${LIVE_TEST:-} ]]; then
@@ -55,11 +77,13 @@ jq -n --arg hash "$(printf %s "$USB_TOKEN" | sha256sum | cut -d" " -f1)" '
   {USB_TOKEN_SHA256:$hash, DEPLOY_TOKEN:env.DEPLOY_TOKEN, TAILSCALE_CLIENT_ID:env.TAILSCALE_CLIENT_ID,
    TAILSCALE_CLIENT_SECRET:env.TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN:env.DISPATCH_TOKEN} |
   with_entries(select(.value != null))' > "$work/secrets.json"
+progress "Publishing $worker for ${GITHUB_SHA:-local}"
 wrangler deploy --config "$work/wrangler.json" --secrets-file "$work/secrets.json"
 touch "$work/published"
 if [[ -n ${TEST_HOST:-} ]]; then
   source scripts/live-test.sh
   boot_test_host
 fi
+progress "Deploying enrolled hosts and probe VM"
 scripts/deploy-lab.sh
 if [[ -n ${TEST_HOST:-} ]]; then verify_test_guest; fi

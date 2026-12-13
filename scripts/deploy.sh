@@ -19,9 +19,11 @@ cat "${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}" "$PVE_CA_FILE" > "$work/c
 export SSL_CERT_FILE=$work/ca-bundle.pem
 node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 
+echo "Bootstrapping Proxmox on $HOMELAB_NODE"
 ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \
   "$repo/proxmox/playbooks/bootstrap-proxmox.yml"
 
+echo "Issuing a temporary API token and planning the guest on $HOMELAB_NODE"
 pve_token "$HOMELAB_NODE"
 terraform init -input=false -no-color
 terraform plan -input=false -no-color -out="$work/plan"
@@ -34,6 +36,7 @@ terraform apply -input=false -no-color "$work/plan"
 guest=$(terraform output -json guest)
 id=$(jq -r .id <<<"$guest") name=$(jq -r .name <<<"$guest") ip=$(jq -r .ip <<<"$guest")
 # The verified node supplies the guest's new host key and installs an expiring run key.
+echo "Waiting for guest $name (VM $id) to report its SSH host key"
 until key=$(node qm guest exec "$id" -- cat /etc/ssh/ssh_host_ed25519_key.pub |
   jq -er 'select(.exitcode == 0)."out-data"'); do sleep 2; done
 echo "$name $key" > "$work/guest_known_hosts"

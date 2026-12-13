@@ -18,6 +18,7 @@ cloudflare() {
 }
 save() {
   local key="homelab-recovery/${TEST_HOST:+$TEST_HOST/}$1"
+  echo "Saving R2 export $key"
   "$repo/enroll/node_modules/.bin/wrangler" r2 object put "$key" --file "$2" --remote
   if [[ -n ${TEST_HOST:-} ]]; then echo "$key" >> "$work/test-exports"; fi
 }
@@ -37,6 +38,7 @@ printf '[proxmox]\n' > "$work/inventory.ini"
 : > "$work/known_hosts"
 : > "$work/pve-ca.pem"
 while IFS=$'\t' read -r name address; do
+  echo "Configuring pinned SSH, Proxmox CA and DNS for $name.$domain"
   jq -r --arg h "$name" --arg n "$name.$domain" '.hosts[$h].host_keys | split("\n")[] | select(. != "")
     | "\($n) " + (split(" ")[0:2] | join(" "))' "$work/records.json" >> "$work/known_hosts"
   jq -r --arg h "$name" '.hosts[$h].ca' "$work/records.json" >> "$work/pve-ca.pem"
