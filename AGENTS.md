@@ -67,3 +67,11 @@
   fake credentials. Add visible stages from USB contact through verified deployment.
 - Updated the plan and operations contract only. Vault loading, live tests and the
   proposed private Worker status page are not implemented or configured yet.
+
+## 2026-12-13 — Vault and trusted live test
+
+- Set up the main-only production environment and a read-only service account
+  for skaria.cloud. Verified the USB, deployment and backup password references.
+- Deploy now loads credentials from that vault. Its live_test option boots a
+  disposable host using an isolated Worker, test tag, workspace and Drive path.
+  Provider credentials and a real run remain outstanding. No physical install yet.

@@ -3,64 +3,76 @@
 How the implemented pieces are set up and used. Status and evidence live in the
 [architecture plan](architecture-plan.md#build-status).
 
-## One-time setup (not yet done)
+## One-time setup
 
-These deployment integrations are not configured; the live path has not run.
-The agreed next version uses one dedicated `skaria.cloud` 1Password vault and one
-GitHub environment secret, `OP_SERVICE_ACCOUNT_TOKEN`, scoped read-only to that vault.
-The table is the target setup: `deploy.yml` still reads separate GitHub secrets and
-must be updated before following this flow. Existing personal accounts can be used.
+The `production` environment allows only `main`. Its one secret,
+`OP_SERVICE_ACCOUNT_TOKEN`, reads only the `skaria.cloud` vault. The USB, deploy
+and restic passwords have been generated and their references verified. The
+provider connections and the full live workflow still need testing.
 
-| Service | Create | Credential source / non-secret configuration |
+To copy the setup, use the item and field names below in your own vault. Set
+`OP_VAULT` and `LAB_DOMAIN` if they differ from `skaria.cloud`. Put the listed
+non-secret variables in the GitHub environment.
+
+| Service | Vault item and fields | Provider setup and GitHub variables |
 | --- | --- | --- |
-| GitHub / 1Password | Environment `production`, main-only; vault and read-only service account | GitHub secret `OP_SERVICE_ACCOUNT_TOKEN`; configurable vault name, default `skaria.cloud` |
-| HCP Terraform | Organization, workspace `homelab` in **Local** execution mode, API token | `op://skaria.cloud/terraform/api-token`; var `TF_CLOUD_ORGANIZATION` |
-| Cloudflare | API token: Workers Scripts and Routes edit, DNS edit on `skaria.cloud`, R2 edit; R2 bucket `homelab-recovery` | `op://skaria.cloud/cloudflare/api-token`; vars `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` |
-| Tailscale | Federated identity for this repo with tag `tag:ci`; OAuth client with `auth_keys` (tag `tag:homelab`) and device read for the Worker | `op://skaria.cloud/tailscale/client-id` and `client-secret`; vars `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE` |
-| GitHub token for the Worker | Fine-grained token, this repo, Actions read/write | `op://skaria.cloud/github/actions-token` |
-| Deploy token | Random token shared by the runner and Worker | `op://skaria.cloud/enrollment/deploy-token` |
-| USB token | Random token for the reusable USB | `op://skaria.cloud/enrollment/usb-token`; deploy its SHA-256 as Worker secret `USB_TOKEN_SHA256` |
-| Google Drive | rclone remote named `gdrive` and restic password | `op://skaria.cloud/backup/rclone-config` and `restic-password` |
-| Recovery SSH key | Key pair kept offline or outside the automation-readable vault | `op://skaria.cloud/recovery/public-key`; private key stays outside runner access |
+| Cloudflare | `cloudflare/api-token` | Worker scripts and routes, custom domains, DNS and R2 edit, bucket `homelab-recovery`. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID`. |
+| Terraform | `terraform/api-token` | Set `TF_CLOUD_ORGANIZATION`. Create `homelab-test` and `homelab` workspaces in Local execution mode. |
+| Tailscale | `tailscale/client-id`, `tailscale/client-secret` | OAuth client with device read and key creation for both host tags. Federate `tag:ci` only for this repo's trusted workflow on main. Set `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE`. |
+| Google Drive | `backup/rclone-config` (full config with a `gdrive` remote), `restic-password/password` | Authorize rclone once. Keep a recovery copy of the restic password. |
+| Physical lab only | `github/actions-token`, `recovery/public-key`, `usb-token/password`, `deploy-token/password` | Repo-scoped Actions write token, public LAN recovery key and two random passwords. Keep the private key outside automation. |
 
-The trusted job will load these references through the official 1Password action
-and synchronize only the Worker's required secrets with Wrangler. Machines and the
-Worker receive no 1Password service-account token. The same vault feeds local trusted
-tests through the CLI. Initial provider accounts, token creation and vault population
-are one-time work; copying the repo still needs those accounts and domain settings.
-
-The real-account acceptance test will use separate Worker/store, USB token, names,
-Terraform workspace and backup paths. Real credentials do not authorize tests to
-claim the real lab's pending name or overwrite its state. Public PR checks remain
-credential-free. See [the credential plan](architecture-plan.md#credentials-fixture-proven-vault-integration-planned).
+The [workflow](../.github/workflows/deploy.yml) resolves these references and
+publishes Worker secrets through Wrangler. GitHub's vault token stays in the
+1Password steps. Public PR checks use disposable credentials.
 
 Merge these into the existing tailnet policy instead of replacing it. Enrolled hosts
 get no grant of their own, so a host that joins cannot reach other machines. If the
 policy still has the default allow-all rule, it must be narrowed first.
 
 ```jsonc
-"tagOwners": { "tag:homelab": ["autogroup:admin"], "tag:ci": ["autogroup:admin"] },
+"tagOwners": { "tag:homelab": ["autogroup:admin"], "tag:homelab-test": ["autogroup:admin"], "tag:ci": ["autogroup:admin"] },
 "grants": [
   { "src": ["autogroup:member"], "dst": ["tag:homelab"], "ip": ["*"] },
-  { "src": ["tag:ci"], "dst": ["tag:homelab"], "ip": ["22", "8006"] }
+  { "src": ["tag:ci"], "dst": ["tag:homelab", "tag:homelab-test"], "ip": ["22", "8006"] }
 ],
 "ssh": [
-  { "action": "accept", "src": ["autogroup:member", "tag:ci"], "dst": ["tag:homelab"], "users": ["root"] }
+  { "action": "accept", "src": ["autogroup:member"], "dst": ["tag:homelab"], "users": ["root"] },
+  { "action": "accept", "src": ["tag:ci"], "dst": ["tag:homelab", "tag:homelab-test"], "users": ["root"] }
 ]
 ```
 
-After the first Worker deploy, run `curl -X POST -H "Authorization: Bearer $DEPLOY_TOKEN"
-https://enroll.skaria.cloud/open` once. A new or restored store refuses installs until then.
+## Live test
+
+On `main`, choose **Actions → Deploy → Run workflow** and check **live_test**.
+Leave it unchecked for a normal deployment. The test uses the shared provider
+credentials and an ephemeral `tag:homelab-test` host. It creates a random Worker,
+store, hostname, recovery key, USB token and deployment token. It never opens the
+physical enrollment store or dispatches a production run. The job prints enrollment
+stages, runs the same deployment scripts, writes a record, backs up to Drive and
+checks the record after replacing the guest.
+
+The test removes its guest and Drive folder on success. Exit cleanup targets its
+own DNS record, R2 exports, VM and Worker. After interruption, inspect the run's
+`probe-…` Drive folder and `homelab-test` workspace before retrying. The test
+shares provider permissions with production. Only run trusted code here.
+
+For the physical lab, open enrollment once after the initial Worker deployment.
+A new or restored store stays closed until you reconcile its records.
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $(op read op://skaria.cloud/deploy-token/password)" https://enroll.skaria.cloud/open
+```
 
 ## USB image
 
 ```bash
-USB_TOKEN=... enroll/build-iso.sh homelab-installer.iso   # needs Docker
+USB_TOKEN="$(op read op://skaria.cloud/usb-token/password)" enroll/build-iso.sh homelab-installer.iso
 ```
 
 It downloads the pinned Proxmox VE 9.2-1 ISO, verifies its checksum, and embeds the
 answer URL and USB token. Write it to a USB stick with any image writer. The image is a
-bearer credential: keep it private, and revoke it by changing `USB_TOKEN_SHA256`.
+bearer credential. Keep it private. Rotate the USB password in the vault and redeploy to revoke it.
 
 ## Onboarding a host
 

@@ -170,7 +170,7 @@ account, lab network, or OptiPlex has been used.
 | 1. PR CI | `integration.yml` and `enrollment.yml` on relevant PR paths, no secrets | [connected run](https://github.com/Skarian/homelab/actions/runs/48206142330) on a PR | — |
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
 | 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48691494754) on `664bada`: ten Worker tests; real 9.2-1 ISO claims a name without supplied machine identifiers; second VM refused with markers intact; one tied 16 GiB disk selected and all other markers preserved; Secure Boot, SSH verification, fake-key handoff, USB-token exclusion and reboot pass | Physical firmware and disks; live Tailscale join |
-| 4. External services | `deploy.yml`, `deploy-lab.sh`, HCP `cloud` block, DNS, R2 exports, per-host report | Nothing live | One-vault credential loading, real-account acceptance test, visible progress; accounts in [operations](operations.md#one-time-setup-not-yet-done); Tailscale SSH root/SFTP, state locking, fresh-runner state reuse |
+| 4. External services | Main-only GitHub environment, one-vault workflow, isolated live test, DNS and exports | Read-only vault scope and three generated credential references verified. Both configurations checked with stand-ins | [Provider setup](operations.md#one-time-setup), live run, state locking and fresh-runner reuse, progress page |
 | 5. Factory and data | Sample-app backup/restore through restic and rclone | Local SFTP backend: backup, guest destroyed, fresh guest restored ([run](https://github.com/Skarian/homelab/actions/runs/48211863282)) | Factory repo and release; Google Drive OAuth; 1Password app secrets |
 | 6. Physical OptiPlex | Smallest-disk flow and automatic discovery tested virtually | Virtual only | Network, recovery key; physical USB boot, disks, NICs, walk-away with USB inserted |
 | 7. Stateful move | Not implemented | — | See below |
@@ -222,7 +222,7 @@ interrupted migration. A Git revert does not reverse database changes. Scheduled
 can detect drift but are not continuous monitoring. Running applications must not
 depend on a runner.
 
-### Credentials (fixture proven; vault integration planned)
+### Credentials and live testing
 
 Each deployment creates its own Proxmox API token with a six-hour expiry (the
 GitHub-hosted job limit) and removes it on exit
@@ -259,20 +259,11 @@ be shared. Provider credentials still live in Worker secret storage where needed
 but deployment synchronizes them from one source. Masking does not make arbitrary
 logs, first-boot URLs or installer-image artifacts safe to publish.
 
-**Trusted acceptance test (planned):** use real Cloudflare, Tailscale, HCP and Drive
-credentials from this vault, the real ISO and the deployment entrypoint. Give it a
-separate enrollment Worker/store and USB token, host/DNS names, Terraform workspace
-and backup prefix. It must never claim the real lab's pending name or share its
-state. These are disposable resources in the same accounts, not a standing staging
-cluster. The shared service account still carries lab authority; namespacing is not
-a separate security boundary. Clean up only that run's recorded resources.
-
-Run this from trusted main code, automatically for relevant changes and on explicit
-dispatch. Keep unit tests, rejection tests and public PR checks credential-free;
-never execute an untrusted PR head in the secret-bearing job. Their existing fake
-keys remain useful, but passing them does not replace the real-account acceptance
-test. Copies of the repo populate the documented vault items, set one GitHub secret
-and their non-secret account/domain settings, then run the same setup.
+The [live test](operations.md#live-test) runs by explicit dispatch from trusted main
+code. Its random Worker, store, test credentials, device, DNS and backup paths
+are separate from production. It uses a dedicated HCP workspace and shares provider
+permissions. It still needs a real run before enabling automatic tests on pushes.
+Keep public PR checks credential-free and never run untrusted PR code with vault access.
 
 SSH host keys and the Proxmox CA come from first-boot registration, authenticated by
 the install generation's nonce. Deployments use them with strict host-key checking and

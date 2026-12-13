@@ -8,6 +8,10 @@ on:
     paths-ignore: ["**/*.md"]
   workflow_dispatch:
     inputs:
+      live_test:
+        description: Boot a disposable Proxmox host against real providers
+        type: boolean
+        default: false
       reason:
         description: Why this deployment was requested
         required: false
@@ -26,15 +30,12 @@ jobs:
     runs-on: ubuntu-24.04
     environment: production
     env:
-      ENROLL_URL: https://enroll.skaria.cloud
-      DEPLOY_TOKEN: ${{ secrets.ENROLL_DEPLOY_TOKEN }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
+      DOMAIN: ${{ vars.LAB_DOMAIN || 'skaria.cloud' }}
+      LIVE_TEST: ${{ inputs.live_test && '1' || '' }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
-      TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
       TF_CLOUD_ORGANIZATION: ${{ vars.TF_CLOUD_ORGANIZATION }}
-      RESTIC_PASSWORD: ${{ secrets.RESTIC_PASSWORD }}
-      RCLONE_DRIVE_CONFIG: ${{ secrets.RCLONE_DRIVE_CONFIG }}
       TF_IN_AUTOMATION: "true"
       WRANGLER_SEND_METRICS: "false"
     steps:
@@ -54,11 +55,12 @@ jobs:
           echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
           npm ci --prefix enroll
 
-      - name: Deploy the enrollment Worker with the declared hosts
-        working-directory: enroll
-        run: >-
-          npx wrangler deploy --var "HOSTS:$(jq -c . ../hosts.json)"
-          --var "RECOVERY_SSH_KEY:${{ vars.RECOVERY_SSH_KEY }}"
+      - name: Prepare the disposable test host
+        if: inputs.live_test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf acl
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
 
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
@@ -66,5 +68,30 @@ jobs:
           audience: ${{ vars.TAILSCALE_FEDERATED_AUDIENCE }}
           tags: tag:ci
 
-      - name: Deploy the lab and report each host
-        run: scripts/deploy-lab.sh
+      - name: Read deployment credentials
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c # v4
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          CLOUDFLARE_API_TOKEN: op://${{ env.VAULT }}/cloudflare/api-token
+          TF_TOKEN_app_terraform_io: op://${{ env.VAULT }}/terraform/api-token
+          TAILSCALE_CLIENT_ID: op://${{ env.VAULT }}/tailscale/client-id
+          TAILSCALE_CLIENT_SECRET: op://${{ env.VAULT }}/tailscale/client-secret
+          RCLONE_DRIVE_CONFIG: op://${{ env.VAULT }}/backup/rclone-config
+          RESTIC_PASSWORD: op://${{ env.VAULT }}/restic-password/password
+
+      - name: Read physical lab credentials
+        if: ${{ !inputs.live_test }}
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c # v4
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          USB_TOKEN: op://${{ env.VAULT }}/usb-token/password
+          DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
+          DISPATCH_TOKEN: op://${{ env.VAULT }}/github/actions-token
+          RECOVERY_SSH_KEY: op://${{ env.VAULT }}/recovery/public-key
+
+      - name: Publish enrollment and deploy
+        run: bash scripts/run-lab.sh

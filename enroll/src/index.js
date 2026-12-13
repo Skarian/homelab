@@ -153,7 +153,7 @@ ordering = "network-online"
     const { key } = await this.tailscale('/tailnet/-/keys', {
       method: 'POST',
       body: JSON.stringify({
-        capabilities: { devices: { create: { reusable: false, ephemeral: false, preauthorized: true, tags: [this.env.TAILSCALE_TAG] } } },
+        capabilities: { devices: { create: { reusable: false, ephemeral: this.env.TAILSCALE_TAG === 'tag:homelab-test', preauthorized: true, tags: [this.env.TAILSCALE_TAG] } } },
         expirySeconds: 90 * 24 * 3600,
       }),
     })
