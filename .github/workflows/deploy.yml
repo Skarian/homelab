@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (inputs.live_test || vars.LAB_ENABLED == 'true')
     runs-on: ubuntu-24.04
     environment: production
     env:

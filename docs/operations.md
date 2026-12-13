@@ -45,7 +45,9 @@ policy still has the default allow-all rule, it must be narrowed first.
 ## Live test
 
 On `main`, choose **Actions → Deploy → Run workflow** and check **live_test**.
-Leave it unchecked for a normal deployment. The test uses the shared provider
+Only live tests run until you set the **repository** variable `LAB_ENABLED=true`
+after configuring physical lab credentials. This enables deployments on merges
+and dispatches without `live_test`. The test uses the shared provider
 credentials and an ephemeral `tag:homelab-test` host. It creates a random Worker,
 store, hostname, recovery key, USB token and deployment token. It never opens the
 physical enrollment store or dispatches a production run. The job prints enrollment
