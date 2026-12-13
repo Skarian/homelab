@@ -170,7 +170,7 @@ account, lab network, or OptiPlex has been used.
 | 1. PR CI | `integration.yml` and `enrollment.yml` on relevant PR paths, no secrets | [connected run](https://github.com/Skarian/homelab/actions/runs/48206142330) on a PR | — |
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
 | 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48691494754) on `664bada`: ten Worker tests; real 9.2-1 ISO claims a name without supplied machine identifiers; second VM refused with markers intact; one tied 16 GiB disk selected and all other markers preserved; Secure Boot, SSH verification, fake-key handoff, USB-token exclusion and reboot pass | Physical firmware and disks; live Tailscale join |
-| 4. External services | Main-only GitHub environment, one-vault workflow, isolated live test, DNS and exports | Read-only vault scope and three generated credential references verified. Both configurations checked with stand-ins | [Provider setup](operations.md#one-time-setup), live run, state locking and fresh-runner reuse, progress page |
+| 4. External services | Main-only GitHub environment, one-vault workflow, isolated live test, DNS and exports | Vault scope verified. Local Terraform processes proved R2 locking, separate keys and snapshot recovery | [Provider setup](operations.md#one-time-setup), live run from Actions, progress page |
 | 5. Factory and data | Sample-app backup/restore through restic and rclone | Local SFTP backend: backup, guest destroyed, fresh guest restored ([run](https://github.com/Skarian/homelab/actions/runs/48211863282)) | Factory repo and release; Google Drive OAuth; 1Password app secrets |
 | 6. Physical OptiPlex | Smallest-disk flow and automatic discovery tested virtually | Virtual only | Network, recovery key; physical USB boot, disks, NICs, walk-away with USB inserted |
 | 7. Stateful move | Not implemented | — | See below |
@@ -261,7 +261,7 @@ logs, first-boot URLs or installer-image artifacts safe to publish.
 
 The [live test](operations.md#live-test) runs by explicit dispatch from trusted main
 code. Its random Worker, store, test credentials, device, DNS and backup paths
-are separate from production. It uses a dedicated HCP workspace and shares provider
+are separate from production. It uses a dedicated R2 state key and shares provider
 permissions. It still needs a real run before enabling automatic tests on pushes.
 Keep public PR checks credential-free and never run untrusted PR code with vault access.
 
@@ -402,11 +402,13 @@ LAN access. Tests use disposable tokens; the real image stays on the user's comp
 
 ### State and one-time setup
 
-Recommend HCP Terraform in **Local execution mode**: GitHub executes Terraform;
-HCP stores state, locks, and history. Its current free tier covers 500 managed
-resources. Test locking with the pinned CLI and keep an independent private export.
-This adds an account but avoids building a state server. See [execution settings](https://developer.hashicorp.com/terraform/cloud-docs/workspaces/settings#execution-mode)
-and [current free-tier terms](https://www.hashicorp.com/en/blog/continuing-hcp-terraform-s-enhanced-free-tier-experience).
+GitHub runs Terraform with the S3 backend and native lockfiles in private R2
+bucket `homelab-state`. Production and testing use separate keys. Timestamped
+exports in `homelab-recovery` provide history within the same Cloudflare account.
+The Terraform 1.14.0 trial used disposable state on R2. A competing plan failed
+while another key stayed writable. After interrupting an apply at confirmation,
+a fresh directory recovered the stale lock and read the previous state. Restoring
+an earlier snapshot yielded a clean plan. No Proxmox operations ran in this trial.
 
 Enrollment records are durable too: they contain consumed generations, device IDs,
 and SSH pins. Use the store's recovery facilities and a private export. Missing or
@@ -458,7 +460,7 @@ and the bot get no Home Lab vault or Proxmox credentials.
 ## Choices to settle as work reaches them
 
 Use the proposed per-run Proxmox tokens, host/disk selection with one destructive
-authorization per generation, and HCP state as implementation defaults. The
+authorization per generation, and R2 state as implementation defaults. The
 installer and SSH tests must establish feasibility before live use. Record any
 necessary departure and its evidence instead of silently changing the design.
 

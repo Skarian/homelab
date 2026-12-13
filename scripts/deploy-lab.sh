@@ -3,7 +3,7 @@
 # host's Tailscale address, run deploy.sh, record the verified commit per host, and save
 # private recovery exports. Needs Tailscale access to tag:homelab and these variables:
 # ENROLL_URL DEPLOY_TOKEN CLOUDFLARE_API_TOKEN CLOUDFLARE_ZONE_ID
-# TF_TOKEN_app_terraform_io TF_CLOUD_ORGANIZATION RESTIC_PASSWORD RCLONE_DRIVE_CONFIG
+# AWS_ENDPOINT_URL_S3 AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY RESTIC_PASSWORD RCLONE_DRIVE_CONFIG
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 export HOMELAB_WORKDIR=${HOMELAB_WORKDIR:-$(mktemp -d)}

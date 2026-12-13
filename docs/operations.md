@@ -17,7 +17,7 @@ non-secret variables in the GitHub environment.
 | Service | Vault item and fields | Provider setup and GitHub variables |
 | --- | --- | --- |
 | Cloudflare | `cloudflare/api-token` | Worker scripts and routes, custom domains, DNS and R2 edit, bucket `homelab-recovery`. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID`. |
-| Terraform | `terraform/api-token` | Set `TF_CLOUD_ORGANIZATION`. Create `homelab-test` and `homelab` workspaces in Local execution mode. |
+| Terraform | `terraform/access-key-id`, `terraform/secret-access-key` | Create a private R2 bucket named `homelab-state`. Use the S3 credentials of an R2 Object Read & Write token restricted to that bucket. |
 | Tailscale | `tailscale/client-id`, `tailscale/client-secret` | OAuth client with device read and key creation for both host tags. Federate `tag:ci` only for this repo's trusted workflow on main. Set `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE`. |
 | Google Drive | `backup/rclone-config` (full config with a `gdrive` remote), `restic-password/password` | Authorize rclone once. Keep a recovery copy of the restic password. |
 | Physical lab only | `github/actions-token`, `recovery/public-key`, `usb-token/password`, `deploy-token/password` | Repo-scoped Actions write token, public LAN recovery key and two random passwords. Keep the private key outside automation. |
@@ -54,7 +54,7 @@ checks the record after replacing the guest.
 
 The test removes its guest and Drive folder on success. Exit cleanup targets its
 own DNS record, R2 exports, VM and Worker. After interruption, inspect the run's
-`probe-…` Drive folder and `homelab-test` workspace before retrying. The test
+`probe-…` Drive folder and `testing/terraform.tfstate` in R2 before retrying. The test
 shares provider permissions with production. Only run trusted code here.
 
 For the physical lab, open enrollment once after the initial Worker deployment.
@@ -138,10 +138,19 @@ stop, the page shows the last contact rather than claiming the machine is health
 - **All NICs replaced:** explicitly reset that machine's binding in an export/import,
   removing its host record and any nonce mappings to its name before opening enrollment.
   A moved USB Ethernet adapter carries its MAC identity with it; it is not a new identity.
-- **Terraform state:** HCP keeps history; each deployment also saves `terraform/` state
-  to R2.
+- **Terraform state:** use the pinned Terraform CLI with `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY` from the Terraform vault item. Set `AWS_ENDPOINT_URL_S3` to
+  `https://<account-id>.r2.cloudflarestorage.com`. Run `terraform -chdir=terraform init`
+  for `homelab-state/production/terraform.tfstate`. Live tests override the key.
+  If a job dies, confirm the writer is gone and inspect outstanding Proxmox tasks
+  before running `terraform -chdir=terraform force-unlock <lock-id>`.
+  Deployment exports are in `homelab-recovery/terraform/`. Save the current state
+  privately with `state pull` before restoring. Compare lineage, serial and actual
+  VMs, then use `state push <snapshot>` and inspect the plan before resuming.
+  Rewinding the serial requires an intentional `-force`. Restoring state does
+  not restore disks or undo completed Proxmox operations.
 - **Application data:** restic snapshots, restored automatically into a guest without data.
   An unreadable repository stops deployment; it must not start an empty application.
 
 The live test still needs to prove Tailscale SSH root access, SFTP, and the guest
-ProxyJump connection, in addition to HCP locking, DNS, and Google Drive access.
+ProxyJump connection, in addition to R2 access from Actions, DNS, and Google Drive access.

@@ -35,7 +35,7 @@ jobs:
       LIVE_TEST: ${{ inputs.live_test && '1' || '' }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
-      TF_CLOUD_ORGANIZATION: ${{ vars.TF_CLOUD_ORGANIZATION }}
+      AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
       TF_IN_AUTOMATION: "true"
       WRANGLER_SEND_METRICS: "false"
     steps:
@@ -75,7 +75,8 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           CLOUDFLARE_API_TOKEN: op://${{ env.VAULT }}/cloudflare/api-token
-          TF_TOKEN_app_terraform_io: op://${{ env.VAULT }}/terraform/api-token
+          AWS_ACCESS_KEY_ID: op://${{ env.VAULT }}/terraform/access-key-id
+          AWS_SECRET_ACCESS_KEY: op://${{ env.VAULT }}/terraform/secret-access-key
           TAILSCALE_CLIENT_ID: op://${{ env.VAULT }}/tailscale/client-id
           TAILSCALE_CLIENT_SECRET: op://${{ env.VAULT }}/tailscale/client-secret
           RCLONE_DRIVE_CONFIG: op://${{ env.VAULT }}/backup/rclone-config

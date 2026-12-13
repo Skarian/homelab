@@ -33,7 +33,7 @@ EOF
 cp "$(jq -r .caCert "$workdir/proxbase.json")" "$PVE_CA_FILE"
 printf '[proxmox]\npve1 ansible_host=trial-pve ansible_user=root\n' > "$HOMELAB_INVENTORY"
 mkdir "$TF_DIR"
-cp "$repo"/terraform/{main,provider,versions}.tf "$TF_DIR/" # local state instead of HCP
+cp "$repo"/terraform/{main,provider,versions}.tf "$TF_DIR/" # disposable local state
 
 echo '::group::Reject a node presenting a different SSH host key'
 ssh-keygen -q -t ed25519 -N '' -f "$workdir/impostor"

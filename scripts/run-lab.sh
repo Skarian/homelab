@@ -34,8 +34,8 @@ if [[ -n ${LIVE_TEST:-} ]]; then
   export HOSTS_FILE=$work/hosts.json TF_DIR=$work/terraform
   jq -n --arg host "$TEST_HOST" '{($host): {generation: 1}}' > "$HOSTS_FILE"
   mkdir "$TF_DIR"
-  cp terraform/{main,provider,versions}.tf "$TF_DIR/"
-  echo '{"terraform":{"cloud":{"workspaces":{"name":"homelab-test"}}}}' > "$TF_DIR/cloud.tf.json"
+  cp terraform/{backend,main,provider,versions}.tf "$TF_DIR/"
+  export TF_CLI_ARGS_init=-backend-config=key=testing/terraform.tfstate
   jq -n --arg host "$TEST_HOST" '{node_name: $host}' > "$TF_DIR/deployment.auto.tfvars.json"
   ssh-keygen -q -t ed25519 -N '' -f "$work/recovery"
   RECOVERY_SSH_KEY=$(cat "$work/recovery.pub")
