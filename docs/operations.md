@@ -8,7 +8,8 @@ How the implemented pieces are set up and used. Status and evidence live in the
 The `production` environment allows only `main`. Its one secret,
 `OP_SERVICE_ACCOUNT_TOKEN`, reads only the `skaria.cloud` vault. The USB, deploy
 and restic passwords have been generated and their references verified. The
-provider connections and the full live workflow still need testing.
+first live job loaded the deployment vault and published a test Worker. Full
+guest deployment and restore from Actions still need a successful run.
 
 To copy the setup, use the item and field names below in your own vault. Set
 `OP_VAULT` and `LAB_DOMAIN` if they differ from `skaria.cloud`. Put the listed
@@ -104,8 +105,9 @@ records are retained for recovery but are not deployment targets.
   excluding USB/removable drives. Equal sizes use device-name order without prompting.
   This also applies to authorized reinstalls. No per-host disk selector is used.
   Rebuild the USB for this version: older images cannot resolve the disk placeholder.
-- `network` is optional (`cidr`, `gateway`, `dns`, `mac`); otherwise DHCP. Use a DHCP
-  reservation or a static address outside the pool.
+- Omit `network` for automatic installer networking. Check the installed bridge
+  configuration before long-term use. If it stores a lease as a fixed address,
+  resolve the collision risk before leaving that host on the LAN.
 - Reinstalling requires `generation` + 1. A generation's answer is served once; a
   failed or interrupted install also needs a new generation. Only the bound machine
   can use that reinstall authorization. Keep inventory keys stable; renaming a key
@@ -118,7 +120,15 @@ the Worker starts the deploy workflow. That workflow verifies the host, adds
 credential. Then `ssh root@<name>` works over Tailscale SSH. Over the LAN, the recovery
 key logs in as root.
 
-## Watching progress (planned)
+## Watching progress
+
+Follow **Publish enrollment and deploy** in Actions. The job summary records
+UTC stage changes and cleanup separately. Match the disposable Worker name to
+Cloudflare logs. The Worker records route names and response codes without
+printing request URLs or credentials. First-boot retries report `register`
+(host keys and CA), `install` (Tailscale installation), `connect` (tailnet login)
+or `confirm` (device verification and dispatch). With no network, check
+`journalctl -u homelab-enroll` locally. A stale timestamp means contact stopped.
 
 The proposed private `enroll.skaria.cloud/status` page will show the last confirmed
 stage from USB contact through service checks, last-contact time, retry/failure status,

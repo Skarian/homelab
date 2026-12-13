@@ -14,6 +14,9 @@ api() {
   curl -fsS -H "Authorization: Bearer $(cat nonce)" -H 'Content-Type: application/json' \
     --data-binary @- "__URL__/enroll/$1"
 }
+phase=register
+trap 'echo "Enrollment failed at $phase, systemd will retry" >&2
+  echo "{\"phase\":\"$phase\"}" | api retry >/dev/null || true' EXIT
 if [ ! -s authkey ]; then
   lsblk -J -d -o NAME,SERIAL,MODEL,SIZE,TRAN | python3 -c '
 import glob, json, sys
@@ -23,10 +26,14 @@ json.dump({"host_keys": keys, "ca": ca, "disks": json.load(sys.stdin)["blockdevi
     api keys > authkey.new
   mv authkey.new authkey
 fi
+phase=install
 command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
+phase=connect
 tailscale up --auth-key=file:/var/lib/homelab-enroll/authkey --ssh --hostname='__NAME__'
+phase=confirm
 tailscale status --json | python3 -c 'import json, sys; json.dump({"node_id": json.load(sys.stdin)["Self"]["ID"]}, sys.stdout)' |
   api joined
+trap - EXIT
 rm authkey
 systemctl disable homelab-enroll.service
 EOF

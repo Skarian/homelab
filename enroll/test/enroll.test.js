@@ -122,6 +122,19 @@ test('a host whose callback was lost can still enroll, retries reuse its key, an
   expect(JSON.stringify(result)).not.toContain(key)
 })
 
+test('first boot reports the failed phase without advancing enrollment or storing arbitrary logs', async () => {
+  const nonce = nonceOf(await (await answer()).text())
+  const host = async () => (await (await deploy('GET', '/hosts')).json()).hosts['enroll-test']
+  expect((await host()).last_seen).toBeTruthy()
+  const retry = (token, phase) => call('POST', '/enroll/retry', token, { phase })
+  expect((await retry('invalid', 'register')).status).toBe(401)
+  expect((await retry(nonce, 'raw command output')).status).toBe(400)
+  await retry(nonce, 'register')
+  expect(await host()).toMatchObject({ state: 'answered', retry: 'register' })
+  await keys(nonce)
+  expect((await host()).retry).toBeUndefined()
+})
+
 test('a verified deployment records its commit and retires the generation credential', async () => {
   const nonce = nonceOf(await (await answer()).text())
   expect((await deploy('POST', '/verified/enroll-test', { commit: 'c1' })).status).toBe(409)

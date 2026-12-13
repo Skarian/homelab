@@ -18,6 +18,7 @@ fi
 # A Linux scratch volume and SYS_ADMIN preserve overlay whiteouts and trusted xattrs.
 docker run --rm --cap-add SYS_ADMIN --mount type=volume,destination=/tmp \
   -e DEBIAN_FRONTEND=noninteractive -e USB_TOKEN -e URL="$url" -e ISO="$iso" -e OUT="$(basename "$out")" \
+  -e OWNER="$(id -u):$(id -g)" \
   -v "$cache:/in:ro" -v "$(dirname "$out"):/out" -v "$scripts/src/select-disk.sh:/select-disk.sh:ro" debian:trixie sh -euc '
     apt-get update -qq && apt-get install -qq -y curl >/dev/null
     curl -fsSLo /usr/share/keyrings/proxmox.gpg https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg
@@ -34,4 +35,7 @@ docker run --rm --cap-add SYS_ADMIN --mount type=volume,destination=/tmp \
     # Keep the ISO UUID used by its existing boot configuration.
     uuid=$(xorriso -indev "/in/$ISO" -report_system_area cmd 2>/dev/null | sed -n "s/^-volume_date uuid //p" | tr -d "\047")
     xorriso -boot_image any keep -volume_date uuid "$uuid" -dev "/out/$OUT" \
-      -map /tmp/pve-installer.squashfs /pve-installer.squashfs'
+      -map /tmp/pve-installer.squashfs /pve-installer.squashfs
+    chmod 600 "/out/$OUT"
+    chown "$OWNER" "/out/$OUT"'
+stat -c 'Installer ready: %s bytes, mode %a, owner %u:%g' "$out"

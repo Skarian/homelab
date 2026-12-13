@@ -17,7 +17,7 @@ npx wrangler dev --ip 127.0.0.1 --port 8787 --var "HOSTS:$(jq -c . test/hosts.js
 until api open -X POST; do sleep 1; done
 tail -f "$work/worker.log" | grep --line-buffered -v '^\s*$' &
 
-USB_TOKEN=$usb_token ./build-iso.sh "$work/enroll.iso" http://10.0.2.2:8787/answer
+(umask 077; USB_TOKEN=$usb_token ./build-iso.sh "$work/enroll.iso" http://10.0.2.2:8787/answer)
 
 boot() { # name ssh-port mac; no firmware serial or UUID is supplied
   local vm=$work/$1
@@ -86,6 +86,7 @@ done
 # shellcheck disable=SC2016 # Read the guest's Secure Boot variable.
 on 2221 "$vm/known_hosts" 'test "$(od -An -j4 -N1 -tu1 /sys/firmware/efi/efivars/SecureBoot-* | tr -d " ")" = 1'
 echo "PASS: $selected selected; other disks preserved; Secure Boot enabled"
+on 2221 "$vm/known_hosts" 'sed -n "/^iface vmbr0 inet /p" /etc/network/interfaces'
 # The host received its fake Tailscale key; the reusable USB credential stayed off disk.
 until on 2221 "$vm/known_hosts" test -s /var/lib/homelab-enroll/authkey; do sleep 1; done
 test "$(on 2221 "$vm/known_hosts" cat /var/lib/homelab-enroll/authkey)" = \
