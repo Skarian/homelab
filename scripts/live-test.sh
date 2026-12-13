@@ -15,7 +15,8 @@ boot_test_host() {
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
     -drive if=pflash,format=raw,file="$work/vars.fd" -drive if=virtio,format=raw,file="$work/os.raw" \
     -device qemu-xhci -drive if=none,id=usb,format=raw,readonly=on,file="$work/test.iso" \
-    -device usb-storage,drive=usb -nic user,model=virtio-net-pci,romfile= &
+    -device usb-storage,drive=usb \
+    -netdev user,id=net -device virtio-net-pci,netdev=net,romfile= &
   vm_pid=$!
   while kill -0 "$vm_pid" 2>/dev/null; do
     stage=$(curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" |
