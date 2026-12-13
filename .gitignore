@@ -11,6 +11,7 @@
 # Keep non-secret examples tracked
 !**/*.tfvars.example
 !**/*.tfvars.json.example
+!terraform/deployment.auto.tfvars.json
 
 # --- direnv ---
 **/.envrc

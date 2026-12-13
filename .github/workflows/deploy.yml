@@ -1,0 +1,98 @@
+name: Deploy
+
+# Merging to main, or a verified enrollment, deploys the declared lab. Only one
+# deployment runs at a time and an active one is never cancelled.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md"]
+  workflow_dispatch:
+    inputs:
+      live_test:
+        description: Boot a disposable Proxmox host against real providers
+        type: boolean
+        default: false
+      reason:
+        description: Why this deployment was requested
+        required: false
+
+permissions:
+  contents: read
+  id-token: write # Tailscale workload identity federation
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && (inputs.live_test || vars.LAB_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    environment: production
+    env:
+      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
+      DOMAIN: ${{ vars.LAB_DOMAIN || 'skaria.cloud' }}
+      LIVE_TEST: ${{ inputs.live_test && '1' || '' }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+      AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      TF_IN_AUTOMATION: "true"
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.14.0
+          terraform_wrapper: false
+
+      - name: Install Ansible and Worker tooling
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install ansible-core
+          echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
+          npm ci --prefix enroll
+
+      - name: Prepare the disposable test host
+        if: inputs.live_test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf acl
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TAILSCALE_FEDERATED_CLIENT_ID }}
+          audience: ${{ vars.TAILSCALE_FEDERATED_AUDIENCE }}
+          tags: tag:ci
+
+      - name: Read deployment credentials
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c # v4
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          CLOUDFLARE_API_TOKEN: op://${{ env.VAULT }}/cloudflare/api-token
+          AWS_ACCESS_KEY_ID: op://${{ env.VAULT }}/terraform/access-key-id
+          AWS_SECRET_ACCESS_KEY: op://${{ env.VAULT }}/terraform/secret-access-key
+          TAILSCALE_CLIENT_ID: op://${{ env.VAULT }}/tailscale/client-id
+          TAILSCALE_CLIENT_SECRET: op://${{ env.VAULT }}/tailscale/client-secret
+          RCLONE_DRIVE_CONFIG: op://${{ env.VAULT }}/backup/rclone-config
+          RESTIC_PASSWORD: op://${{ env.VAULT }}/restic-password/password
+
+      - name: Read physical lab credentials
+        if: ${{ !inputs.live_test }}
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c # v4
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          USB_TOKEN: op://${{ env.VAULT }}/usb-token/password
+          DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
+          DISPATCH_TOKEN: op://${{ env.VAULT }}/github/actions-token
+          RECOVERY_SSH_KEY: op://${{ env.VAULT }}/recovery/public-key
+
+      - name: Publish enrollment and deploy
+        run: bash scripts/run-lab.sh

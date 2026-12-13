@@ -1,0 +1,132 @@
+---
+- name: Deploy the sample application with persistent data
+  hosts: app
+  become: true
+  gather_facts: false
+  vars:
+    app_version: v1
+  tasks:
+    - name: Create application and data directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: debian
+        group: debian
+        mode: "0755"
+      loop:
+        - /opt/homelab-probe
+        - /var/lib/homelab-probe
+
+    # Backups go to a restic repository behind an rclone remote (Google Drive in the lab).
+    - name: Configure application backups
+      when: backup_repository is defined
+      block:
+        - name: Install backup tools
+          ansible.builtin.apt:
+            name: [restic, rclone]
+            update_cache: true
+
+        - name: Install backup credentials
+          ansible.builtin.copy:
+            dest: "{{ item.dest }}"
+            content: "{{ item.content }}"
+            mode: "0600"
+          loop:
+            - dest: /etc/homelab-backup.env
+              content: |
+                RESTIC_REPOSITORY={{ backup_repository }}
+                RESTIC_PASSWORD_FILE=/etc/homelab-restic-password
+                RCLONE_CONFIG=/etc/homelab-rclone.conf
+            - dest: /etc/homelab-restic-password
+              content: "{{ backup_password }}"
+            - dest: /etc/homelab-rclone.conf
+              content: "{{ rclone_config }}"
+            - dest: /etc/homelab-rclone.known_hosts # for SSH-based remotes
+              content: "{{ rclone_known_hosts | default('') }}"
+          no_log: true
+
+        - name: Install the backup job and its daily timer
+          ansible.builtin.copy:
+            dest: "{{ item.dest }}"
+            content: "{{ item.content }}"
+            mode: "0644"
+          loop:
+            - dest: /etc/systemd/system/homelab-backup.service
+              content: |
+                [Service]
+                Type=oneshot
+                EnvironmentFile=/etc/homelab-backup.env
+                ExecStart=/usr/bin/python3 -c "import sqlite3; sqlite3.connect('file:/var/lib/homelab-probe/data.sqlite3?mode=ro', uri=True).backup(sqlite3.connect('/var/backups/probe.sqlite3'))"
+                ExecStart=/bin/sh -c 'restic cat config >/dev/null 2>&1 || restic init'
+                ExecStart=/usr/bin/restic backup --host probe /var/backups/probe.sqlite3
+            - dest: /etc/systemd/system/homelab-backup.timer
+              content: |
+                [Timer]
+                OnCalendar=daily
+                Persistent=true
+                [Install]
+                WantedBy=timers.target
+
+        - name: Restore the latest backup into a guest without data
+          ansible.builtin.shell: |
+            set -eu
+            set -a; . /etc/homelab-backup.env
+            restic cat config >/dev/null 2>&1 || restic init
+            snapshots=$(restic snapshots --host probe --latest 1 --json)
+            printf '%s' "$snapshots" | grep -q '"id"' || exit 0
+            restic restore latest --host probe --target / --include /var/backups/probe.sqlite3
+            install -o debian -g debian -m 0644 /var/backups/probe.sqlite3 /var/lib/homelab-probe/data.sqlite3
+            echo restored
+          args:
+            creates: /var/lib/homelab-probe/data.sqlite3
+          register: restore
+          changed_when: "'restored' in restore.stdout"
+
+        - name: Enable the backup timer
+          ansible.builtin.systemd_service:
+            name: homelab-backup.timer
+            state: started
+            enabled: true
+            daemon_reload: true
+
+    - name: Install this application version
+      ansible.builtin.template:
+        src: app.py.j2
+        dest: /opt/homelab-probe/app.py
+        mode: "0644"
+      notify: Restart application
+
+    - name: Install the service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/homelab-probe.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Homelab integration test application
+          [Service]
+          User=debian
+          ExecStart=/usr/bin/python3 /opt/homelab-probe/app.py
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart application
+
+    - name: Start the application
+      ansible.builtin.systemd_service:
+        name: homelab-probe
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Apply the new application version
+      ansible.builtin.meta: flush_handlers
+
+    - name: Wait for the application to listen
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8080
+
+  handlers:
+    - name: Restart application
+      ansible.builtin.systemd_service:
+        name: homelab-probe
+        state: restarted
