@@ -48,7 +48,13 @@ if ! command -v tailscale >/dev/null; then
   stage download
   curl -fsSL https://tailscale.com/install.sh -o install.sh 2>installer.err
   stage install
-  sh install.sh 2>installer.err
+  # Tailscale refreshes every APT source. Keep the ISO's suite and signing key.
+  {
+    sed -i 's|https://enterprise\.proxmox\.com/debian/|http://download.proxmox.com/debian/|;
+            /^Components:/s/enterprise/no-subscription/' \
+      /etc/apt/sources.list.d/{pve-enterprise,ceph}.sources
+    sh install.sh
+  } 2>installer.err
   rm -f install.sh installer.err
 fi
 stage connect

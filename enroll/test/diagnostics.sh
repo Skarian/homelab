@@ -6,7 +6,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export tmp DOMAIN=example.org CLOUDFLARE_API_TOKEN=fake CLOUDFLARE_ZONE_ID=zone CLOUDFLARE_ACCOUNT_ID=account
 sed -n "/^cat > .*homelab-enroll <<'EOF'/,/^EOF$/p" enroll/src/first-boot.sh |
-  sed '1d;$d;s|^cd /var/lib/homelab-enroll|cd "$tmp"|;s/command -v tailscale/command -v missing-test-client/' > "$tmp/service"
+  sed '1d;$d;s|^cd /var/lib/homelab-enroll|cd "$tmp"|;s|/etc/apt/sources.list.d/|./|;s/command -v tailscale/command -v missing-test-client/' > "$tmp/service"
+printf 'URIs: https://enterprise.proxmox.com/debian/pve\nComponents: pve-enterprise\n' > "$tmp/pve-enterprise.sources"
+printf 'URIs: https://enterprise.proxmox.com/debian/ceph-squid\nComponents: enterprise\n' > "$tmp/ceph.sources"
 touch "$tmp/nonce"
 echo fake > "$tmp/authkey"
 curl() {
@@ -22,6 +24,10 @@ export -f curl
 status=0
 bash "$tmp/service" || status=$?
 test "$status" = 100
+grep -Fxq 'Components: pve-no-subscription' "$tmp/pve-enterprise.sources"
+grep -Fxq 'Components: no-subscription' "$tmp/ceph.sources"
+grep -Fxq 'URIs: http://download.proxmox.com/debian/pve' "$tmp/pve-enterprise.sources"
+grep -Fxq 'URIs: http://download.proxmox.com/debian/ceph-squid' "$tmp/ceph.sources"
 jq -se 'map(.phase) == ["download","install","install"] and last.code == 100 and
   (last.detail | contains("401 Unauthorized"))' "$tmp/events"
 bash scripts/cleanup-trial.sh 123-1
