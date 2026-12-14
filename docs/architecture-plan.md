@@ -1,6 +1,6 @@
 # Homelab architecture plan
 
-Updated 2026-12-13. This is the working plan for skaria.cloud.
+Updated 2026-12-14. This is the working plan for skaria.cloud.
 Start with the [milestones](#milestones) for what to build and the
 [build status](#build-status) for what has actually passed.
 Earlier candidates and reviews are summarized in [the history](architecture-history.md);
@@ -172,19 +172,17 @@ hypervisor for infrastructure. Isolate more workloads when their trust differs.
 
 ## Build status
 
-[PR #1](https://github.com/Skarian/homelab/pull/1) merged after three passing checks.
-Production stays off until `LAB_ENABLED=true`. The [first live run](https://github.com/Skarian/homelab/actions/runs/49088203968)
-proved GitHub federation, vault loading, Worker publication, authenticated opening
-and image creation. QEMU could not read the ISO. Wrangler deleted the Worker before
-a separate KV lookup failed. No live host booted. No physical PC has been tested.
+The [live trial on 3783974](https://github.com/Skarian/homelab/actions/runs/49210793683)
+passed on a disposable virtual PC. The same runner hosted the PC and deployed to it.
+Production stays off. Keep physical installation last, after the virtual rehearsals below.
 
 | Step | Implemented | Proven | Outstanding |
 | --- | --- | --- | --- |
 | 1. PR CI | `integration.yml` and `enrollment.yml` on relevant PR paths, no secrets | [connected run](https://github.com/Skarian/homelab/actions/runs/48206142330) on a PR | — |
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
-| 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48691494754) on `664bada`: ten Worker tests; real 9.2-1 ISO claims a name without supplied machine identifiers; second VM refused with markers intact; one tied 16 GiB disk selected and all other markers preserved; Secure Boot, SSH verification, fake-key handoff, USB-token exclusion and reboot pass | Physical firmware and disks; live Tailscale join |
-| 4. External services | Real credentials, R2 and disposable trial | Runner login, publication and local R2 lock/recovery tests | Complete a live installation, deployment, restore and cleanup |
-| 5. Factory and data | Sample SQLite app with Restic | [SFTP guest restore](https://github.com/Skarian/homelab/actions/runs/48211863282). Local personal Drive refresh and encrypted round trip passed | Guest-to-Drive recovery, Factory isolation and release |
+| 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48691494754) on `664bada`: ten Worker tests; real 9.2-1 ISO claims a name without supplied machine identifiers; second VM refused with markers intact; one tied 16 GiB disk selected and all other markers preserved; Secure Boot, SSH verification, fake-key handoff, USB-token exclusion and reboot pass | Physical firmware, disks and network adapters |
+| 4. External services | Real credentials, R2 and disposable trial | Tailscale join, verified SSH, DNS, Ansible, Terraform, R2 and cleanup | Independent dispatch and later merges |
+| 5. Factory and data | Sample SQLite app with Restic | [SFTP guest restore](https://github.com/Skarian/homelab/actions/runs/48211863282). Live Drive restore passed on a fresh VM | Factory isolation and release remain open |
 | 6. Physical OptiPlex | Reusable USB design | Virtual only | Recovery key, dispatch, LAN, firmware, real disks and NICs |
 | 7. Stateful move | Not implemented | — | See below |
 
@@ -209,8 +207,7 @@ These are not decisions.
 ### Merge-driven deployment
 
 Implemented as [`deploy.yml`](../.github/workflows/deploy.yml) and
-[`scripts/deploy-lab.sh`](../scripts/deploy-lab.sh). The first live run stopped
-before bootstrap. The plan check refuses unlisted deletions (`ALLOW_DELETE` names
+[`scripts/deploy-lab.sh`](../scripts/deploy-lab.sh). The live trial used a manual trigger. The plan check refuses unlisted deletions (`ALLOW_DELETE` names
 them). The current summary repeats one deployment result across the inventory.
 Before adding a second host, verify each target independently.
 
@@ -244,8 +241,7 @@ creates tokens, and the 1Password token-writing roles are gone. The runner reach
 hosts as root over SSH (Tailscale SSH in the lab), so it has host administration
 authority anyway; a restricted API token does not reduce that. Guests get an expiring
 per-run SSH key through the guest agent instead of a long-lived key. Keep app secrets
-and recovery credentials in 1Password. Live Tailscale SSH root access and Ansible
-file transfer remain unproven on a real tailnet host.
+and recovery credentials in 1Password. The live trial ran Ansible as root over the tailnet.
 
 | Holder | Proposed access |
 | --- | --- |
@@ -273,18 +269,17 @@ but deployment synchronizes them from one source. Masking does not make arbitrar
 logs, first-boot URLs or installer-image artifacts safe to publish.
 
 The [live test](operations.md#live-test) runs by explicit dispatch from trusted main
-code. Its random Worker, store, test credentials, device, DNS and backup paths
+code. Its disposable Worker, store, test credentials, device, DNS and backup paths
 are separate from production. It uses a dedicated R2 state key and shares provider
-permissions. The live trial still needs to pass end to end.
+permissions.
 Keep public PR checks credential-free and never run untrusted PR code with vault access.
 
 SSH host keys and the Proxmox CA come from first-boot registration, authenticated by
 the install generation's nonce. Deployments use them with strict host-key checking and
 `https://<name>.skaria.cloud:8006/`, which matches the installer-issued certificate.
 Terraform trusts the CA through `SSL_CERT_FILE` (bpg has no CA option) and still
-checks the name. The fixture proves both rejections. That Tailscale SSH presents the
-registered `/etc/ssh` keys is expected from tailscaled but not yet observed. Terraform
-uses only the API.
+checks the name. The fixture proves both rejections. The live trial connected using the
+registered keys. Terraform uses only the API.
 
 ### Progress after USB boot
 
@@ -347,8 +342,7 @@ and serials as descriptive data, not prerequisites. A valid USB request follows:
 
 Records, deployment lookups, verification routes and recovery exports now use the
 declared name rather than a supplied serial. The existing refusal to enroll from a
-missing or unreconciled restored ledger remains. No live enrollment service has been
-configured; old serial-keyed trial exports are not automatically migrated.
+missing or unreconciled restored ledger remains. Only trial Workers have been deployed. Old serial-keyed trial exports are not automatically migrated.
 
 **Installer trial (passed on `5bf6f4e`):** The pinned 9.2-1 ISO contains
 `proxmox-fetch-answer` in `/pve-installer.squashfs`; its shell tools are in the base
@@ -508,41 +502,91 @@ open the version PR. Factory extends the vault integration established by the li
 
 ## Milestones
 
-Keep the existing virtual tests and use real credentials only on trusted main.
-Each milestone should answer a question we cannot answer with the current evidence.
+**Goal for the first USB boot:** only hardware-specific questions remain.
+The [passing baseline](https://github.com/Skarian/homelab/actions/runs/49210793683)
+installed one host, deployed one SQLite app, backed it up to Drive, destroyed the
+guest, restored into v2 and checked the original record. It did not use the
+production enrollment callback, a second host or a real Factory release.
 
-1. **Live trial.** Boot the Docker-built ISO as the runner. Follow the host through
-   registration, Tailscale SSH, Ansible file transfer, TLS, DNS and provisioning.
-   Write a record, back up to Drive, replace the VM, restore and read the record.
-   Record the first failure and each cleanup result separately. Reconcile any
-   remaining Worker, DNS record, exports, test state, tailnet node and Drive data.
-2. **Walk-away onboarding.** Prove that the Worker dispatches a separate run after
-   first boot. The current trial continues in the same job. Show the last contact,
-   retries, requested commit, run and actual service health per target. Interrupt
-   networking, retry, reboot with the USB attached and verify named human SSH,
-   recovery access and denial from an unrelated identity.
-3. **Recovery rehearsal.** Lose the runner and virtual host. Rebuild with a fresh
-   checkout, vault, remote state, enrollment export and Drive backup. Check a stale
-   export cannot reopen consumed installs. Verify a wrong backup path or password
-   cannot silently initialize an empty service. Surface failed and stale backups.
-4. **First physical pilot.** Only after 1–3, use one disposable OptiPlex and the
-   probe. Confirm firmware, wired networking, disk choice, boot order and recovery
-   without valuable data. Test automatic post-boot storage on blank spare drives
-   alongside a marked data drive. Reboot and reapply without reprovisioning either.
-5. **Services and storage.** Prove one VM workload and one Compose application.
-   Declare placement, CPU, RAM, durable volumes, backups, health and private or
-   tunneled access. Rebuild an OS without losing the data disk. Verify private
-   administration and a public app through Cloudflare Tunnel independently.
-6. **Factory.** Consume a pinned release from the separate repo. Allow the agent
-   VM only its runtime credentials, model endpoints and needed outbound access.
-   Test from inside it that Proxmox, the deployment vault, Terraform state, other
-   workloads and backup deletion are inaccessible. Keep backup authority outside
-   the agent VM. The probe's shared Drive credential is unsuitable here.
-7. **Two hosts.** Decide cluster versus standalone after testing offline transfer.
-   Show source, destination, quiesce, copy progress where available, verification,
-   cutover and retirement. Interrupt the copy. Resume or roll back without two
-   writers. Keep the source until the destination serves the expected data.
-   A Terraform placement change alone is not a migration.
+Keep fast tests on relevant PRs. Use disposable infrastructure and real provider
+accounts only from trusted main. Link each passing run here with its commit and
+remaining limits. A skipped test or an unfinished cleanup stays open.
+
+### 1. Prove the handoff and show progress
+
+- Keep a blank virtual PC running in one job. Its only jobs are hosting QEMU,
+  simulating power/network changes and cleaning up. Give that job no deployment
+  duties. Run it outside the deploy concurrency group so it cannot block the
+  callback. Keep the guest alive through the checks.
+- Declare one test name in Git. The Worker must dispatch a fresh runner after
+  first boot. Give it the test target and isolated state via trusted configuration.
+  It must work without the host job's files, recovery key or localhost access.
+  Test a failed dispatch and a duplicate without a second install or VM.
+- Merge a real change for the disposable target. Check the running app reports
+  the new version with old data. Run again from a clean checkout and expect no
+  changes. A broken update must leave the last good commit visible.
+- Use the existing Worker for a private status page. Show last contact, current
+  stage, retries, requested and verified commits, health and Actions link per host.
+  Check signed-out access is denied. Disconnect the network mid-enrollment,
+  reboot with USB attached and verify recovery without another disk wipe.
+- Test named human SSH, denied access from another identity and LAN recovery
+  with Tailscale stopped. Change the DHCP lease and check host name resolution,
+  Proxmox API and SSH after reboot. Record any LAN requirement before the pilot.
+
+### 2. Prove recovery without the original runner
+
+- Interrupt a deploy. Check the old writer has stopped, reconcile actual VMs
+  against R2, then resume from a fresh runner without duplicating resources.
+- Lose the virtual host and Worker records. Restore the ledger closed, reject a
+  replayed install, deliberately replace the host and restore data from Drive.
+  Record elapsed time and the newest record recovered.
+- Exercise a wrong path, bad password and missing snapshot. Only a declared
+  first install may initialize empty data. Surface failed and stale backups.
+  Test fallback cleanup after the hosting runner disappears.
+
+### 3. Prove storage and both workload types
+
+- Attach blank, marked and removable disks. After installation, automatically
+  add eligible blank internal disks once. Preserve the OS and marked disks.
+  Reorder devices, reboot and reapply. Verify mounts and file checksums.
+  Rehearse adding a smaller disk before reinstall. The current rule would erase
+  it, so resolve the reinstall policy before putting data there.
+- Declare a standalone VM and a Compose app inside a VM in Git. Exercise CPU,
+  RAM, placement, durable volumes, backups and health checks. Rebuild the OS
+  while preserving data. Restore both database records and ordinary files.
+- Verify a private admin endpoint from Tailscale and a disposable public app
+  through Cloudflare Tunnel from outside the tailnet. Check the public route
+  cannot reach the admin endpoint. Remove both test routes.
+
+### 4. Prove a move between two hosts
+
+Start with planned downtime and independent virtual Proxmox hosts. Try two
+nodes on one runner first. If capacity is insufficient, use two hosting jobs.
+Move a declared workload from A to B by PR. Report stop, final backup, transfer,
+restore, verification and cutover. Interrupt transfer and test rollback. Verify
+only one writer, matching records and files, and the same client address.
+Keep A recoverable until B passes. Repeat with a dead source using the last
+off-site backup and report what was lost. No cluster decision required yet.
+
+### 5. Prove Factory and rehearse the whole sequence
+
+- A real release from the separate Factory repo must open a digest update in
+  Home Lab. Merge it, launch a sandboxed agent, reach an approved model, then
+  roll back. A sample artifact proves only the delivery mechanism.
+- From the agent VM verify management access is denied and deployment secrets,
+  state, other services and backup deletion are unavailable. Keep backup
+  authority outside the agent. The probe's shared Drive credentials do not qualify.
+- Run one complete rehearsal with the same installer build and deployment code
+  intended for hardware. Use fresh test credentials and isolated destinations.
+  Check the status page, recovery evidence and cleanup. Record any differences
+  from production, including account permissions and network assumptions.
+
+### 6. Physical pilot
+
+Use one expendable x86 PC with no valuable disks attached. Confirm actual USB
+media, firmware boot order, Secure Boot, NIC and disk enumeration, router behavior,
+power cycles and unattended restart. Verify recovery access before adding data.
+The Radxa needs a separate ARM onboarding path.
 
 ## Sources
 

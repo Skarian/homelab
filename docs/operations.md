@@ -8,8 +8,9 @@ How the implemented pieces are set up and used. Status and evidence live in the
 The `production` environment allows only `main`. Its one secret,
 `OP_SERVICE_ACCOUNT_TOKEN`, reads only the `skaria.cloud` vault. The USB, deploy
 and restic passwords have been generated and their references verified. The
-first live job loaded the deployment vault and published a test Worker. Full
-guest deployment and restore from Actions still need a successful run.
+[disposable live trial](https://github.com/Skarian/homelab/actions/runs/49210793683)
+passed through guest deployment, Drive restore and cleanup. Physical deployment
+and the separate Worker-triggered job still need validation.
 
 To copy the setup, use the item and field names below in your own vault. Set
 `OP_VAULT` and `LAB_DOMAIN` if they differ from `skaria.cloud`. Put the listed
@@ -172,7 +173,5 @@ stop, the page shows the last contact rather than claiming the machine is health
   Rewinding the serial requires an intentional `-force`. Restoring state does
   not restore disks or undo completed Proxmox operations.
 - **Application data:** restic snapshots, restored automatically into a guest without data.
-  An unreadable repository stops deployment; it must not start an empty application.
-
-The live test still needs to prove Tailscale SSH root access, SFTP, and the guest
-ProxyJump connection, in addition to R2 access from Actions, DNS, and Google Drive access.
+  The wrong-path case still needs a test. Verify the repository and expected
+  snapshot before recovery. The current playbook can initialize an empty repository.
