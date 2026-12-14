@@ -6,18 +6,36 @@ umask 077
 mkdir -p /var/lib/homelab-enroll
 echo '__NONCE__' > /var/lib/homelab-enroll/nonce
 cat > /usr/local/sbin/homelab-enroll <<'EOF'
-#!/bin/sh
+#!/bin/bash
 # Register this host's SSH keys and CA, join Tailscale with the issued key, report the device.
-set -eu
+set -euo pipefail
+umask 077
 cd /var/lib/homelab-enroll
 api() {
   curl -fsS -H "Authorization: Bearer $(cat nonce)" -H 'Content-Type: application/json' \
     --data-binary @- "__URL__/enroll/$1"
 }
-phase=register
-trap 'echo "Enrollment failed at $phase, systemd will retry" >&2
-  echo "{\"phase\":\"$phase\"}" | api retry >/dev/null || true' EXIT
+stage() {
+  phase=$1
+  echo "Starting $phase"
+  printf '{"phase":"%s"}' "$phase" | api progress >/dev/null || true
+}
+failed() {
+  echo "Enrollment failed at $phase (exit $1), systemd will retry" >&2
+  python3 - "$phase" "$1" <<'PY' | api retry >/dev/null || true
+import json, sys
+phase, code = sys.argv[1:]
+report = {"phase": phase, "code": int(code)}
+# Only the public installer runs with stderr redirected. Never send enrollment credentials.
+if phase in ("download", "install"):
+    report["detail"] = open("installer.err", errors="replace").read()[-4096:]
+json.dump(report, sys.stdout)
+PY
+}
+trap 'failed "$?"' EXIT
 if [ ! -s authkey ]; then
+  stage register
+  test -s /etc/pve/pve-root-ca.pem
   lsblk -J -d -o NAME,SERIAL,MODEL,SIZE,TRAN | python3 -c '
 import glob, json, sys
 keys = "".join(open(f).read() for f in sorted(glob.glob("/etc/ssh/ssh_host_*_key.pub")))
@@ -26,11 +44,16 @@ json.dump({"host_keys": keys, "ca": ca, "disks": json.load(sys.stdin)["blockdevi
     api keys > authkey.new
   mv authkey.new authkey
 fi
-phase=install
-command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
-phase=connect
+if ! command -v tailscale >/dev/null; then
+  stage download
+  curl -fsSL https://tailscale.com/install.sh -o install.sh 2>installer.err
+  stage install
+  sh install.sh 2>installer.err
+  rm -f install.sh installer.err
+fi
+stage connect
 tailscale up --auth-key=file:/var/lib/homelab-enroll/authkey --ssh --hostname='__NAME__'
-phase=confirm
+stage confirm
 tailscale status --json | python3 -c 'import json, sys; json.dump({"node_id": json.load(sys.stdin)["Self"]["ID"]}, sys.stdout)' |
   api joined
 trap - EXIT

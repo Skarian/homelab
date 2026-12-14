@@ -116,23 +116,31 @@ ordering = "network-online"
     const record = name && this.kv.get(`host:${name}`)
     if (!record) return text('unknown or retired install', 401)
     record.last_seen = new Date().toISOString()
-    if (step === 'retry') {
-      if (!['register', 'install', 'connect', 'confirm'].includes(body.phase)) return text('unknown phase', 400)
-      record.retry = body.phase
+    if (step === 'progress' || step === 'retry') {
+      const { phase, code, detail } = body
+      if (!['register', 'download', 'install', 'connect', 'confirm'].includes(phase)) return text('unknown phase', 400)
+      record.phase = phase
+      if (step === 'retry') {
+        if (!Number.isInteger(code) || code < 1 || code > 255) return text('invalid exit code', 400)
+        const last = record.retry
+        const count = last?.phase === phase && last.code === code ? last.count + 1 : 1
+        record.retry = { phase, code, count, at: record.last_seen }
+        if (['download', 'install'].includes(phase) && typeof detail === 'string') record.retry.detail = detail.slice(-4096)
+      }
       this.kv.put(`host:${name}`, record)
-      console.log(name, 'retrying', body.phase)
+      console.log(name, step, phase, record.retry?.code, record.retry?.count)
       return text('ok')
     }
     if (step === 'keys') {
       if (record.node_id) return text('already joined Tailscale', 409)
       if (record.host_keys && record.host_keys !== body.host_keys) return text('host keys differ from the registered keys', 409)
       Object.assign(record, { host_keys: body.host_keys, ca: body.ca, disks: body.disks, state: record.state === 'answered' ? 'registered' : record.state })
-      delete record.retry
       this.kv.put(`host:${name}`, record)
       console.log(name, 'registered')
       // Retries reuse the issued single-use key; a host only gets one.
       const authkey = record.authkey ?? await this.tailscaleKey()
       const latest = this.kv.get(`host:${name}`)
+      delete latest.retry
       latest.authkey ??= authkey
       this.kv.put(`host:${name}`, latest)
       return text(latest.authkey)
@@ -144,6 +152,7 @@ ordering = "network-online"
       if (device.hostname !== record.name || !device.tags?.includes(this.env.TAILSCALE_TAG)) return text('device does not match this host', 409)
       const latest = this.kv.get(`host:${name}`)
       Object.assign(latest, { node_id: body.node_id, address: device.addresses[0], state: 'joined', last_seen: record.last_seen })
+      delete latest.phase
       delete latest.authkey
       delete latest.retry
       this.kv.put(`host:${name}`, latest)
@@ -155,10 +164,12 @@ ordering = "network-online"
   }
 
   async tailscale(path, init = {}) {
-    const { access_token } = await (await fetch('https://api.tailscale.com/api/v2/oauth/token', {
+    const oauth = await fetch('https://api.tailscale.com/api/v2/oauth/token', {
       method: 'POST',
       body: new URLSearchParams({ client_id: this.env.TAILSCALE_CLIENT_ID, client_secret: this.env.TAILSCALE_CLIENT_SECRET }),
-    })).json()
+    })
+    if (!oauth.ok) throw new Error(`Tailscale OAuth: ${oauth.status}`)
+    const { access_token } = await oauth.json()
     const response = await fetch(`https://api.tailscale.com/api/v2${path}`, { ...init, headers: { Authorization: `Bearer ${access_token}` } })
     if (!response.ok) throw new Error(`Tailscale ${path}: ${response.status}`)
     return response.json()

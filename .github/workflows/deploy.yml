@@ -27,6 +27,8 @@ concurrency:
 jobs:
   deploy:
     if: github.ref == 'refs/heads/main' && (inputs.live_test || vars.LAB_ENABLED == 'true')
+    outputs:
+      cleaned: ${{ steps.run.outputs.cleaned }}
     runs-on: ubuntu-24.04
     environment: production
     env:
@@ -95,4 +97,29 @@ jobs:
           RECOVERY_SSH_KEY: op://${{ env.VAULT }}/recovery/public-key
 
       - name: Publish enrollment and deploy
+        id: run
         run: bash scripts/run-lab.sh
+
+  cleanup:
+    needs: deploy
+    if: always() && inputs.live_test && github.ref == 'refs/heads/main' && needs.deploy.outputs.cleaned != 'true'
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          CLOUDFLARE_API_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/cloudflare/api-token
+      - name: Recover interrupted trial cleanup
+        env:
+          DOMAIN: ${{ vars.LAB_DOMAIN || 'skaria.cloud' }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+        run: bash scripts/cleanup-trial.sh "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/enrollment.yml
       - enroll/**
+      - scripts/cleanup-trial.sh
       - "!enroll/**/*.md"
   workflow_dispatch:
 
@@ -24,6 +25,7 @@ jobs:
           persist-credentials: false
       - run: npm ci
       - run: npx vitest run
+      - run: bash test/diagnostics.sh
 
   iso:
     runs-on: ubuntu-24.04

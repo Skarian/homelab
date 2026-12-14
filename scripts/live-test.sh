@@ -2,9 +2,10 @@
 # Sourced only by run-lab.sh for an isolated GitHub-hosted trial.
 work=${HOMELAB_WORKDIR:?}
 boot_test_host() {
-  local stage='waiting for USB' previous=''
+  local failure stage='waiting for USB' previous='' saved=''
   progress "Building installer for $TEST_HOST at $ENROLL_URL"
   enroll/build-iso.sh "$work/test.iso" "$ENROLL_URL/answer"
+  progress "Waiting for the Worker and opening enrollment"
   until curl -sS -o /dev/null "$ENROLL_URL/hosts"; do sleep 5; done
   curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/open"
   progress "Enrollment open, starting QEMU as $(id -u):$(id -g)"
@@ -19,13 +20,24 @@ boot_test_host() {
     -netdev user,id=net -device virtio-net-pci,netdev=net,romfile= &
   vm_pid=$!
   while kill -0 "$vm_pid" 2>/dev/null; do
-    stage=$(curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" |
-      jq -r --arg host "$TEST_HOST" '.hosts[$host] | if . then
-        .state + (if .retry then " · retrying " + .retry else "" end) + " · last contact " + .last_seen
-        else "waiting for USB" end')
+    curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" |
+      jq --arg host "$TEST_HOST" '.hosts[$host] | {state, phase, last_seen, retry}' > "$work/enrollment.log"
+    stage=$(jq -r '(.state // "waiting for USB") + (if .phase then " / " + .phase else "" end) +
+      (if .retry then " (last failure: \(.retry.phase), exit \(.retry.code), attempt \(.retry.count) at \(.retry.at))"
+       else "" end) + (if .last_seen then " | last contact " + .last_seen else "" end)' "$work/enrollment.log")
     if [[ $stage != "$previous" ]]; then
-      progress "$TEST_HOST · $stage"
+      progress "$TEST_HOST | $stage"
       previous=$stage
+    fi
+    # Preserve first evidence while the runner is still alive. Never print installer output.
+    failure=$(jq -r '.retry | select(.) | "\(.phase)-\(.code)"' "$work/enrollment.log")
+    if [[ -n $failure && $failure != "$saved" ]]; then
+      cp "$work/enrollment.log" "$work/$failure.json"
+      if evidence "$work/$failure.json"; then saved=$failure; fi
+    fi
+    if jq -e '.retry.detail // "" | test("401 Unauthorized|does not have a Release file|is not signed")' "$work/enrollment.log" >/dev/null; then
+      log_event "Package repository rejected the installer. See private enrollment diagnostics."
+      return 1
     fi
     if [[ $stage == joined* ]]; then return; fi
     sleep 10
@@ -44,15 +56,18 @@ verify_test_guest() {
   guest() { ssh -F "$work/guest-ssh-config" probe "$@"; }
   check() { guest python3 - 127.0.0.1 "$1" "$TEST_HOST" "$2" < proxmox/tests/proxbase/check-app.py; }
   destroy_guest() (
+    progress "Destroying the disposable guest on $TEST_HOST"
     pve_token "$TEST_HOST"
     SSL_CERT_FILE=$work/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
   )
-  progress "Writing a record to v1 and backing up to Drive"
+  progress "Writing a record to v1"
   check v1 write
+  progress "Backing up the record to Google Drive"
   guest sudo systemctl start homelab-backup.service
   progress "Backup complete, replacing the guest and restoring v2"
   destroy_guest
   scripts/deploy.sh -e "@$work/backup.json" -e app_version=v2
+  progress "Reading the restored record from v2"
   check v2 read
   progress "Verified the restored record, removing the test backup and guest"
   guest sudo rclone --config /etc/homelab-rclone.conf purge "gdrive:$TEST_HOST/probe"
