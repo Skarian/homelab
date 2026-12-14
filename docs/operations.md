@@ -49,8 +49,8 @@ On `main`, choose **Actions → Deploy → Run workflow** and check **live_test*
 Only live tests run until you set the **repository** variable `LAB_ENABLED=true`
 after configuring physical lab credentials. This enables deployments on merges
 and dispatches without `live_test`. The test uses the shared provider
-credentials and an ephemeral `tag:homelab-test` host. It creates a random Worker,
-store, hostname, recovery key, USB token and deployment token. It never opens the
+credentials and an ephemeral `tag:homelab-test` host. The run ID and attempt identify its Worker and hostname. Each trial gets a new
+store, recovery key, USB token and deployment token. It never opens the
 physical enrollment store or dispatches a production run. The job prints enrollment
 stages, runs the same deployment scripts, writes a record, backs up to Drive and
 checks the record after replacing the guest.
@@ -122,13 +122,23 @@ key logs in as root.
 
 ## Watching progress
 
-Follow **Publish enrollment and deploy** in Actions. The job summary records
-UTC stage changes and cleanup separately. Match the disposable Worker name to
-Cloudflare logs. The Worker records route names and response codes without
-printing request URLs or credentials. First-boot retries report `register`
-(host keys and CA), `install` (Tailscale installation), `connect` (tailnet login)
-or `confirm` (device verification and dispatch). With no network, check
-`journalctl -u homelab-enroll` locally. A stale timestamp means contact stopped.
+Follow **Publish enrollment and deploy** in Actions. The summary shows UTC stages
+through DNS, Proxmox, Terraform, guest access, service checks, backup, restore and
+cleanup. Use the first failed stage and exit code even if recovery also failed.
+
+The authenticated Worker `/hosts` response shows the last contact, current phase
+(register, download, install, connect or confirm) and last failure with its count.
+The installer error tail stays private. On the host, see `journalctl -u homelab-enroll`
+and `/var/lib/homelab-enroll/installer.err`. Without a network the host cannot report.
+
+Live trials save the first observed error per phase and exit code in private R2
+under `homelab-recovery/diagnostics/<run-id>-<attempt>/`. On failure the runner
+also tries to save the latest enrollment status, node inventory and guest service
+journals there. These files survive trial cleanup. Delete them after diagnosis.
+A hard stop can prevent final collection. A fallback job can remove the trial
+Worker and marked DNS record from a fresh runner. If the entire workflow stops,
+run `bash scripts/cleanup-trial.sh RUN_ID-ATTEMPT` with the same Cloudflare
+credentials, account ID, zone ID and DOMAIN. Check Drive and R2 separately.
 
 The proposed private `enroll.skaria.cloud/status` page will show the last confirmed
 stage from USB contact through service checks, last-contact time, retry/failure status,

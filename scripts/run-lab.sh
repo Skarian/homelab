@@ -10,22 +10,33 @@ export ENROLL_URL=https://enroll.$DOMAIN
 worker=homelab-enroll tag=tag:homelab
 unset TEST_HOST TF_DIR
 wrangler() { enroll/node_modules/.bin/wrangler "$@"; }
-progress() {
-  echo "- $(date -u +%T) UTC · $*" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-}
-delete_resource() {
-  local code
-  code=$(curl -sS -o "$work/delete.json" -w '%{http_code}' -X DELETE -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-    "https://api.cloudflare.com/client/v4/$1") || code=000
-  progress "DELETE $2 returned HTTP $code"
-  if [[ $code != 2?? ]]; then
-    if [[ $code != 000 ]]; then jq -r '.errors[]? | "Cloudflare \(.code): \(.message)"' "$work/delete.json"; fi
-    return 1
-  fi
+source scripts/progress.sh
+progress "Preparing ${GITHUB_SHA:-local}"
+evidence() {
+  local key="homelab-recovery/diagnostics/${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}/${1##*/}"
+  log_event "Saving private diagnostics to $key"
+  wrangler r2 object put "$key" --file "$1" --remote || { log_event "Failed to save $key"; return 1; }
 }
 cleanup() {
   local status=$? cleanup_status=0
-  progress "Deployment exited $status"
+  set +e
+  log_event "Deployment exited $status at $(cat "$work/stage")"
+  if (( status != 0 )); then
+    if [[ -s $work/guest-ssh-config ]]; then
+      ssh -F "$work/guest-ssh-config" -o BatchMode=yes probe \
+        'sudo journalctl -b -u homelab-probe -u homelab-backup -n 80 --no-pager' > "$work/guest.log"
+    fi
+    if [[ -s $work/ssh_config && -s $work/hosts.tsv && -s $work/known_hosts ]]; then
+      while read -r host _; do
+        echo "$host" >> "$work/nodes.log"
+        ssh -n -F "$work/ssh_config" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$work/known_hosts" "$host" \
+          'systemctl --failed --no-pager; pvesm status; qm list; journalctl -b -u homelab-enroll -n 40 --no-pager' >> "$work/nodes.log"
+      done < "$work/hosts.tsv"
+    fi
+    for file in "$work"/{enrollment,guest,nodes}.log; do
+      if [[ -s $file ]]; then evidence "$file"; fi
+    done
+  fi
   if [[ -n ${TEST_HOST:-} ]]; then
     if [[ -n ${vm_pid:-} ]]; then
       kill "$vm_pid" 2>/dev/null || true
@@ -37,20 +48,19 @@ cleanup() {
         wrangler r2 object delete "$key" --remote || cleanup_status=1
       done < "$work/test-exports"
     fi
-    if [[ -s $work/dns-id ]]; then
-      delete_resource "zones/$CLOUDFLARE_ZONE_ID/dns_records/$(cat "$work/dns-id")" "$TEST_HOST.$DOMAIN" || cleanup_status=1
-    fi
-    if [[ -e $work/published ]]; then
-      delete_resource "accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$worker" "$worker" || cleanup_status=1
-    fi
+    bash scripts/cleanup-trial.sh "$trial" || cleanup_status=1
     progress "Trial cleanup exited $cleanup_status"
+    if [[ $cleanup_status == 0 && -n ${GITHUB_OUTPUT:-} ]]; then
+      echo "cleaned=true" >> "$GITHUB_OUTPUT"
+    fi
   fi
   rm -rf -- "$work"
   exit "$((status != 0 ? status : cleanup_status))"
 }
 trap cleanup EXIT
 if [[ -n ${LIVE_TEST:-} ]]; then
-  worker=enroll-test-$(openssl rand -hex 5)
+  trial=${GITHUB_RUN_ID:-$RANDOM$RANDOM}-${GITHUB_RUN_ATTEMPT:-1}
+  worker=enroll-test-$trial
   tag=tag:homelab-test
   export TEST_HOST=probe-${worker#enroll-test-} ENROLL_URL=https://$worker.$DOMAIN
   export HOSTS_FILE=$work/hosts.json TF_DIR=$work/terraform
@@ -79,7 +89,6 @@ jq -n --arg hash "$(printf %s "$USB_TOKEN" | sha256sum | cut -d" " -f1)" '
   with_entries(select(.value != null))' > "$work/secrets.json"
 progress "Publishing $worker for ${GITHUB_SHA:-local}"
 wrangler deploy --config "$work/wrangler.json" --secrets-file "$work/secrets.json"
-touch "$work/published"
 if [[ -n ${TEST_HOST:-} ]]; then
   source scripts/live-test.sh
   boot_test_host

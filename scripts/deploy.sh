@@ -13,32 +13,37 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$HOMELAB_WORKDIR
 cd "${TF_DIR:-$repo/terraform}"
+source "$repo/scripts/progress.sh"
 source "$repo/scripts/pve-token.sh"
 export ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg
 cat "${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}" "$PVE_CA_FILE" > "$work/ca-bundle.pem"
 export SSL_CERT_FILE=$work/ca-bundle.pem
 node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 
-echo "Bootstrapping Proxmox on $HOMELAB_NODE"
+progress "Bootstrapping Proxmox on $HOMELAB_NODE"
 ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \
   "$repo/proxmox/playbooks/bootstrap-proxmox.yml"
 
-echo "Issuing a temporary API token and planning the guest on $HOMELAB_NODE"
+progress "Issuing a temporary API token on $HOMELAB_NODE"
 pve_token "$HOMELAB_NODE"
+progress "Initializing Terraform state for $HOMELAB_NODE"
 terraform init -input=false -no-color
+progress "Planning guest changes on $HOMELAB_NODE"
 terraform plan -input=false -no-color -out="$work/plan"
 # Deleting or replacing a resource can destroy data, so it must be allowed explicitly.
 terraform show -json "$work/plan" | jq -e --arg allowed "${ALLOW_DELETE:-}" '
   [.resource_changes[] | select(.change.actions | index("delete")) | .address]
   - ($allowed | split(" ")) | if length > 0 then error("plan deletes \(.)") else true end'
+progress "Applying guest changes on $HOMELAB_NODE"
 terraform apply -input=false -no-color "$work/plan"
 
 guest=$(terraform output -json guest)
 id=$(jq -r .id <<<"$guest") name=$(jq -r .name <<<"$guest") ip=$(jq -r .ip <<<"$guest")
 # The verified node supplies the guest's new host key and installs an expiring run key.
-echo "Waiting for guest $name (VM $id) to report its SSH host key"
+progress "Waiting for guest $name (VM $id) to report its SSH host key"
 until key=$(node qm guest exec "$id" -- cat /etc/ssh/ssh_host_ed25519_key.pub |
   jq -er 'select(.exitcode == 0)."out-data"'); do sleep 2; done
+progress "Installing temporary access for $name on $HOMELAB_NODE"
 echo "$name $key" > "$work/guest_known_hosts"
 [[ -f $work/run-key ]] || ssh-keygen -q -t ed25519 -N '' -C homelab-run -f "$work/run-key"
 echo "expiry-time=\"$(date -u -d '+6 hours' +%Y%m%d%H%M)\" $(cat "$work/run-key.pub")" |
@@ -55,5 +60,6 @@ Host $name
 EOF
 cat "$HOMELAB_SSH_CONFIG" >> "$work/guest-ssh-config"
 printf '[app]\n%s\n' "$name" > "$work/apps.ini"
+progress "Configuring $name, restoring missing data and checking service readiness"
 ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" ansible-playbook -i "$work/apps.ini" \
   "$repo/apps/probe/app.yml" "$@"

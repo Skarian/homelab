@@ -9,6 +9,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 export HOMELAB_WORKDIR=${HOMELAB_WORKDIR:-$(mktemp -d)}
 work=$HOMELAB_WORKDIR domain=${DOMAIN:-skaria.cloud}
 tf=${TF_DIR:-$repo/terraform}
+source "$repo/scripts/progress.sh"
 report=${GITHUB_STEP_SUMMARY:-/dev/stderr}
 commit=$(git -C "$repo" rev-parse HEAD)
 enroll() { curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
@@ -18,11 +19,12 @@ cloudflare() {
 }
 save() {
   local key="homelab-recovery/${TEST_HOST:+$TEST_HOST/}$1"
-  echo "Saving R2 export $key"
+  progress "Saving R2 export $key"
   "$repo/enroll/node_modules/.bin/wrangler" r2 object put "$key" --file "$2" --remote
   if [[ -n ${TEST_HOST:-} ]]; then echo "$key" >> "$work/test-exports"; fi
 }
 
+progress "Reading enrolled hosts and exporting enrollment records"
 enroll hosts > "$work/records.json"
 enroll export > "$work/enroll-export.json"
 save "enroll/$(date -u +%Y%m%dT%H%M%SZ).json" "$work/enroll-export.json"
@@ -38,17 +40,17 @@ printf '[proxmox]\n' > "$work/inventory.ini"
 : > "$work/known_hosts"
 : > "$work/pve-ca.pem"
 while IFS=$'\t' read -r name address; do
-  echo "Configuring pinned SSH, Proxmox CA and DNS for $name.$domain"
+  progress "Configuring pinned SSH, Proxmox CA and DNS for $name.$domain"
   jq -r --arg h "$name" --arg n "$name.$domain" '.hosts[$h].host_keys | split("\n")[] | select(. != "")
     | "\($n) " + (split(" ")[0:2] | join(" "))' "$work/records.json" >> "$work/known_hosts"
   jq -r --arg h "$name" '.hosts[$h].ca' "$work/records.json" >> "$work/pve-ca.pem"
   printf 'Host %s\n  HostName %s\n  HostKeyAlias %s.%s\n  User root\n' "$name" "$address" "$name" "$domain" >> "$work/ssh_config"
   echo "$name ansible_host=$name" >> "$work/inventory.ini"
-  record=$(jq -n --arg n "$name.$domain" --arg a "$address" '{type: "A", name: $n, content: $a, proxied: false, ttl: 60}')
+  record=$(jq -n --arg n "$name.$domain" --arg a "$address" '{type: "A", name: $n, content: $a, proxied: false, ttl: 60} + (if env.TEST_HOST then {comment: $n} else {} end)')
   id=$(cloudflare "dns_records?type=A&name=$name.$domain" | jq -r '.result[0].id // empty')
   if [[ -n ${TEST_HOST:-} && -n $id ]]; then echo "Test DNS name already exists"; exit 1; fi
   cloudflare "dns_records${id:+/$id}" -X "$([[ -n $id ]] && echo PUT || echo POST)" --data "$record" |
-    jq -er '.result.id' > "$work/dns-id"
+    jq -er '.result.id' > /dev/null
 done < "$work/hosts.tsv"
 printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$work/known_hosts" >> "$work/ssh_config"
 
@@ -58,15 +60,30 @@ export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini
 export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
 jq -n --arg path "${TEST_HOST:-homelab}/probe" \
   '{backup_repository: ("rclone:gdrive:" + $path), backup_password: env.RESTIC_PASSWORD, rclone_config: env.RCLONE_DRIVE_CONFIG}' > "$work/backup.json"
-result=failed
-if "$repo/scripts/deploy.sh" -e "@$work/backup.json"; then result=verified; fi
-terraform -chdir="$tf" state pull > "$work/terraform.tfstate"
-save "terraform/$(date -u +%Y%m%dT%H%M%SZ).tfstate" "$work/terraform.tfstate"
+status=0
+"$repo/scripts/deploy.sh" -e "@$work/backup.json" || status=$?
+failed_stage=$(cat "$work/stage")
+if (( status )); then
+  log_event "Deployment failed at $failed_stage (exit $status)"
+  set +e
+fi
+(
+  set -e
+  progress "Exporting Terraform state"
+  terraform -chdir="$tf" state pull > "$work/terraform.tfstate"
+  save "terraform/$(date -u +%Y%m%dT%H%M%SZ).tfstate" "$work/terraform.tfstate"
+)
+export_status=$?
+if (( status )); then
+  log_event "Recovery export exited $export_status"
+  echo "$failed_stage" > "$work/stage"
+  exit "$status"
+fi
 
+progress "Recording verified hosts"
 echo "| Host | Enrollment | Deployment of \`${commit:0:12}\` |" >> "$report"
 echo "| --- | --- | --- |" >> "$report"
 while IFS=$'\t' read -r name _; do
-  if [[ $result == verified ]]; then enroll "verified/$name" -X POST --data "{\"commit\":\"$commit\"}" > /dev/null; fi
-  echo "| $name | $(jq -r --arg h "$name" '.hosts[$h].state' "$work/records.json") | $result |" >> "$report"
+  enroll "verified/$name" -X POST --data "{\"commit\":\"$commit\"}" > /dev/null
+  echo "| $name | $(jq -r --arg h "$name" '.hosts[$h].state' "$work/records.json") | verified |" >> "$report"
 done < "$work/hosts.tsv"
-[[ $result == verified ]]
