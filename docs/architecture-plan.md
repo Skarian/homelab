@@ -146,6 +146,8 @@ and authorized the next real-image test.
 The policy applies to each explicitly authorized installation, including reinstalls;
 it does not move a running installation when another disk is attached. Consequently,
 adding a smaller eligible disk makes it the target of the next authorized reinstall.
+The storage trial excludes disks labeled `homelab-data` from eligibility. Other
+internal disks with data still need protection before a physical reinstall.
 
 **R12. Central credential source and real-account tests (2026-12-10).** The user
 wants a dedicated `skaria.cloud` 1Password vault, one GitHub bootstrap credential,

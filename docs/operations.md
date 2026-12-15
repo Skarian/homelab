@@ -124,7 +124,7 @@ repository still stops initialization. Omit the flag for restores and moves.
   existing or retired machine cannot take a new name. Missing or duplicate firmware
   identifiers do not matter; a request matching two different NIC bindings is refused.
 - The new USB helper chooses the smallest writable internal disk by total capacity,
-  excluding USB/removable drives. Equal sizes use device-name order without prompting.
+  excluding USB/removable drives and disks labeled `homelab-data`. Equal sizes use device-name order without prompting.
   This also applies to authorized reinstalls. No per-host disk selector is used.
   Rebuild the USB for this version: older images cannot resolve the disk placeholder.
 - Omit `network` for automatic installer networking. The [ISO test](https://github.com/Skarian/homelab/actions/runs/49431011496/job/152155846575)
@@ -143,6 +143,20 @@ the Worker starts the deploy workflow. That workflow verifies the host, adds
 `<name>.skaria.cloud`, applies the declared configuration, and retires the install
 credential. Then `ssh root@<name>` works over Tailscale SSH. Over the LAN, the recovery
 key logs in as root.
+
+## Additional storage
+
+Bootstrap skips containers and checks unpartitioned internal disks after installation.
+It reads a candidate end to end before formatting it. Large blank drives can take
+hours. A nonzero byte or read error leaves the disk alone. The script creates a
+separate ext4 filesystem per blank disk and registers it as `data-<UUID>` on its
+owning node. Existing guests stay in place. Large scans can exceed the runner's
+job limit. The disks are independent and provide no redundancy.
+
+Reserve the label `homelab-data` for these filesystems. Bootstrap remounts them
+by UUID after reinstall. Rebuild the USB before using this feature. Older images
+can erase a smaller data disk. Other internal disks remain eligible as OS targets
+on an authorized install, even when they contain data.
 
 ## Watching progress
 
