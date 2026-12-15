@@ -1,6 +1,6 @@
 # Homelab architecture plan
 
-Updated 2026-12-14. This is the working plan for skaria.cloud.
+Updated 2026-12-15. This is the working plan for skaria.cloud.
 Start with the [milestones](#milestones) for what to build and the
 [build status](#build-status) for what has actually passed.
 Earlier candidates and reviews are summarized in [the history](architecture-history.md);
@@ -172,8 +172,11 @@ hypervisor for infrastructure. Isolate more workloads when their trust differs.
 
 ## Build status
 
-The [live trial on 3783974](https://github.com/Skarian/homelab/actions/runs/49210793683)
-passed on a disposable virtual PC. The same runner hosted the PC and deployed to it.
+On `6284e8c`, the [host runner](https://github.com/Skarian/homelab/actions/runs/49433037461)
+booted the virtual PC outside the tailnet. The enrollment Worker dispatched a
+[fresh deployment runner](https://github.com/Skarian/homelab/actions/runs/49433996769)
+that joined Tailscale and configured the host. This used the hosting job's temporary
+token. A production dispatch and a later merge against an existing PC remain untested.
 Production stays off. Keep physical installation last, after the virtual rehearsals below.
 
 | Step | Implemented | Proven | Outstanding |
@@ -181,7 +184,7 @@ Production stays off. Keep physical installation last, after the virtual rehears
 | 1. PR CI | `integration.yml` and `enrollment.yml` on relevant PR paths, no secrets | [connected run](https://github.com/Skarian/homelab/actions/runs/48206142330) on a PR | — |
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
 | 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48691494754) on `664bada`: ten Worker tests; real 9.2-1 ISO claims a name without supplied machine identifiers; second VM refused with markers intact; one tied 16 GiB disk selected and all other markers preserved; Secure Boot, SSH verification, fake-key handoff, USB-token exclusion and reboot pass | Physical firmware, disks and network adapters |
-| 4. External services | Real credentials, R2 and disposable trial | Tailscale join, verified SSH, DNS, Ansible, Terraform, R2 and cleanup | Independent dispatch and later merges |
+| 4. External services | Real credentials, R2 and disposable trial | Independent dispatch, Tailscale join, verified SSH, DNS, Ansible, Terraform, R2 and cleanup | Later merges and physical credentials |
 | 5. Factory and data | Sample SQLite app with Restic | [SFTP guest restore](https://github.com/Skarian/homelab/actions/runs/48211863282). Live Drive restore passed on a fresh VM | Factory isolation and release remain open |
 | 6. Physical OptiPlex | Reusable USB design | Virtual only | Recovery key, dispatch, LAN, firmware, real disks and NICs |
 | 7. Stateful move | Not implemented | — | See below |

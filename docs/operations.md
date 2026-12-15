@@ -9,8 +9,8 @@ The `production` environment allows only `main`. Its one secret,
 `OP_SERVICE_ACCOUNT_TOKEN`, reads only the `skaria.cloud` vault. The USB, deploy
 and restic passwords have been generated and their references verified. The
 [disposable live trial](https://github.com/Skarian/homelab/actions/runs/49210793683)
-passed through guest deployment, Drive restore and cleanup. Physical deployment
-and the separate Worker-triggered job still need validation.
+passed through guest deployment, Drive restore and cleanup. The [second trial](https://github.com/Skarian/homelab/actions/runs/49433037461)
+also triggered a separate deployment job. Physical deployment remains untested.
 
 To copy the setup, use the item and field names below in your own vault. Set
 `OP_VAULT` and `LAB_DOMAIN` if they differ from `skaria.cloud`. Put the listed
@@ -85,7 +85,7 @@ bearer credential. Keep it private. Rotate the USB password in the vault and red
 
 Automatic discovery and smallest-disk selection passed the
 [real-image GitHub trial](https://github.com/Skarian/homelab/actions/runs/48691494754)
-on `664bada`, including Secure Boot. Physical hardware and live accounts remain untested.
+on `664bada`, including Secure Boot. Live accounts have been tested with virtual hardware only.
 Tests use `enroll-test`; real machine names are chosen in Git.
 
 Declare it in [`hosts.json`](../hosts.json) and merge:
@@ -109,9 +109,9 @@ records are retained for recovery but are not deployment targets.
   excluding USB/removable drives. Equal sizes use device-name order without prompting.
   This also applies to authorized reinstalls. No per-host disk selector is used.
   Rebuild the USB for this version: older images cannot resolve the disk placeholder.
-- Omit `network` for automatic installer networking. Check the installed bridge
-  configuration before long-term use. If it stores a lease as a fixed address,
-  resolve the collision risk before leaving that host on the LAN.
+- Omit `network` for automatic installer networking. The [ISO test](https://github.com/Skarian/homelab/actions/runs/49431011496/job/152155846575)
+  found `iface vmbr0 inet static` after DHCP installation. The LAN address can
+  conflict with a future lease. Resolve this before leaving a host on the LAN.
 - Reinstalling requires `generation` + 1. A generation's answer is served once; a
   failed or interrupted install also needs a new generation. Only the bound machine
   can use that reinstall authorization. Keep inventory keys stable; renaming a key

@@ -88,14 +88,33 @@ on 2221 "$vm/known_hosts" 'test "$(od -An -j4 -N1 -tu1 /sys/firmware/efi/efivars
 echo "PASS: $selected selected; other disks preserved; Secure Boot enabled"
 on 2221 "$vm/known_hosts" 'sed -n "/^iface vmbr0 inet /p" /etc/network/interfaces'
 # The host received its fake Tailscale key; the reusable USB credential stayed off disk.
-until on 2221 "$vm/known_hosts" test -s /var/lib/homelab-enroll/authkey; do sleep 1; done
-test "$(on 2221 "$vm/known_hosts" cat /var/lib/homelab-enroll/authkey)" = \
-  "$(jq -r '.["host:enroll-test"].authkey' "$work/records.json")"
+check_key() {
+  until on 2221 "$vm/known_hosts" test -s /var/lib/homelab-enroll/authkey; do sleep 1; done
+  test "$(on 2221 "$vm/known_hosts" cat /var/lib/homelab-enroll/authkey)" = \
+    "$(jq -r '.["host:enroll-test"].authkey' "$work/records.json")"
+}
+check_key
 on 2221 "$vm/known_hosts" "! grep -rqsF $usb_token /etc /root /usr/local /var/lib /var/log"
-# Enrollment resumes after reboot, with both USB drives still attached.
+# The LAN recovery key works without Tailscale, but an unrelated key must fail.
+if ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$work/impostor" -o UserKnownHostsFile="$vm/known_hosts" \
+  -p 2221 root@127.0.0.1 true 2> "$vm/ssh.err"; then exit 1; fi
+grep 'Permission denied' "$vm/ssh.err"
+# Lose the local key response and disconnect only this VM from the test Worker.
+on 2221 "$vm/known_hosts" 'set -e
+  systemctl stop homelab-enroll
+  rm /var/lib/homelab-enroll/authkey
+  iptables -I OUTPUT -p tcp --dport 8787 -j REJECT
+  systemctl start --no-block homelab-enroll
+  until [ "$(systemctl show -p SubState --value homelab-enroll)" = auto-restart ]; do sleep 1; done
+  test "$(systemctl show -p ExecMainStatus --value homelab-enroll)" = 7
+  iptables -D OUTPUT -p tcp --dport 8787 -j REJECT'
+check_key
+echo 'PASS: systemd recovered the same key when the Worker became reachable'
+# Leave both USB drives attached. SSH must still trust the original host key.
 boot_id=$(on 2221 "$vm/known_hosts" cat /proc/sys/kernel/random/boot_id)
 on 2221 "$vm/known_hosts" reboot || true
-until on 2221 "$vm/known_hosts" "! grep -qx $boot_id /proc/sys/kernel/random/boot_id &&
-  journalctl -b -u homelab-enroll | grep -q 'Starting homelab-enroll'" 2>/dev/null; do sleep 5; done
+until on 2221 "$vm/known_hosts" "! grep -qx $boot_id /proc/sys/kernel/random/boot_id" 2>/dev/null; do sleep 5; done
+check_key
+echo 'PASS: enrollment identity survived reboot'
 if grep 'refused enroll-test' "$work/worker.log"; then exit 1; fi
 echo '::endgroup::'
