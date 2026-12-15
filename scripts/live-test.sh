@@ -106,7 +106,7 @@ verify_routes() (
   tunnel=$(docker run -d --network "container:$origin" \
     cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254 \
     tunnel --no-autoupdate --url http://127.0.0.1:8080)
-  until url=$(docker logs "$tunnel" 2>&1 | grep -Eom1 'https://[a-z0-9-]+\.trycloudflare\.com'); do
+  until url=$(docker logs "$tunnel" 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | grep -v '^https://api\.'); do
     if [[ $(docker inspect -f '{{.State.Running}}' "$tunnel") != true ]]; then docker logs "$tunnel"; exit 1; fi
     sleep 1
   done
