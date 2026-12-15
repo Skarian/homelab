@@ -2,7 +2,7 @@
 # Sourced only by run-lab.sh for an isolated GitHub-hosted trial.
 work=${HOMELAB_WORKDIR:?}
 boot_test_host() {
-  local failure stage='waiting for USB' previous='' saved=''
+  local run failure stage='waiting for USB' previous='' saved=''
   progress "Building installer for $TEST_HOST at $ENROLL_URL"
   enroll/build-iso.sh "$work/test.iso" "$ENROLL_URL/answer"
   progress "Waiting for the Worker and opening enrollment"
@@ -21,7 +21,7 @@ boot_test_host() {
   vm_pid=$!
   while kill -0 "$vm_pid" 2>/dev/null; do
     curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" |
-      jq --arg host "$TEST_HOST" '.hosts[$host] | {state, phase, last_seen, retry}' > "$work/enrollment.log"
+      jq --arg host "$TEST_HOST" '.hosts[$host] | {state, phase, last_seen, retry, run}' > "$work/enrollment.log"
     stage=$(jq -r '(.state // "waiting for USB") + (if .phase then " / " + .phase else "" end) +
       (if .retry then " (last failure: \(.retry.phase), exit \(.retry.code), attempt \(.retry.count) at \(.retry.at))"
        else "" end) + (if .last_seen then " | last contact " + .last_seen else "" end)' "$work/enrollment.log")
@@ -39,7 +39,13 @@ boot_test_host() {
       log_event "Package repository rejected the installer. See private enrollment diagnostics."
       return 1
     fi
-    if [[ $stage == joined* ]]; then return; fi
+    if run=$(jq -er '.run // empty' "$work/enrollment.log"); then
+      progress "Following deployment https://github.com/$GITHUB_REPOSITORY/actions/runs/$run"
+      gh run watch "$run" --exit-status --compact --interval 20
+      curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" |
+        jq -e --arg host "$TEST_HOST" '.hosts[$host].state == "verified"'
+      return
+    fi
     sleep 10
   done
   local result=0

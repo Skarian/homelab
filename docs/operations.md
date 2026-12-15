@@ -51,10 +51,13 @@ Only live tests run until you set the **repository** variable `LAB_ENABLED=true`
 after configuring physical lab credentials. This enables deployments on merges
 and dispatches without `live_test`. The test uses the shared provider
 credentials and an ephemeral `tag:homelab-test` host. The run ID and attempt identify its Worker and hostname. Each trial gets a new
-store, recovery key, USB token and deployment token. It never opens the
-physical enrollment store or dispatches a production run. The job prints enrollment
-stages, runs the same deployment scripts, writes a record, backs up to Drive and
-checks the record after replacing the guest.
+store, recovery key, USB token and derived deployment token. The first runner
+hosts QEMU outside the tailnet. On enrollment the Worker uses the hosting job's
+temporary GitHub token to dispatch a second run on main with the trial ID.
+Follow the deployment link in the hosting job. The second runner joins Tailscale,
+deploys the guest, backs up to Drive and checks the record after replacing it.
+The host waits for both a successful run and a verified enrollment record.
+This path does not exercise the physical Worker's long-lived dispatch credential.
 
 The test removes its guest and Drive folder on success. Exit cleanup targets its
 own DNS record, R2 exports, VM and Worker. After interruption, inspect the run's

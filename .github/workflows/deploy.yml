@@ -12,21 +12,25 @@ on:
         description: Boot a disposable Proxmox host against real providers
         type: boolean
         default: false
+      trial:
+        description: Disposable host run ID and attempt (set by the enrollment Worker)
+        type: string
       reason:
         description: Why this deployment was requested
         required: false
 
 permissions:
   contents: read
+  actions: write # The temporary Worker dispatches the test deployment.
   id-token: write # Tailscale workload identity federation
 
 concurrency:
-  group: deploy
+  group: ${{ inputs.live_test && 'host-trial' || inputs.trial && 'trial-deploy' || 'deploy' }}
   cancel-in-progress: false
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main' && (inputs.live_test || vars.LAB_ENABLED == 'true')
+    if: github.ref == 'refs/heads/main' && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
     outputs:
       cleaned: ${{ steps.run.outputs.cleaned }}
     runs-on: ubuntu-24.04
@@ -35,6 +39,7 @@ jobs:
       VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
       DOMAIN: ${{ vars.LAB_DOMAIN || 'skaria.cloud' }}
       LIVE_TEST: ${{ inputs.live_test && '1' || '' }}
+      TRIAL: ${{ inputs.trial }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
       AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
@@ -46,6 +51,7 @@ jobs:
           persist-credentials: false
 
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        if: ${{ !inputs.live_test }}
         with:
           terraform_version: 1.14.0
           terraform_wrapper: false
@@ -65,6 +71,7 @@ jobs:
           sudo setfacl -m "u:$USER:rw" /dev/kvm
 
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        if: ${{ !inputs.live_test }}
         with:
           oauth-client-id: ${{ vars.TAILSCALE_FEDERATED_CLIENT_ID }}
           audience: ${{ vars.TAILSCALE_FEDERATED_AUDIENCE }}
@@ -77,6 +84,7 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           CLOUDFLARE_API_TOKEN: op://${{ env.VAULT }}/cloudflare/api-token
+          DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
           AWS_ACCESS_KEY_ID: op://${{ env.VAULT }}/terraform/access-key-id
           AWS_SECRET_ACCESS_KEY: op://${{ env.VAULT }}/terraform/secret-access-key
           TAILSCALE_CLIENT_ID: op://${{ env.VAULT }}/tailscale/client-id
@@ -85,19 +93,20 @@ jobs:
           RESTIC_PASSWORD: op://${{ env.VAULT }}/restic-password/password
 
       - name: Read physical lab credentials
-        if: ${{ !inputs.live_test }}
+        if: ${{ !inputs.live_test && !inputs.trial }}
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c # v4
         with:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           USB_TOKEN: op://${{ env.VAULT }}/usb-token/password
-          DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
           DISPATCH_TOKEN: op://${{ env.VAULT }}/github/actions-token
           RECOVERY_SSH_KEY: op://${{ env.VAULT }}/recovery/public-key
 
       - name: Publish enrollment and deploy
         id: run
+        env:
+          GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
         run: bash scripts/run-lab.sh
 
   cleanup:
