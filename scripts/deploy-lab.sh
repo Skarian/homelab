@@ -93,6 +93,8 @@ progress "Recording verified hosts"
 echo "| Host | Enrollment | Deployment of \`${commit:0:12}\` |" >> "$report"
 echo "| --- | --- | --- |" >> "$report"
 while IFS=$'\t' read -r name _; do
-  enroll "verified/$name" -X POST --data "$(jq -n --arg commit "$commit" --arg host "$name" '{commit:$commit, backups:($host==env.HOMELAB_NODE)}')" > /dev/null
+  backups=false
+  if [[ $name == "$node" ]] && grep -q $'^probe\t' "$work/guests.tsv"; then backups=true; fi
+  enroll "verified/$name" -X POST --data "{\"commit\":\"$commit\",\"backups\":$backups}" > /dev/null
   echo "| $name | $(jq -r --arg h "$name" '.hosts[$h].state' "$work/records.json") | verified |" >> "$report"
 done < "$work/hosts.tsv"

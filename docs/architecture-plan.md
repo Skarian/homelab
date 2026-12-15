@@ -223,7 +223,8 @@ These are not decisions.
 
 Implemented as [`deploy.yml`](../.github/workflows/deploy.yml) and
 [`scripts/deploy-lab.sh`](../scripts/deploy-lab.sh). The live trial used a manual trigger. The plan check refuses unlisted deletions (`ALLOW_DELETE` names
-them). The current summary repeats one deployment result across the inventory.
+exact addresses such as `proxmox_virtual_environment_vm.debian["probe"]`).
+The current summary repeats one deployment result across the inventory.
 Before adding a second host, verify each target independently.
 
 1. An agent edits declared configuration and opens a PR. PR checks run without lab
@@ -549,10 +550,11 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   exactly one matching VM, a no-change plan and a successful Drive restore.
   [Host cleanup](https://github.com/Skarian/homelab/actions/runs/49478052573)
   passed. An abrupt interruption during a state write remains untested.
-- [First host-loss trial](https://github.com/Skarian/homelab/actions/runs/49480913791/job/152323904239)
-  restored the ledger closed from R2 and rejected the replay. The replacement
-  failed before boot because QEMU lost access to KVM. Repeat through Drive restore.
-  Record elapsed time and the newest record recovered.
+- [Whole-host recovery](https://github.com/Skarian/homelab/actions/runs/49489525145)
+  passed on `e125c42` in 735 seconds after refreshing KVM permissions for each boot.
+  R2 restored enrollment closed, replay was refused, and the [replacement](https://github.com/Skarian/homelab/actions/runs/49492764125)
+  recovered the SQLite record and file `probe-49489525145-1` from Drive.
+  The virtual NIC stayed the same. This was one measurement with a small backup.
 - [Wrong path, bad password and missing snapshot](https://github.com/Skarian/homelab/actions/runs/49472314735/job/152295440935)
   stopped startup on `c94abeb`. A valid SFTP backup restored SQLite and a file.
   Only a declared first install may initialize empty data. Surface failed and stale backups.
@@ -560,11 +562,11 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 
 ### 3. Prove storage and both workload types
 
-- Attach blank, marked and removable disks. After installation, automatically
-  add eligible blank internal disks once. Preserve the OS and marked disks.
-  Reorder devices, reboot and reapply. Verify mounts and file checksums.
-  Rehearse adding a smaller disk before reinstall. The current rule would erase
-  it, so resolve the reinstall policy before putting data there.
+- [Virtual storage trial](https://github.com/Skarian/homelab/actions/runs/49493390603/job/152365282708)
+  passed on `7ab7f52`. Two blank disks registered once, the file survived
+  device reordering and marked drives stayed untouched. The selector skipped
+  smaller managed storage and picked the original OS disk. This last check
+  ran the selector alone without reinstalling.
 - Declare a standalone VM and a Compose app inside a VM in Git. Exercise CPU,
   RAM, placement, durable volumes, backups and health checks. Rebuild the OS
   while preserving data. Restore both database records and ordinary files.

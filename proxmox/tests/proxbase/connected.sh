@@ -7,12 +7,12 @@ workdir=$RUNNER_TEMP/homelab-connected
 export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=trial-pve
 export HOMELAB_SSH_CONFIG=$workdir/ssh_config HOMELAB_INVENTORY=$workdir/inventory.ini
 export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
-export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local TF_VAR_vm_name=connected-app
+export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local
 mkdir -p "$workdir"
 source "$repo/scripts/pve-token.sh"
 node() { ssh -F "$HOMELAB_SSH_CONFIG" trial-pve "$@"; }
 tokens_gone() { node pveum user token list terraform@pve --output-format json | jq -e 'length == 0'; }
-check_app() { node python3 - "$(terraform -chdir="$TF_DIR" output -json guest | jq -r .ip)" "$@" < "$fixture/check-app.py"; }
+check_app() { node python3 - "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .probe.ip)" "$@" < "$fixture/check-app.py"; }
 
 # Trust comes from the fixture: Proxbase pins each node's host key when it installs it
 # and exports the cluster CA over that verified connection.
@@ -89,7 +89,7 @@ jq -n --arg ip "$node_ip" --rawfile key "$workdir/backup-key" \
   }' > "$workdir/backup-vars.json"
 "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json" -e initialize_backup=true
 node 'cp -a /var/lib/homelab-backups/probe /var/lib/homelab-backups/empty'
-guest() { ssh -F "$workdir/guest-ssh-config" connected-app "$@"; }
+guest() { ssh -F "$workdir/guest-ssh-config" probe "$@"; }
 guest "echo $GITHUB_RUN_ID > /var/lib/homelab-probe/files/marker"
 guest "sudo systemctl start homelab-backup.service || { sudo journalctl -u homelab-backup --no-pager; exit 1; }"
 (
@@ -112,6 +112,24 @@ check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 tokens_gone
 }
 
+workloads() {
+on_web() { ssh -F "$workdir/guest-ssh-config" web "$@"; }
+plain='{"probe":{"app":"probe"},"web":{"cores":1,"memory_mb":1024}}'
+TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
+boot=$(on_web cat /proc/sys/kernel/random/boot_id)
+on_web 'test "$(nproc)" = 1 && ! command -v docker'
+stack=$(jq -c '.web.app="web"' <<<"$plain")
+TF_VAR_guests="$stack" TRIAL_PASS=resume "$repo/scripts/deploy.sh"
+test "$(on_web cat /proc/sys/kernel/random/boot_id)" = "$boot"
+on_web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $GITHUB_RUN_ID > /www/index.html'"
+TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
+on_web 'test ! -e /opt/homelab/compose.yml && test -z "$(sudo docker ps -q)"'
+TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
+on_web "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://localhost:8080\").read().decode())'" | grep -Fx "$GITHUB_RUN_ID"
+check_app v2 "persistent-record-$GITHUB_RUN_ID" read
+echo 'PASS: standalone VM gained a healthy Compose stack and kept its volume across recreation'
+}
+
 destroy() {
 (
   pve_token trial-pve
@@ -123,6 +141,6 @@ tokens_gone
 }
 
 case "${1:-}" in
-  deploy|update|restore|destroy) "$1" ;;
-  *) echo "Usage: $0 deploy|update|restore|destroy" >&2; exit 2 ;;
+  deploy|update|restore|workloads|destroy) "$1" ;;
+  *) echo "Usage: $0 deploy|update|restore|workloads|destroy" >&2; exit 2 ;;
 esac

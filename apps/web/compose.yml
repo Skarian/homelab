@@ -1,0 +1,12 @@
+services:
+  web:
+    image: busybox:1.37.0
+    command: sh -c 'test -f /www/index.html || echo ready > /www/index.html; exec httpd -f -p 8080 -h /www'
+    restart: unless-stopped
+    volumes: [web:/www]
+    ports: ["127.0.0.1:8080:8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080"]
+      interval: 5s
+volumes:
+  web:
