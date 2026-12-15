@@ -223,7 +223,8 @@ These are not decisions.
 
 Implemented as [`deploy.yml`](../.github/workflows/deploy.yml) and
 [`scripts/deploy-lab.sh`](../scripts/deploy-lab.sh). The live trial used a manual trigger. The plan check refuses unlisted deletions (`ALLOW_DELETE` names
-them). The current summary repeats one deployment result across the inventory.
+exact addresses such as `proxmox_virtual_environment_vm.debian["probe"]`).
+The current summary repeats one deployment result across the inventory.
 Before adding a second host, verify each target independently.
 
 1. An agent edits declared configuration and opens a PR. PR checks run without lab

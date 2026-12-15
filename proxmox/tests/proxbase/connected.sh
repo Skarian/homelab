@@ -114,15 +114,17 @@ tokens_gone
 
 workloads() {
 on_web() { ssh -F "$workdir/guest-ssh-config" web "$@"; }
-export TF_VAR_guests='{"probe":{"app":"probe"},"web":{"cores":1,"memory_mb":1024}}'
-"$repo/scripts/deploy.sh"
+plain='{"probe":{"app":"probe"},"web":{"cores":1,"memory_mb":1024}}'
+TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 boot=$(on_web cat /proc/sys/kernel/random/boot_id)
 on_web 'test "$(nproc)" = 1 && ! command -v docker'
-TF_VAR_guests=$(jq -c '.web.app="web"' <<<"$TF_VAR_guests")
-"$repo/scripts/deploy.sh"
+stack=$(jq -c '.web.app="web"' <<<"$plain")
+TF_VAR_guests="$stack" TRIAL_PASS=resume "$repo/scripts/deploy.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" = "$boot"
 on_web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $GITHUB_RUN_ID > /www/index.html'"
-on_web 'sudo docker-compose -f /opt/homelab/compose.yml up -d --force-recreate'
+TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
+on_web 'test ! -e /opt/homelab/compose.yml && test -z "$(sudo docker ps -q)"'
+TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
 on_web "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://localhost:8080\").read().decode())'" | grep -Fx "$GITHUB_RUN_ID"
 check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 echo 'PASS: standalone VM gained a healthy Compose stack and kept its volume across recreation'

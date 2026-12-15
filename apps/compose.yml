@@ -7,7 +7,7 @@
     project: /opt/homelab/compose.yml
   tasks:
     - name: Stop a removed stack without deleting its volumes
-      ansible.builtin.command: docker-compose -f {{ project }} down
+      ansible.builtin.shell: docker-compose -f {{ project }} down && rm {{ project }}
       args:
         removes: "{{ project }}"
       when: stack | length == 0
@@ -28,6 +28,8 @@
 
         - name: Apply changes
           ansible.builtin.command: docker-compose -f {{ project }} up -d --remove-orphans
+          register: compose
+          changed_when: compose.stderr is search('Creating|Recreating|Starting|Removing')
 
         - name: Check container health
           ansible.builtin.shell: |
@@ -35,7 +37,7 @@
             ids=$(docker-compose -f {{ project }} ps -q)
             for id in $ids; do
               while true; do
-                status=$(docker inspect --format '{% raw %}{{.State.Status}} {{.State.Health.Status}}{% endraw %}' "$id")
+                status=$(docker inspect --format '{% raw %}{{.State.Status}} {{with .State.Health}}{{.Status}}{{else}}missing healthcheck{{end}}{% endraw %}' "$id")
                 case "$status" in
                   'running healthy') break ;;
                   'running starting') sleep 2 ;;

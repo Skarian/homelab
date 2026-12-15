@@ -20,7 +20,7 @@ variable "guests" {
   }
   validation {
     condition = alltrue([for name, vm in var.guests :
-      can(regex("^[a-z][a-z0-9-]*$", name)) && (vm.app == null || can(regex("^[a-z][a-z0-9-]*$", vm.app)))
+      can(regex("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", name)) && (vm.app == null || can(regex("^[a-z][a-z0-9-]*$", vm.app)))
     ])
     error_message = "Use lowercase host and application names with optional digits and hyphens."
   }

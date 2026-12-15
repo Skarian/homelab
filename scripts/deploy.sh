@@ -30,18 +30,24 @@ progress "Initializing Terraform state for $HOMELAB_NODE"
 terraform init -input=false -no-color
 progress "Planning guest changes on $HOMELAB_NODE"
 terraform plan -input=false -no-color -out="$work/plan"
+terraform show -json "$work/plan" > "$work/plan.json"
+jq -r '.variables.guests.value[].app | select(. and . != "probe")' "$work/plan.json" |
+  while read -r stack; do
+    [[ -f $repo/apps/$stack/compose.yml ]] || { echo "Missing apps/$stack/compose.yml"; exit 1; }
+  done
 if [[ ${TRIAL_PASS:-} == resume ]]; then
-  progress "Checking that R2 and Proxmox agree before resuming"
+  progress "Checking that Terraform state and Proxmox agree before resuming"
   node pvesh get /cluster/resources --type vm --output-format json |
     jq -e --argjson guests "$(terraform output -json guests)" '
-      [.[] | select(.name == "probe") | .vmid] == [($guests.probe.id | tonumber)]'
-  terraform show -json "$work/plan" | jq -e '
-    [.resource_changes[] | select(.type == "proxmox_virtual_environment_vm") | .change.actions] == [["no-op"]]'
+      . as $vms | all($guests | to_entries[]; . as $g |
+        [$vms[] | select(.name == $g.key) | .vmid] == [($g.value.id | tonumber)])'
+  jq -e 'all(.resource_changes[] | select(.type == "proxmox_virtual_environment_vm");
+    .change.actions == ["no-op"])' "$work/plan.json"
 fi
 # Deleting or replacing a resource can destroy data, so it must be allowed explicitly.
-terraform show -json "$work/plan" | jq -e --arg allowed "${ALLOW_DELETE:-}" '
+jq -e --arg allowed "${ALLOW_DELETE:-}" '
   [.resource_changes[] | select(.change.actions | index("delete")) | .address]
-  - ($allowed | split(" ")) | if length > 0 then error("plan deletes \(.)") else true end'
+  - ($allowed | split(" ")) | if length > 0 then error("plan deletes \(.)") else true end' "$work/plan.json"
 progress "Applying guest changes on $HOMELAB_NODE"
 terraform apply -input=false -no-color "$work/plan"
 if [[ ${TRIAL_PASS:-} == interrupt ]]; then
@@ -75,6 +81,7 @@ EOF
 done 3< "$work/guests.tsv"
 cat "$HOMELAB_SSH_CONFIG" >> "$work/guest-ssh-config"
 export ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config"
+failed=()
 while read -r name _ _ app <&3; do
   printf '[app]\n%s\n' "$name" > "$work/apps.ini"
   progress "Configuring ${app:-standalone VM} on $name"
@@ -82,5 +89,6 @@ while read -r name _ _ app <&3; do
     ansible-playbook -i "$work/apps.ini" "$repo/apps/probe/app.yml" "$@"
   else
     ansible-playbook -i "$work/apps.ini" "$repo/apps/compose.yml" -e "stack=$app"
-  fi
+  fi || failed+=("$name")
 done 3< "$work/guests.tsv"
+if (( ${#failed[@]} )); then progress "Configuring guests ${failed[*]}"; exit 1; fi
