@@ -59,11 +59,10 @@ stops after Terraform applies and releases its lock. A fresh runner compares
 the VM ID in R2 with Proxmox and requires a no-change VM plan before resuming.
 This tests a stop between stages, not a crash mid-write.
 
-The live trial checks Proxmox login realms over Tailscale. It also starts a
-Quick Tunnel to an isolated static marker on the runner. The guest requests
-the marker and checks that the static server returns 404 for the Proxmox path.
-Both containers are removed on exit. Production isolation and custom hostname
-routing still need a separate test from an independent network.
+The live trial checks Proxmox login realms over Tailscale. A separate runner
+without lab credentials or Tailscale checks a Quick Tunnel marker and the
+static server's 404 for the Proxmox path. A tunnel failure fails the workflow
+without interrupting recovery. Production isolation and custom routing remain open.
 
 With the trial guest's daily timer stopped, the trial takes a Drive backup,
 then overwrites the database record and file. It saves verified enrollment to R2,

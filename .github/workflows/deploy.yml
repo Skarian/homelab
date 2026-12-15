@@ -110,6 +110,31 @@ jobs:
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
         run: bash scripts/run-lab.sh
 
+  public-tunnel:
+    if: inputs.live_test && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Check a public marker outside the tailnet
+        shell: bash
+        run: |
+          echo "Serving a disposable public marker through Cloudflare Tunnel"
+          origin=$(docker run -d --rm busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 \
+            sh -c 'mkdir /www && echo "$1" > /www/index.html && exec httpd -f -p 8080 -h /www' sh "$GITHUB_RUN_ID")
+          trap 'docker rm -f ${tunnel:-} "$origin" >/dev/null' EXIT
+          tunnel=$(docker run -d --network "container:$origin" \
+            cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254 \
+            tunnel --no-autoupdate --url http://127.0.0.1:8080)
+          until url=$(docker logs "$tunnel" 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | grep -v '^https://api\.'); do
+            if [[ $(docker inspect -f '{{.State.Running}}' "$tunnel") != true ]]; then docker logs "$tunnel"; exit 1; fi
+            sleep 1
+          done
+          echo "Checking public marker at $url"
+          curl -fsS --retry 6 --retry-all-errors "$url/" | grep -Fx "$GITHUB_RUN_ID"
+          code=$(curl -sS -o /dev/null -w '%{http_code}' "$url/api2/json/access/domains")
+          echo "Public marker verified and Proxmox path returned $code"
+          test "$code" = 404
+
   cleanup:
     needs: deploy
     if: always() && inputs.live_test && github.ref == 'refs/heads/main'
