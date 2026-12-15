@@ -110,8 +110,10 @@ records are retained for recovery but are not deployment targets.
   This also applies to authorized reinstalls. No per-host disk selector is used.
   Rebuild the USB for this version: older images cannot resolve the disk placeholder.
 - Omit `network` for automatic installer networking. The [ISO test](https://github.com/Skarian/homelab/actions/runs/49431011496/job/152155846575)
-  found `iface vmbr0 inet static` after DHCP installation. The LAN address can
-  conflict with a future lease. Resolve this before leaving a host on the LAN.
+  found `iface vmbr0 inet static` after DHCP installation. First boot now switches
+  the bridge to DHCP and updates the local hostname when the lease changes.
+  An explicit static network skips this step. Use stable addresses for cluster links
+  if you later join these standalone nodes to a cluster.
 - Reinstalling requires `generation` + 1. A generation's answer is served once; a
   failed or interrupted install also needs a new generation. Only the bound machine
   can use that reinstall authorization. Keep inventory keys stable; renaming a key

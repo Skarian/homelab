@@ -66,7 +66,7 @@ export class Store extends DurableObject {
       return text('generation already served; declare a new generation in Git to reinstall', 409)
     }
     if (record?.nonce) this.kv.delete(`nonce:${record.nonce}`)
-    this.kv.put(`host:${name}`, { name, macs, dmi, generation: host.generation, state: 'answered',
+    this.kv.put(`host:${name}`, { name, macs, dmi, dhcp: !host.network, generation: host.generation, state: 'answered',
       nonce: nonceHash, last_seen: new Date().toISOString() })
     this.kv.put(`nonce:${nonceHash}`, name)
     console.log(`answered ${name} generation ${host.generation}`)
@@ -105,6 +105,7 @@ ordering = "network-online"
     const record = this.kv.get(`host:${this.kv.get(`nonce:${await sha256(nonce ?? '')}`)}`)
     if (!record) return text('unknown or retired install', 404)
     return text(firstBoot.replaceAll('__URL__', this.env.PUBLIC_URL)
+      .replaceAll('__DHCP__', String(!!record.dhcp))
       .replaceAll('__NAME__', record.name).replaceAll('__NONCE__', nonce))
   }
 
@@ -118,7 +119,7 @@ ordering = "network-online"
     record.last_seen = new Date().toISOString()
     if (step === 'progress' || step === 'retry') {
       const { phase, code, detail } = body
-      if (!['register', 'download', 'install', 'connect', 'confirm'].includes(phase)) return text('unknown phase', 400)
+      if (!['register', 'download', 'install', 'network', 'connect', 'confirm'].includes(phase)) return text('unknown phase', 400)
       record.phase = phase
       if (step === 'retry') {
         if (!Number.isInteger(code) || code < 1 || code > 255) return text('invalid exit code', 400)

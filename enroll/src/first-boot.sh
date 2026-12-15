@@ -57,6 +57,24 @@ if ! command -v tailscale >/dev/null; then
   } 2>installer.err
   rm -f install.sh installer.err
 fi
+# The installer writes its DHCP lease as static. Keep the bridge and node name in sync.
+if __DHCP__ && [ ! -f network-ready ]; then
+  stage network
+  command -v dhclient >/dev/null || apt-get install -y isc-dhcp-client
+  cat > /etc/dhcp/dhclient-exit-hooks.d/homelab <<'HOOK'
+if [ "$interface" = vmbr0 ] && [ -n "$new_ip_address" ]; then
+  sed -i -E "/^[0-9.]+[[:space:]]+__NAME__\./s/^[0-9.]+/$new_ip_address/" /etc/hosts
+fi
+HOOK
+  chmod 755 /etc/dhcp/dhclient-exit-hooks.d/homelab
+  sed -i '/^iface vmbr0 inet static/,/^$/ {
+    s/^iface vmbr0 inet static/iface vmbr0 inet dhcp/
+    /^[[:space:]]*\(address\|gateway\)[[:space:]]/d
+  }' /etc/network/interfaces
+  # Keep the lease client independent of enrollment retries.
+  systemd-run --property=Type=oneshot --remain-after-exit ifreload -a
+  touch network-ready
+fi
 stage connect
 tailscale up --auth-key=file:/var/lib/homelab-enroll/authkey --ssh --hostname='__NAME__'
 stage confirm
