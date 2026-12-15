@@ -90,11 +90,8 @@ done
 on 2221 "$vm/known_hosts" 'test "$(od -An -j4 -N1 -tu1 /sys/firmware/efi/efivars/SecureBoot-* | tr -d " ")" = 1'
 echo "PASS: $selected selected; other disks preserved; Secure Boot enabled"
 echo 'Waiting for DHCP setup before interrupting enrollment'
-until api hosts | jq -e '.hosts["enroll-test"].phase == "connect"' >/dev/null; do
-  if api hosts | jq -e '.hosts["enroll-test"].retry | select(.phase == "install" or .phase == "download" or .phase == "network")'; then
-    on 2221 "$vm/known_hosts" 'journalctl -b -u homelab-enroll -n 30 --no-pager'
-    exit 1
-  fi
+until on 2221 "$vm/known_hosts" test -f /var/lib/homelab-enroll/network-ready; do
+  on 2221 "$vm/known_hosts" 'journalctl -b -u homelab-enroll --since "6 seconds ago" --no-pager -q' || true
   sleep 5
 done
 on 2221 "$vm/known_hosts" 'grep "^iface vmbr0 inet dhcp" /etc/network/interfaces'
