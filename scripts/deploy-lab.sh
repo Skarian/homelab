@@ -24,6 +24,13 @@ publish_address() {
     .result[0] | if $record.comment and .id and .comment != $record.comment then error("Unrelated DNS record") else .id // empty end')
   cloudflare "dns_records${id:+/$id}" -X "$([[ -n $id ]] && echo PUT || echo POST)" --data "$record" |
     jq -er '.result.id' > /dev/null
+  local deadline=$((SECONDS + $(jq .ttl <<<"$record"))) resolved
+  progress "Checking DNS for $fqdn"
+  until resolved=$(getent ahostsv4 "$fqdn" | awk '{print $1}' | sort -u) && [[ $resolved == "$address" ]]; do
+    log_event "$fqdn resolved to ${resolved:-no address}, waiting for $address"
+    (( SECONDS < deadline )) || return 1
+    sleep 2
+  done
 }
 save() {
   local key="homelab-recovery/${TEST_HOST:+$TEST_HOST/}$1"

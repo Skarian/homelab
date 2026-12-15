@@ -605,10 +605,10 @@ a PR-driven move through the same SSH address with one writer throughout.
 - [Temporary isolation](https://github.com/Skarian/homelab/actions/runs/49579220273/job/152665651923)
   passed on `edf31b6`. Guest connections to node SSH, Proxmox and the probe
   timed out only while the bridge filter was active. Node-initiated SSH worked.
-  The next test uses the native Proxmox firewall on the disposable cluster.
-  After a cold VM start it must reach the probe over HTTP while SSH on
-  the same IP and both management ports stay blocked.
-  This does not deploy policy to the lab or call a real model.
+- [Native Proxmox firewall](https://github.com/Skarian/homelab/actions/runs/49594675578/job/152721280515)
+  passed on `86023f2`. After a cold VM start, HTTP to the probe worked.
+  SSH on that same IP and both management ports timed out. Host reboot,
+  production policy and access to a real model remain untested.
 - A real release from the separate Factory repo must open a digest update in
   Home Lab. Merge it, launch a sandboxed agent, reach an approved model, then
   roll back. A sample artifact proves only the delivery mechanism.
