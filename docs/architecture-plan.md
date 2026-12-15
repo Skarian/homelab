@@ -450,11 +450,10 @@ each new machine.
 Use the [stable Tailscale address](https://tailscale.com/docs/concepts/ip-and-dns-addresses)
 for management. A standalone host needs a working path to the internet before
 Tailscale can start. It does not need a fixed LAN address for Tailscale SSH.
-Keep the USB on automatic networking. Inspect the installed `vmbr0` method in
-the ISO trial. A DHCP-derived address written as static can be leased to another
-device. If that happens, test a managed DHCP bridge with correct local hostname
-resolution across reboot and lease change, or automate a reservation from the
-discovered MAC. No per-host MAC entry. Verify guest DHCP and LAN recovery as well.
+First boot switches automatic installs to DHCP and updates local hostname resolution.
+The [ISO trial](https://github.com/Skarian/homelab/actions/runs/49449595310/job/152219460106)
+on `5b53e6b` confirmed pinned LAN SSH, local name resolution and Proxmox HTTPS
+after reboot with a different lease. Guest networking still needs a live rehearsal.
 Revisit stable LAN addresses for a cluster or NAS.
 
 ### Machine names

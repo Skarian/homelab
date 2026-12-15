@@ -35,6 +35,9 @@ jq -r --slurpfile desired "${HOSTS_FILE:-$repo/hosts.json}" '.hosts | to_entries
   "$work/records.json" > "$work/hosts.tsv"
 if [[ ! -s $work/hosts.tsv ]]; then echo "No enrolled hosts; nothing to deploy." >> "$report"; exit 0; fi
 
+ROLLOUT=$(cut -f1 "$work/hosts.tsv" | jq -Rsc --arg commit "$commit" '{hosts:split("\n")[:-1],commit:$commit,run:env.GITHUB_RUN_ID}')
+export ROLLOUT
+trap 'if (( $? )); then progress "Failed at $(cat "$work/stage")"; fi' EXIT
 printf '[proxmox]\n' > "$work/inventory.ini"
 : > "$work/ssh_config"
 : > "$work/known_hosts"
@@ -55,7 +58,7 @@ done < "$work/hosts.tsv"
 printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$work/known_hosts" >> "$work/ssh_config"
 
 node=$(jq -r .node_name "$tf/deployment.auto.tfvars.json")
-cut -f1 "$work/hosts.tsv" | grep -Fxq "$node" || { echo "Waiting for declared application host $node" >> "$report"; exit 1; }
+cut -f1 "$work/hosts.tsv" | grep -Fxq "$node" || { progress "Waiting for declared application host $node"; exit 0; }
 export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
 export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
 jq -n --arg path "${TEST_HOST:-homelab}/probe" \
