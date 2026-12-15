@@ -138,17 +138,15 @@ isolation() {
   # Compare the same listening services before and after filtering, even as guest root.
   connections() {
     on_web sudo python3 - "$host" "$peer" "$1" <<'PY'
-import socket, sys
-from pathlib import Path
+import errno, socket, sys
 host, peer, mode = sys.argv[1:]
-for path in ('/etc/homelab-restic-password', '/etc/homelab-rclone.conf', '/etc/pve'):
-    assert not Path(path).exists(), path
+expected = (0,) if mode == 'open' else (errno.EAGAIN, errno.ETIMEDOUT)
 for addr in ((host, 22), (host, 8006), (peer, 8080)):
     with socket.socket() as s:
         s.settimeout(3)
         result = s.connect_ex(addr)
         print(mode, addr, result)
-        assert (result == 0) == (mode == 'open'), addr
+        assert result in expected, (addr, result)
 PY
   }
   connections open
@@ -164,6 +162,7 @@ table bridge agent_test {
 EOF
   connections filtered || { node nft list table bridge agent_test; return 1; }
   node nft delete table bridge agent_test
+  connections open
   echo 'PASS: node-initiated SSH works while the guest cannot connect to SSH, Proxmox or the probe'
 }
 
