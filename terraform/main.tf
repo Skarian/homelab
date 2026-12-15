@@ -13,7 +13,7 @@ variable "guests" {
     datastore = optional(string)
     app       = optional(string)
   }))
-  default = { probe = { app = "probe" } }
+  default = {}
   validation {
     condition     = alltrue([for name, vm in var.guests : (name == "probe") == (vm.app == "probe")])
     error_message = "Reserve the probe VM and backup repository for the probe application."

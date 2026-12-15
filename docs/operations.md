@@ -114,9 +114,8 @@ Declare it in [`hosts.json`](../hosts.json) and merge:
 { "worker1": { "generation": 1 } }
 ```
 
-The sample application's host is declared in
-[`terraform/deployment.auto.tfvars.json`](../terraform/deployment.auto.tfvars.json).
-Adding another host does not move the application. Removed or superseded enrollment
+An omitted `guests` map means no VMs. Adding another host does not move
+the application. Removed or superseded enrollment
 records are retained for recovery but are not deployment targets.
 
 For the first installation of the sample app with **no previous data**, add
@@ -153,17 +152,19 @@ key logs in as root.
 
 ## Guests on a node
 
-Set `guests` in `terraform/deployment.auto.tfvars.json`. Each key names a VM.
-Keep the key stable to update it in place. All guests here share one Proxmox node.
+Set `guests` under each host in `hosts.json`. Keep VM names stable to update
+them in place. Only one host can own the probe and its Drive repository.
 
 ```json
 {
-  "node_name": "worker1",
-  "guests": {
-    "probe": { "app": "probe" },
-    "sandbox": { "cores": 1, "memory_mb": 1024 },
-    "web": { "app": "web" }
-  }
+  "worker1": {
+    "generation": 1,
+    "guests": {
+      "probe": { "app": "probe" },
+      "sandbox": { "cores": 1, "memory_mb": 1024 }
+    }
+  },
+  "worker2": { "generation": 1, "guests": { "web": { "app": "web" } } }
 }
 ```
 
@@ -259,11 +260,13 @@ can report only for that host and install generation.
   A moved USB Ethernet adapter carries its MAC identity with it; it is not a new identity.
 - **Terraform state:** use the pinned Terraform CLI with `AWS_ACCESS_KEY_ID` and
   `AWS_SECRET_ACCESS_KEY` from the Terraform vault item. Set `AWS_ENDPOINT_URL_S3` to
-  `https://<account-id>.r2.cloudflarestorage.com`. Run `terraform -chdir=terraform init`
-  for `homelab-state/production/terraform.tfstate`. Live tests override the key.
+  `https://<account-id>.r2.cloudflarestorage.com`. For example, run
+  `terraform -chdir=terraform init -reconfigure -backend-config=key=production/worker1/terraform.tfstate`.
+  Use the enrolled name. Migrate any existing `production/terraform.tfstate`
+  to its owner's key before enabling deployments. Live tests use a separate key.
   If a job dies, confirm the writer is gone and inspect outstanding Proxmox tasks
   before running `terraform -chdir=terraform force-unlock <lock-id>`.
-  Deployment exports are in `homelab-recovery/terraform/`. Save the current state
+  Deployment exports are in `homelab-recovery/terraform/<host>/`. Save the current state
   privately with `state pull` before restoring. Compare lineage, serial and actual
   VMs, then use `state push <snapshot>` and inspect the plan before resuming.
   Rewinding the serial requires an intentional `-force`. Restoring state does

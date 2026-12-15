@@ -35,66 +35,87 @@ jq -r --slurpfile desired "${HOSTS_FILE:-$repo/hosts.json}" '.hosts | to_entries
   "$work/records.json" > "$work/hosts.tsv"
 if [[ ! -s $work/hosts.tsv ]]; then echo "No enrolled hosts; nothing to deploy." >> "$report"; exit 0; fi
 
-ROLLOUT=$(cut -f1 "$work/hosts.tsv" | jq -Rsc --arg commit "$commit" '{hosts:split("\n")[:-1],commit:$commit,run:env.GITHUB_RUN_ID}')
-export ROLLOUT
-trap 'if (( $? )); then progress "Failed at $(cat "$work/stage")"; fi' EXIT
-printf '[proxmox]\n' > "$work/inventory.ini"
-: > "$work/ssh_config"
-: > "$work/known_hosts"
-: > "$work/pve-ca.pem"
-while IFS=$'\t' read -r name address; do
-  progress "Configuring pinned SSH, Proxmox CA and DNS for $name.$domain"
-  jq -r --arg h "$name" --arg n "$name.$domain" '.hosts[$h].host_keys | split("\n")[] | select(. != "")
-    | "\($n) " + (split(" ")[0:2] | join(" "))' "$work/records.json" >> "$work/known_hosts"
-  jq -r --arg h "$name" '.hosts[$h].ca' "$work/records.json" >> "$work/pve-ca.pem"
-  printf 'Host %s\n  HostName %s\n  HostKeyAlias %s.%s\n  User root\n' "$name" "$address" "$name" "$domain" >> "$work/ssh_config"
-  echo "$name ansible_host=$name" >> "$work/inventory.ini"
-  record=$(jq -n --arg n "$name.$domain" --arg a "$address" '{type: "A", name: $n, content: $a, proxied: false, ttl: 60} + (if env.TEST_HOST then {comment: $n} else {} end)')
-  id=$(cloudflare "dns_records?type=A&name=$name.$domain" | jq -r --arg name "$name.$domain" '
-    .result[0] | if env.TEST_HOST and .id and .comment != $name then error("Unrelated DNS record") else .id // empty end')
+desired=${HOSTS_FILE:-$repo/hosts.json}
+# Until a handoff is explicit, a second probe must never start against the same backup.
+jq -e --slurpfile hosts "$work/records.json" '
+  [to_entries[] | select(.value.guests.probe) | .key] as $owners |
+  if any(keys[]; test("^[a-z][a-z0-9-]*$") | not) then error("Invalid host name")
+  elif ($owners | length) > 1 or any($hosts[0].hosts | to_entries[];
+    .value.backup and $owners != [] and .key != $owners[0])
+  then error("Stop and retire the previous probe before moving it") else true end' "$desired"
+
+deploy_node() (
+  set -e
+  node=$1 address=$2 records=$work/records.json
+  if [[ -z ${TEST_HOST:-} ]]; then
+    work=$work/nodes/$node
+    mkdir -p "$work"
+    export HOMELAB_WORKDIR=$work TF_DATA_DIR=$work/terraform TF_CLI_ARGS_init="-backend-config=key=production/$node/terraform.tfstate"
+  fi
+  ROLLOUT=$(jq -nc --arg node "$node" --arg commit "$commit" '{hosts:[$node],commit:$commit,run:env.GITHUB_RUN_ID}')
+  export ROLLOUT
+  trap 'if (( $? )); then progress "$node failed at $(cat "$work/stage")"; fi' EXIT
+  progress "Configuring pinned SSH, Proxmox CA and DNS for $node.$domain"
+  jq -r --arg h "$node" --arg n "$node.$domain" '.hosts[$h].host_keys | split("\n")[] | select(. != "")
+    | "\($n) " + (split(" ")[0:2] | join(" "))' "$records" > "$work/known_hosts"
+  jq -r --arg h "$node" '.hosts[$h].ca' "$records" > "$work/pve-ca.pem"
+  printf 'Host %s\n  HostName %s\n  HostKeyAlias %s.%s\n  User root\n' "$node" "$address" "$node" "$domain" > "$work/ssh_config"
+  printf '[proxmox]\n%s ansible_host=%s\n' "$node" "$node" > "$work/inventory.ini"
+  record=$(jq -n --arg n "$node.$domain" --arg a "$address" '{type: "A", name: $n, content: $a, proxied: false, ttl: 60} + (if env.TEST_HOST then {comment: $n} else {} end)')
+  id=$(cloudflare "dns_records?type=A&name=$node.$domain" | jq -r --arg node "$node.$domain" '
+    .result[0] | if env.TEST_HOST and .id and .comment != $node then error("Unrelated DNS record") else .id // empty end')
   cloudflare "dns_records${id:+/$id}" -X "$([[ -n $id ]] && echo PUT || echo POST)" --data "$record" |
     jq -er '.result.id' > /dev/null
-done < "$work/hosts.tsv"
-printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$work/known_hosts" >> "$work/ssh_config"
+  printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$work/known_hosts" >> "$work/ssh_config"
+  TF_VAR_guests=$(jq -c --arg node "$node" '.[$node].guests // {}' "$desired")
+  export TF_VAR_guests
+  export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
+  export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
+  generation=$(jq -r --arg h "$node" '.hosts[$h].generation' "$records")
+  token=$(printf '%s' "$DEPLOY_TOKEN:backup:$node:$generation" | sha256sum | cut -d' ' -f1)
+  jq --arg token "$token" --arg path "${TEST_HOST:-homelab}/probe" --arg node "$node" --slurpfile desired "$desired" '
+    .hosts[$node] | {
+      backup_url: (env.ENROLL_URL + "/backup/" + $node), backup_token: $token,
+      initialize_backup: ($desired[0][$node].initialize_backup == true and .generation == 1 and .state == "joined"),
+      backup_repository: ("rclone:gdrive:" + $path), backup_password: env.RESTIC_PASSWORD, rclone_config: env.RCLONE_DRIVE_CONFIG
+    }' "$records" > "$work/backup.json"
+  status=0
+  "$repo/scripts/deploy.sh" -e "@$work/backup.json" || status=$?
+  failed_stage=$(cat "$work/stage")
+  if (( status )); then
+    log_event "Deployment failed at $failed_stage (exit $status)"
+    set +e
+  fi
+  (
+    set -e
+    progress "Exporting Terraform state"
+    terraform -chdir="$tf" state pull > "$work/terraform.tfstate"
+    save "terraform/$node/$(date -u +%Y%m%dT%H%M%SZ).tfstate" "$work/terraform.tfstate"
+  )
+  export_status=$?
+  if (( status )); then
+    log_event "Recovery export exited $export_status"
+    echo "$failed_stage" > "$work/stage"
+    exit "$status"
+  fi
 
-node=$(jq -r .node_name "$tf/deployment.auto.tfvars.json")
-cut -f1 "$work/hosts.tsv" | grep -Fxq "$node" || { progress "Waiting for declared application host $node"; exit 0; }
-export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
-export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
-generation=$(jq -r --arg h "$node" '.hosts[$h].generation' "$work/records.json")
-token=$(printf '%s' "$DEPLOY_TOKEN:backup:$node:$generation" | sha256sum | cut -d' ' -f1)
-jq --arg token "$token" --arg path "${TEST_HOST:-homelab}/probe" --arg node "$node" --slurpfile desired "${HOSTS_FILE:-$repo/hosts.json}" '
-  .hosts[$node] | {
-    backup_url: (env.ENROLL_URL + "/backup/" + $node), backup_token: $token,
-    initialize_backup: ($desired[0][$node].initialize_backup == true and .generation == 1 and .state == "joined"),
-    backup_repository: ("rclone:gdrive:" + $path), backup_password: env.RESTIC_PASSWORD, rclone_config: env.RCLONE_DRIVE_CONFIG
-  }' "$work/records.json" > "$work/backup.json"
-status=0
-"$repo/scripts/deploy.sh" -e "@$work/backup.json" || status=$?
-failed_stage=$(cat "$work/stage")
-if (( status )); then
-  log_event "Deployment failed at $failed_stage (exit $status)"
-  set +e
-fi
-(
-  set -e
-  progress "Exporting Terraform state"
-  terraform -chdir="$tf" state pull > "$work/terraform.tfstate"
-  save "terraform/$(date -u +%Y%m%dT%H%M%SZ).tfstate" "$work/terraform.tfstate"
-)
-export_status=$?
-if (( status )); then
-  log_event "Recovery export exited $export_status"
-  echo "$failed_stage" > "$work/stage"
-  exit "$status"
-fi
-
-progress "Recording verified hosts"
-echo "| Host | Enrollment | Deployment of \`${commit:0:12}\` |" >> "$report"
-echo "| --- | --- | --- |" >> "$report"
-while IFS=$'\t' read -r name _; do
+  progress "Recording verified deployment on $node"
   backups=false
-  if [[ $name == "$node" ]] && grep -q $'^probe\t' "$work/guests.tsv"; then backups=true; fi
-  enroll "verified/$name" -X POST --data "{\"commit\":\"$commit\",\"backups\":$backups}" > /dev/null
-  echo "| $name | $(jq -r --arg h "$name" '.hosts[$h].state' "$work/records.json") | verified |" >> "$report"
-done < "$work/hosts.tsv"
+  if grep -q $'^probe\t' "$work/guests.tsv"; then backups=true; fi
+  enroll "verified/$node" -X POST --data "{\"commit\":\"$commit\",\"backups\":$backups}" > /dev/null
+)
+
+failed=0
+while read -r name address <&3; do
+  set +e
+  deploy_node "$name" "$address"
+  status=$?
+  set -e
+  if (( status )); then
+    failed=$status
+    if [[ -z ${TEST_HOST:-} ]]; then cp "$work/nodes/$name/stage" "$work/stage"; fi
+  fi
+  echo "- $name at ${commit:0:12} exited $status" >> "$report"
+done 3< "$work/hosts.tsv"
+if (( ! failed )); then progress "Verified all enrolled targets"; fi
+exit "$failed"

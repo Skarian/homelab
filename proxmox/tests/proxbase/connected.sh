@@ -16,6 +16,7 @@ export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=$1-pve
 export HOMELAB_SSH_CONFIG=$workdir/ssh_config HOMELAB_INVENTORY=$workdir/inventory.ini
 export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
 export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local
+export TF_VAR_guests='{"probe":{"app":"probe"}}'
 mkdir -p "$workdir"
 proxbase env "$1" --format json > "$workdir/proxbase.json"
 export TF_VAR_pve_endpoint
@@ -48,6 +49,10 @@ echo "[127.0.0.1]:$port $(cut -d' ' -f1,2 "$workdir/impostor.pub")" > "$workdir/
 ! node -o UserKnownHostsFile="$workdir/impostor_known_hosts" true 2> "$workdir/ssh.err"
 grep 'Host key verification failed' "$workdir/ssh.err"
 echo '::endgroup::'
+
+# A newly enrolled host can have no guests and no resource_changes in its plan.
+TF_VAR_guests='{}' "$repo/scripts/deploy.sh"
+terraform -chdir="$TF_DIR" output -json guests | jq -e '. == {}'
 
 # Record the guest's serial console; the workflow prints it only if a step fails.
 proxbase cp "$fixture/serial-console.py" trial:pve1:/tmp/serial-console.py
