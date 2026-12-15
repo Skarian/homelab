@@ -602,10 +602,10 @@ a PR-driven move through the same SSH address with one writer throughout.
 
 ### 5. Prove Factory and rehearse the whole sequence
 
-- The connected test temporarily filters the blank web VM's virtual NIC
-  before installing Compose. Compare guest access to SSH, Proxmox and the
-  probe before and after the filter. This experiment does not persist rules
-  across boots or grant model access. Never run agents on this fixture.
+- [Temporary isolation](https://github.com/Skarian/homelab/actions/runs/49579220273/job/152665651923)
+  passed on `edf31b6`. Guest connections to node SSH, Proxmox and the probe
+  timed out only while the bridge filter was active. Node-initiated SSH worked.
+  Rules across reboots and approved model access remain untested.
 - A real release from the separate Factory repo must open a digest update in
   Home Lab. Merge it, launch a sandboxed agent, reach an approved model, then
   roll back. A sample artifact proves only the delivery mechanism.
