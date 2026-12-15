@@ -132,7 +132,7 @@ tokens_gone
 }
 
 isolation() {
-  local id host peer
+  local id host peer boot_id
   read -r id peer < <(terraform -chdir="$TF_DIR" output -json guests | jq -r '[.web.id,.probe.ip] | @tsv')
   host=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
   # Compare the same listening services before and after filtering, even as guest root.
@@ -171,12 +171,19 @@ policy_out: DROP
 IN ACCEPT -source $2 -p tcp -dport 22
 OUT ACCEPT -dest $3 -p tcp -dport 8080
 EOF
-qm start "$id"
-pve-firewall status
 NODE
-  until node qm guest exec "$id" -- systemctl is-active ssh | jq -e '.exitcode == 0' >/dev/null; do sleep 2; done
+  echo 'Restarting the disposable Proxmox host with the web VM powered off'
+  boot_id=$(node cat /proc/sys/kernel/random/boot_id)
+  proxbase stop trial
+  proxbase start trial
+  test "$(node cat /proc/sys/kernel/random/boot_id)" != "$boot_id"
+  node 'systemctl is-system-running --wait; systemctl is-active pve-guests.service'
+  node qm status "$id" | grep -Fx 'status: running'
+  until node qm guest cmd "$id" ping >/dev/null 2>&1; do sleep 2; done
+  node qm guest exec "$id" -- systemctl is-system-running --wait
+  check_files
   connections filtered || { node pve-firewall status; return 1; }
-  echo 'PASS: after cold boot, SSH in and probe HTTP out worked, management and peer SSH timed out'
+  echo 'PASS: host restart preserved guest data, SSH in and probe HTTP out, management and peer SSH timed out'
 }
 
 workloads() {
