@@ -77,6 +77,7 @@ verify_test_guest() {
   version=$(sed -n 's/^ *app_version: //p' apps/probe/app.yml)
   progress "Writing a record to $version"
   check "$version" write
+  guest "echo $record > /var/lib/homelab-probe/files/marker"
   progress "Backing up the record to Google Drive"
   guest sudo systemctl start homelab-backup.service
   progress "Backup complete, replacing the guest and restoring $version"
@@ -84,6 +85,7 @@ verify_test_guest() {
   scripts/deploy.sh -e "@$work/backup.json"
   progress "Reading the restored record from $version"
   check "$version" read
+  guest "grep -Fx $record /var/lib/homelab-probe/files/marker"
   progress "Verified the restored record, removing the test backup and guest"
   guest sudo rclone --config /etc/homelab-rclone.conf purge "gdrive:$TEST_HOST/probe"
   destroy_guest

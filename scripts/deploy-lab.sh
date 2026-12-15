@@ -61,8 +61,11 @@ node=$(jq -r .node_name "$tf/deployment.auto.tfvars.json")
 cut -f1 "$work/hosts.tsv" | grep -Fxq "$node" || { progress "Waiting for declared application host $node"; exit 0; }
 export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
 export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
-jq -n --arg path "${TEST_HOST:-homelab}/probe" \
-  '{backup_repository: ("rclone:gdrive:" + $path), backup_password: env.RESTIC_PASSWORD, rclone_config: env.RCLONE_DRIVE_CONFIG}' > "$work/backup.json"
+jq --arg path "${TEST_HOST:-homelab}/probe" --arg node "$node" --slurpfile desired "${HOSTS_FILE:-$repo/hosts.json}" '
+  .hosts[$node] | {
+    initialize_backup: ($desired[0][$node].initialize_backup == true and .generation == 1 and .state == "joined"),
+    backup_repository: ("rclone:gdrive:" + $path), backup_password: env.RESTIC_PASSWORD, rclone_config: env.RCLONE_DRIVE_CONFIG
+  }' "$work/records.json" > "$work/backup.json"
 status=0
 "$repo/scripts/deploy.sh" -e "@$work/backup.json" || status=$?
 failed_stage=$(cat "$work/stage")

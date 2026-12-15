@@ -87,18 +87,27 @@ jq -n --arg ip "$node_ip" --rawfile key "$workdir/backup-key" \
     rclone_known_hosts: $known,
     rclone_config: "[node]\ntype = sftp\nhost = \($ip)\nuser = root\nknown_hosts_file = /etc/homelab-rclone.known_hosts\nkey_pem = \($key | rtrimstr("\n") | gsub("\n"; "\\n"))\n"
   }' > "$workdir/backup-vars.json"
-"$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
-ssh -F "$workdir/guest-ssh-config" connected-app "sudo systemctl start homelab-backup.service || { sudo journalctl -u homelab-backup --no-pager; exit 1; }"
+"$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json" -e initialize_backup=true
+node 'cp -a /var/lib/homelab-backups/probe /var/lib/homelab-backups/empty'
+guest() { ssh -F "$workdir/guest-ssh-config" connected-app "$@"; }
+guest "echo $GITHUB_RUN_ID > /var/lib/homelab-probe/files/marker"
+guest "sudo systemctl start homelab-backup.service || { sudo journalctl -u homelab-backup --no-pager; exit 1; }"
 (
   pve_token trial-pve
   SSL_CERT_FILE=$workdir/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
 )
 # A failed restore must stop deployment before an empty application can start.
-if "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json" -e backup_password=wrong; then
-  echo 'Deployment accepted an unreadable backup repository' >&2; exit 1
-fi
-ssh -F "$workdir/guest-ssh-config" connected-app 'test ! -e /var/lib/homelab-probe/data.sqlite3'
+for invalid in backup_password=wrong backup_repository=rclone:node:/var/lib/homelab-backups/{missing,empty}; do
+  if "$repo/scripts/deploy.sh" -e "@$workdir/backup-vars.json" -e "$invalid" > "$workdir/rejected.log" 2>&1; then
+    echo "Accepted $invalid"; exit 1
+  fi
+  tail -25 "$workdir/rejected.log"
+  grep -Fq 'TASK [Restore the latest backup' "$workdir/rejected.log"
+  guest 'test ! -e /var/lib/homelab-probe/data.sqlite3 && ! systemctl is-active --quiet homelab-probe'
+done
+node 'test ! -e /var/lib/homelab-backups/missing/config'
 "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
+guest "grep -Fx $GITHUB_RUN_ID /var/lib/homelab-probe/files/marker"
 check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 tokens_gone
 }

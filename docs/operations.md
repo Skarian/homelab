@@ -99,6 +99,11 @@ The sample application's host is declared in
 Adding another host does not move the application. Removed or superseded enrollment
 records are retained for recovery but are not deployment targets.
 
+For the first installation of the sample app with **no previous data**, add
+`"initialize_backup": true` beside `"generation": 1` on its host. This permits
+creating a new repository only until the first verified deployment. An existing
+repository still stops initialization. Omit the flag for restores and moves.
+
 - Keep enrolled names in Git and add exactly one new name at a time. The next new
   machine booted with the USB claims that name. The installer reports its NIC MACs;
   no service tag, motherboard UUID or disk serial is supplied by the user.
@@ -184,6 +189,7 @@ Verification describes the last deployment check, not continuous health.
   VMs, then use `state push <snapshot>` and inspect the plan before resuming.
   Rewinding the serial requires an intentional `-force`. Restoring state does
   not restore disks or undo completed Proxmox operations.
-- **Application data:** restic snapshots, restored automatically into a guest without data.
-  The wrong-path case still needs a test. Verify the repository and expected
-  snapshot before recovery. The current playbook can initialize an empty repository.
+- **Application data:** a fresh guest restores the latest `probe` snapshot before
+  starting the app. A wrong path, unreadable repository or missing snapshot stops
+  recovery. Check the repository and password before retrying. The snapshot covers
+  SQLite and `/var/lib/homelab-probe/files`.

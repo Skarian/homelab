@@ -66,7 +66,7 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
   tag=tag:homelab-test
   export TEST_HOST=probe-${worker#enroll-test-} ENROLL_URL=https://$worker.$DOMAIN
   export HOSTS_FILE=$work/hosts.json TF_DIR=$work/terraform
-  jq -n --arg host "$TEST_HOST" '{($host): {generation: 1}}' > "$HOSTS_FILE"
+  jq -n --arg host "$TEST_HOST" '{($host): {generation: 1, initialize_backup: true}}' > "$HOSTS_FILE"
   # Derive the same trial-only credential on both runners without a shared file.
   DEPLOY_TOKEN=$(printf '%s' "$DEPLOY_TOKEN:$trial" | sha256sum | cut -d' ' -f1)
   echo "::add-mask::$DEPLOY_TOKEN"
