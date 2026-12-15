@@ -13,7 +13,7 @@ boot_test_host() {
   test "$(curl -sS -o /dev/null -w '%{http_code}' "$ENROLL_URL/status")" = 401
   local password
   password=$(printf '%s' "$DEPLOY_TOKEN:status" | sha256sum | cut -d' ' -f1)
-  trial_api open -X POST
+  if [[ $1 == 1 ]]; then trial_api open -X POST; fi
   progress "Enrollment open, starting QEMU as $(id -u):$(id -g)"
   truncate -s 64G "$work/os-$1.raw"
   cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$work/vars.fd"
@@ -82,12 +82,13 @@ replace_test_host() {
   trial_api hosts | jq -e --arg h "$TEST_HOST" '.open == false and .hosts[$h].state == "verified"'
   trial_api open -X POST
   jq --arg k "host:$TEST_HOST" '{network_interfaces:[{mac:.[$k].macs[0]}]}' "$work/restored.json" > "$work/replay.json"
-  test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $USB_TOKEN" --data-binary "@$work/replay.json" "$ENROLL_URL/answer")" = 409
+  test "$(curl -sS -o "$work/refusal" -w '%{http_code}' -H "Authorization: Bearer $USB_TOKEN" --data-binary "@$work/replay.json" "$ENROLL_URL/answer")" = 409
+  grep -F 'generation already served' "$work/refusal"
   progress "Replay refused. Authorizing generation 2 on a blank disk"
   jq '.vars.HOSTS |= (fromjson | .[].generation=2 | tojson)' "$work/wrangler.json" > "$work/reinstall.json"
   publish "$work/reinstall.json"
   boot_test_host 2
-  progress "Recovered $TEST_HOST and record $TEST_HOST from Drive in $((SECONDS-start)) seconds"
+  progress "Full recovery took $((SECONDS-start)) seconds. Verified Drive record $TEST_HOST"
 }
 
 verify_test_guest() {
