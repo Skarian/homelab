@@ -19,6 +19,7 @@ non-secret variables in the GitHub environment.
 | Service | Vault item and fields | Provider setup and GitHub variables |
 | --- | --- | --- |
 | Cloudflare | `cloudflare/api-token` | Worker scripts and routes, custom domains, DNS and R2 edit, bucket `homelab-recovery`. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID`. |
+| Trial tunnel | `trial-tunnel/password` | Connector token for a dedicated remotely managed tunnel. Proxy `trial.<domain>` to `<tunnel-id>.cfargotunnel.com`. Route only that hostname and path `^/$` to `http://127.0.0.1:8080`, then return `http_status:404` for everything else. |
 | Terraform | `terraform/access-key-id`, `terraform/secret-access-key` | Create a private R2 bucket named `homelab-state`. Use the S3 credentials of an R2 Object Read & Write token restricted to that bucket. |
 | Tailscale | `tailscale/client-id`, `tailscale/client-secret` | OAuth client with device read and key creation for both host tags. Federate `tag:ci` only for this repo's trusted workflow on main. Set `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE`. |
 | Google Drive | `backup/rclone-config` (full config with a `gdrive` remote), `restic-password/password` | Authorize rclone once. Keep a recovery copy of the restic password. |
@@ -60,9 +61,10 @@ the VM ID in R2 with Proxmox and requires a no-change VM plan before resuming.
 This tests a stop between stages, not a crash mid-write.
 
 The live trial checks Proxmox login realms over Tailscale. A separate runner
-without lab credentials or Tailscale checks a Quick Tunnel marker and the
-static server's 404 for the Proxmox path. A tunnel failure fails the workflow
-without interrupting recovery. Production isolation and custom routing remain open.
+outside Tailscale starts the named connector beside a disposable HTTP server.
+It checks the public run ID and a synthetic admin path that returns 200 locally
+and 404 through the tunnel. The DNS record persists between runs. Only the
+test containers stop. A tunnel failure leaves recovery running.
 
 With the trial guest's daily timer stopped, the trial takes a Drive backup,
 then overwrites the database record and file. It saves verified enrollment to R2,
