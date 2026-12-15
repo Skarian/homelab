@@ -10,6 +10,8 @@ nodes:
     rootDisk:
       size: 64G
       filesystem: ext4
-    dataDisks: []
+    dataDisks: [{size: 24G}]
+storage:
+  zfs: [] # Leave the data disk blank for homelab bootstrap.
 access:
   bindAddress: 127.0.0.1

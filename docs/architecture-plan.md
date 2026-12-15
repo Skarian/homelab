@@ -571,8 +571,12 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   ran the selector alone without reinstalling.
 - [VM and Compose trial](https://github.com/Skarian/homelab/actions/runs/49497461695/job/152379032834)
   passed on `cd6fb47`. A plain VM kept its boot ID when the healthy stack
-  started. Its file survived stack removal and recreation. Still test VM
-  replacement, file restore and placement on additional storage.
+  started. Its file survived stack removal and recreation.
+- [Compose VM replacement](https://github.com/Skarian/homelab/actions/runs/49515365756/job/152440505827)
+  passed on `f1323c9`. The runner backed up the stopped stack to local Restic.
+  The new VM served the original file and the probe retained its database record.
+  Scheduled off-site Compose backups remain open.
+- Verify that a VM declared on additional storage actually boots from that disk.
 - Verify a private admin endpoint from Tailscale and a disposable public app
   through Cloudflare Tunnel from outside the tailnet. Check the public route
   cannot reach the admin endpoint. Remove both test routes.
