@@ -94,6 +94,29 @@ replace_test_host() {
   progress "Full recovery took $((SECONDS-start)) seconds. Verified Drive record $TEST_HOST"
 }
 
+verify_routes() (
+  progress "Checking private Proxmox access over Tailscale"
+  local path=/api2/json/access/domains origin tunnel url code
+  curl -fsS --cacert "$PVE_CA_FILE" "${TF_VAR_pve_endpoint%/}$path" | jq -e 'any(.data[]; .realm == "pam")'
+
+  progress "Serving a disposable public marker through Cloudflare Tunnel"
+  origin=$(docker run -d --rm busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 \
+    sh -c 'mkdir /www && echo "$1" > /www/index.html && exec httpd -f -p 8080 -h /www' sh "$TEST_HOST")
+  trap 'docker rm -f ${tunnel:-} "$origin" >/dev/null' EXIT
+  tunnel=$(docker run -d --network "container:$origin" \
+    cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254 \
+    tunnel --no-autoupdate --url http://127.0.0.1:8080)
+  until url=$(docker logs "$tunnel" 2>&1 | grep -Eom1 'https://[a-z0-9-]+\.trycloudflare\.com'); do
+    if [[ $(docker inspect -f '{{.State.Running}}' "$tunnel") != true ]]; then docker logs "$tunnel"; exit 1; fi
+    sleep 1
+  done
+  # The guest has internet access but no Tailscale client.
+  guest "curl -fsS --retry 6 --retry-all-errors '$url/'" | grep -Fx "$TEST_HOST"
+  code=$(guest "curl -sS -o /dev/null -w '%{http_code}' '$url$path'")
+  progress "Public marker verified and Proxmox path returned $code"
+  test "$code" = 404
+)
+
 verify_test_guest() {
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$TEST_HOST
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$TEST_HOST.$DOMAIN:8006/
@@ -108,6 +131,7 @@ verify_test_guest() {
   )
   version=$(sed -n 's/^ *app_version: //p' apps/probe/app.yml)
   if [[ $1 == 1 ]]; then
+    verify_routes
     progress "Writing a record to $version"
     check "$version" write
     guest "echo $record > /var/lib/homelab-probe/files/marker"

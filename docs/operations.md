@@ -59,6 +59,11 @@ stops after Terraform applies and releases its lock. A fresh runner compares
 the VM ID in R2 with Proxmox and requires a no-change VM plan before resuming.
 This tests a stop between stages, not a crash mid-write.
 
+The live trial checks Proxmox login realms over Tailscale. It also starts a
+Quick Tunnel to an isolated static marker on the runner. The guest requests
+the marker and expects a 404 for the Proxmox path. Both containers are removed
+on exit. This does not test a persistent tunnel or a custom public hostname.
+
 After the first Drive backup, the trial saves verified enrollment to R2,
 stops the virtual Proxmox host and discards its disk. It clears the trial
 Worker records, restores them closed and checks that replaying the original
