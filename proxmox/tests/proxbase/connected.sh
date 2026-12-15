@@ -118,8 +118,10 @@ check_files() {
   on_web "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://localhost:8080\").read().decode())'" | grep -Fx "$GITHUB_RUN_ID"
   check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 }
-plain='{"probe":{"app":"probe"},"web":{"cores":1,"memory_mb":2048}}'
+storage=$(node pvesm status --output-format json | jq -er '.[] | .storage | select(startswith("data-"))')
+plain=$(jq -nc --arg storage "$storage" '{probe:{app:"probe"},web:{cores:1,datastore:$storage}}')
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
+node qm config "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)" | grep "^scsi0: $storage:"
 boot=$(on_web cat /proc/sys/kernel/random/boot_id)
 on_web 'test "$(nproc)" = 1 && ! command -v docker'
 stack=$(jq -c '.web.app="web"' <<<"$plain")
