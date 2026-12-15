@@ -3,12 +3,6 @@
 set -euo pipefail
 repo=$PWD
 fixture=$repo/proxmox/tests/proxbase
-workdir=$RUNNER_TEMP/homelab-connected
-export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=trial-pve
-export HOMELAB_SSH_CONFIG=$workdir/ssh_config HOMELAB_INVENTORY=$workdir/inventory.ini
-export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
-export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local
-mkdir -p "$workdir"
 source "$repo/scripts/pve-token.sh"
 node() { ssh -F "$HOMELAB_SSH_CONFIG" trial-pve "$@"; }
 tokens_gone() { node pveum user token list terraform@pve --output-format json | jq -e 'length == 0'; }
@@ -16,25 +10,38 @@ check_app() { node python3 - "$(terraform -chdir="$TF_DIR" output -json guests |
 
 # Trust comes from the fixture: Proxbase pins each node's host key when it installs it
 # and exports the cluster CA over that verified connection.
-proxbase env trial --format json > "$workdir/proxbase.json"
+connect() {
+workdir=$RUNNER_TEMP/homelab-$1
+export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=trial-pve
+export HOMELAB_SSH_CONFIG=$workdir/ssh_config HOMELAB_INVENTORY=$workdir/inventory.ini
+export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
+export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local
+mkdir -p "$workdir"
+proxbase env "$1" --format json > "$workdir/proxbase.json"
 export TF_VAR_pve_endpoint
 TF_VAR_pve_endpoint=$(jq -r .endpoint "$workdir/proxbase.json")
+}
+connect trial
 
-deploy() {
-proxbase ssh trial pve1 -- true # writes Proxbase's pinned known_hosts
+setup_node() {
+proxbase ssh "$1" pve1 -- true # writes Proxbase's pinned known_hosts
 jq -r '"Host trial-pve\n  HostName 127.0.0.1\n  Port \(.nodes[0].sshPort)\n  User root\n  IdentityFile \(.sshKey)"' \
   "$workdir/proxbase.json" > "$HOMELAB_SSH_CONFIG"
 cat >> "$HOMELAB_SSH_CONFIG" <<EOF
 Host *
   IdentitiesOnly yes
   StrictHostKeyChecking yes
-  UserKnownHostsFile ${XDG_DATA_HOME:-$HOME/.local/share}/proxbase/clusters/trial/run/known_hosts
+  UserKnownHostsFile ${XDG_DATA_HOME:-$HOME/.local/share}/proxbase/clusters/$1/run/known_hosts
 EOF
 cp "$(jq -r .caCert "$workdir/proxbase.json")" "$PVE_CA_FILE"
 printf '[proxmox]\npve1 ansible_host=trial-pve ansible_user=root\n' > "$HOMELAB_INVENTORY"
 mkdir "$TF_DIR"
 cp "$repo"/terraform/{main,provider,versions}.tf "$TF_DIR/" # disposable local state
 
+}
+
+deploy() {
+setup_node trial
 echo '::group::Reject a node presenting a different SSH host key'
 ssh-keygen -q -t ed25519 -N '' -f "$workdir/impostor"
 port=$(jq -r '.nodes[0].sshPort' "$workdir/proxbase.json")
@@ -75,7 +82,7 @@ check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 tokens_gone
 }
 
-restore() {
+backup_config() {
 # Back up through an SFTP remote on the node (Google Drive in the lab), replace the
 # guest, and let the next deployment restore its data into the fresh guest.
 node_ip=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
@@ -87,9 +94,13 @@ jq -n --arg ip "$node_ip" --rawfile key "$workdir/backup-key" \
     rclone_known_hosts: $known,
     rclone_config: "[node]\ntype = sftp\nhost = \($ip)\nuser = root\nknown_hosts_file = /etc/homelab-rclone.known_hosts\nkey_pem = \($key | rtrimstr("\n") | gsub("\n"; "\\n"))\n"
   }' > "$workdir/backup-vars.json"
+}
+
+guest() { ssh -F "$workdir/guest-ssh-config" probe "$@"; }
+restore() {
+backup_config
 "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json" -e initialize_backup=true
 node 'cp -a /var/lib/homelab-backups/probe /var/lib/homelab-backups/empty'
-guest() { ssh -F "$workdir/guest-ssh-config" probe "$@"; }
 guest "echo $GITHUB_RUN_ID > /var/lib/homelab-probe/files/marker"
 guest "sudo systemctl start homelab-backup.service || { sudo journalctl -u homelab-backup --no-pager; exit 1; }"
 (
@@ -147,6 +158,48 @@ check_files
 echo 'PASS: replacement web VM served the restored file and probe retained its record'
 }
 
+move() {
+echo 'Preparing independent destination'
+sed 's/name: trial/name: target/; s/memory: 6G/memory: 4G/; s/dataDisks:.*/dataDisks: []/' "$fixture/cluster.yml" > "$workdir/target.yml"
+proxbase create target -f "$workdir/target.yml" --pve-version 9.2-1
+local archive=$workdir/transfer.tar source=$workdir/guest-ssh-config
+client() (
+  ssh -F "$workdir/guest-ssh-config" -o ExitOnForwardFailure=yes -fMN -S "$workdir/client" -L 127.0.0.1:8080:127.0.0.1:8080 probe
+  trap 'ssh -S "$workdir/client" -O exit probe' EXIT
+  curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/ >/dev/null
+  python3 "$fixture/check-app.py" 127.0.0.1 v2 "$1-$GITHUB_RUN_ID" "$2"
+)
+stop_writer() {
+  echo 'Stopping the writer and taking a final backup' >&2
+  guest 'sudo systemctl disable --now homelab-probe homelab-backup.timer && sudo systemctl start homelab-backup'
+}
+transfer() { node tar -C /var/lib/homelab-backups -czf - probe; }
+echo 'Interrupting transfer before the destination starts'
+stop_writer
+transfer | head -c 128 > "$archive" || test -s "$archive"
+if gzip -t "$archive"; then exit 1; fi
+guest 'sudo systemctl enable --now homelab-probe homelab-backup.timer'
+client persistent-record read
+echo 'PASS: source resumed after interrupted transfer'
+client after-rollback write
+stop_writer
+transfer > "$archive"
+(
+  connect target
+  setup_node target
+  backup_config
+  echo 'Restoring on the destination'
+  node tar -C /var/lib/homelab-backups -xzf - < "$archive"
+  "$repo/scripts/deploy.sh" -e "@$workdir/backup-vars.json"
+  check_app v2 "after-rollback-$GITHUB_RUN_ID" read
+  guest "grep -Fx $GITHUB_RUN_ID /var/lib/homelab-probe/files/marker"
+  ssh -F "$source" probe 'test "$(systemctl is-active homelab-probe)" = inactive'
+  client after-rollback read
+  echo 'PASS: destination restored the final record and file with the source stopped'
+  destroy
+)
+}
+
 destroy() {
 (
   pve_token trial-pve
@@ -158,6 +211,6 @@ tokens_gone
 }
 
 case "${1:-}" in
-  deploy|update|restore|workloads|destroy) "$1" ;;
-  *) echo "Usage: $0 deploy|update|restore|workloads|destroy" >&2; exit 2 ;;
+  deploy|update|restore|workloads|move|destroy) "$1" ;;
+  *) echo "Usage: $0 deploy|update|restore|workloads|move|destroy" >&2; exit 2 ;;
 esac
