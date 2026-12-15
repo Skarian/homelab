@@ -33,8 +33,8 @@ terraform plan -input=false -no-color -out="$work/plan"
 if [[ ${TRIAL_PASS:-} == resume ]]; then
   progress "Checking that R2 and Proxmox agree before resuming"
   node pvesh get /cluster/resources --type vm --output-format json |
-    jq -e --argjson guest "$(terraform output -json guest)" '
-      [.[] | select(.name == $guest.name) | .vmid] == [($guest.id | tonumber)]'
+    jq -e --argjson guests "$(terraform output -json guests)" '
+      [.[] | select(.name == "probe") | .vmid] == [($guests.probe.id | tonumber)]'
   terraform show -json "$work/plan" | jq -e '
     [.resource_changes[] | select(.type == "proxmox_virtual_environment_vm") | .change.actions] == [["no-op"]]'
 fi
@@ -49,19 +49,21 @@ if [[ ${TRIAL_PASS:-} == interrupt ]]; then
   exit 75
 fi
 
-guest=$(terraform output -json guest)
-id=$(jq -r .id <<<"$guest") name=$(jq -r .name <<<"$guest") ip=$(jq -r .ip <<<"$guest")
-# The verified node supplies the guest's new host key and installs an expiring run key.
-progress "Waiting for guest $name (VM $id) to report its SSH host key"
-until key=$(node qm guest exec "$id" -- cat /etc/ssh/ssh_host_ed25519_key.pub |
-  jq -er 'select(.exitcode == 0)."out-data"'); do sleep 2; done
-progress "Installing temporary access for $name on $HOMELAB_NODE"
-echo "$name $key" > "$work/guest_known_hosts"
-[[ -f $work/run-key ]] || ssh-keygen -q -t ed25519 -N '' -C homelab-run -f "$work/run-key"
-echo "expiry-time=\"$(date -u -d '+6 hours' +%Y%m%d%H%M)\" $(cat "$work/run-key.pub")" |
-  node qm guest exec "$id" --pass-stdin 1 -- sh -c "'install -d -o debian -g debian -m 700 /home/debian/.ssh && cat > /home/debian/.ssh/authorized_keys && chown debian: /home/debian/.ssh/authorized_keys'" |
-  jq -e '.exitcode == 0'
-cat > "$work/guest-ssh-config" <<EOF
+: > "$work/guest_known_hosts"
+: > "$work/guest-ssh-config"
+terraform output -json guests | jq -r 'to_entries[] | [.key,.value.id,.value.ip,.value.app] | @tsv' > "$work/guests.tsv"
+while read -r name id ip _ <&3; do
+  # The verified node supplies the guest's new host key and installs an expiring run key.
+  progress "Waiting for guest $name (VM $id) to report its SSH host key"
+  until key=$(node qm guest exec "$id" -- cat /etc/ssh/ssh_host_ed25519_key.pub |
+    jq -er 'select(.exitcode == 0)."out-data"'); do sleep 2; done
+  progress "Installing temporary access for $name on $HOMELAB_NODE"
+  echo "$name $key" >> "$work/guest_known_hosts"
+  [[ -f $work/run-key ]] || ssh-keygen -q -t ed25519 -N '' -C homelab-run -f "$work/run-key"
+  echo "expiry-time=\"$(date -u -d '+6 hours' +%Y%m%d%H%M)\" $(cat "$work/run-key.pub")" |
+    node qm guest exec "$id" --pass-stdin 1 -- sh -c "'install -d -o debian -g debian -m 700 /home/debian/.ssh && cat > /home/debian/.ssh/authorized_keys && chown debian: /home/debian/.ssh/authorized_keys'" |
+    jq -e '.exitcode == 0'
+  cat >> "$work/guest-ssh-config" <<EOF
 Host $name
   HostName $ip
   HostKeyAlias $name
@@ -70,8 +72,15 @@ Host $name
   IdentityFile $work/run-key
   UserKnownHostsFile $work/guest_known_hosts
 EOF
+done 3< "$work/guests.tsv"
 cat "$HOMELAB_SSH_CONFIG" >> "$work/guest-ssh-config"
-printf '[app]\n%s\n' "$name" > "$work/apps.ini"
-progress "Configuring $name, restoring missing data and checking service readiness"
-ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" ansible-playbook -i "$work/apps.ini" \
-  "$repo/apps/probe/app.yml" "$@"
+export ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config"
+while read -r name _ _ app <&3; do
+  printf '[app]\n%s\n' "$name" > "$work/apps.ini"
+  progress "Configuring ${app:-standalone VM} on $name"
+  if [[ $app == probe ]]; then
+    ansible-playbook -i "$work/apps.ini" "$repo/apps/probe/app.yml" "$@"
+  else
+    ansible-playbook -i "$work/apps.ini" "$repo/apps/compose.yml" -e "stack=$app"
+  fi
+done 3< "$work/guests.tsv"

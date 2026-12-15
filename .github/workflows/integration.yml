@@ -62,7 +62,10 @@ jobs:
       - name: Back up the application, replace its guest, and restore the data
         run: bash proxmox/tests/proxbase/connected.sh restore
 
-      - name: Destroy the application VM with Terraform
+      - name: Add a standalone VM and deploy a Compose service to it
+        run: bash proxmox/tests/proxbase/connected.sh workloads
+
+      - name: Destroy the application VMs with Terraform
         run: bash proxmox/tests/proxbase/connected.sh destroy
 
       - name: Collect Proxmox diagnostics on failure

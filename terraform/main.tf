@@ -6,9 +6,29 @@ variable "template_vm_id" {
   type    = number
   default = 9001 # proxmox/prepare-template.sh
 }
-variable "vm_name" {
-  type    = string
-  default = "probe"
+variable "guests" {
+  type = map(object({
+    cores     = optional(number, 2)
+    memory_mb = optional(number, 2048)
+    datastore = optional(string)
+    app       = optional(string)
+  }))
+  default = { probe = { app = "probe" } }
+  validation {
+    condition     = alltrue([for name, vm in var.guests : (name == "probe") == (vm.app == "probe")])
+    error_message = "Reserve the probe VM and backup repository for the probe application."
+  }
+  validation {
+    condition = alltrue([for name, vm in var.guests :
+      can(regex("^[a-z][a-z0-9-]*$", name)) && (vm.app == null || can(regex("^[a-z][a-z0-9-]*$", vm.app)))
+    ])
+    error_message = "Use lowercase host and application names with optional digits and hyphens."
+  }
+}
+
+moved {
+  from = proxmox_virtual_environment_vm.debian
+  to   = proxmox_virtual_environment_vm.debian["probe"]
 }
 variable "vm_datastore_id" {
   type    = string
@@ -20,8 +40,9 @@ variable "bridge" {
 }
 
 resource "proxmox_virtual_environment_vm" "debian" {
+  for_each    = var.guests
   node_name   = var.node_name
-  name        = var.vm_name
+  name        = each.key
   description = "Managed by Terraform"
   tags        = ["terraform", "debian"]
   started     = true
@@ -41,12 +62,12 @@ resource "proxmox_virtual_environment_vm" "debian" {
   }
 
   cpu {
-    cores = 2
+    cores = each.value.cores
     type  = "host"
   }
 
   memory {
-    dedicated = 2048
+    dedicated = each.value.memory_mb
   }
 
   # Helps avoid Debian 12 cloud-image weirdness; provider explicitly calls this out.
@@ -59,7 +80,7 @@ resource "proxmox_virtual_environment_vm" "debian" {
   }
 
   disk {
-    datastore_id = var.vm_datastore_id
+    datastore_id = coalesce(each.value.datastore, var.vm_datastore_id)
     interface    = "scsi0"
     size         = 20
     discard      = "on"
@@ -72,7 +93,7 @@ resource "proxmox_virtual_environment_vm" "debian" {
   }
 
   initialization {
-    datastore_id = var.vm_datastore_id
+    datastore_id = coalesce(each.value.datastore, var.vm_datastore_id)
 
     ip_config {
       ipv4 {
@@ -87,10 +108,10 @@ resource "proxmox_virtual_environment_vm" "debian" {
   }
 }
 
-output "guest" {
-  value = {
-    id   = proxmox_virtual_environment_vm.debian.vm_id
-    name = var.vm_name
-    ip   = [for ip in flatten(proxmox_virtual_environment_vm.debian.ipv4_addresses) : ip if ip != "127.0.0.1"][0]
-  }
+output "guests" {
+  value = { for name, vm in proxmox_virtual_environment_vm.debian : name => {
+    id  = vm.vm_id
+    app = var.guests[name].app
+    ip  = [for ip in flatten(vm.ipv4_addresses) : ip if ip != "127.0.0.1"][0]
+  } }
 }

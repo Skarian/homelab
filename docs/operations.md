@@ -144,6 +144,29 @@ the Worker starts the deploy workflow. That workflow verifies the host, adds
 credential. Then `ssh root@<name>` works over Tailscale SSH. Over the LAN, the recovery
 key logs in as root.
 
+## Guests on a node
+
+Set `guests` in `terraform/deployment.auto.tfvars.json`. Each key names a VM.
+Keep the key stable to update it in place. All guests here share one Proxmox node.
+
+```json
+{
+  "node_name": "worker1",
+  "guests": {
+    "probe": { "app": "probe" },
+    "sandbox": { "cores": 1, "memory_mb": 1024 },
+    "web": { "app": "web" }
+  }
+}
+```
+
+Omit `app` for a plain Debian VM. Set `datastore` to choose storage for a new VM.
+The sample `probe` uses its own playbook and Drive backup. Other apps use
+`apps/<app>/compose.yml`, one stack per VM with a health check on each service.
+The web example listens on the guest's loopback interface. Its named volume
+survives container replacement. Replacing the VM also replaces that volume.
+Compose volumes do not yet have the probe's off-site backup.
+
 ## Additional storage
 
 Bootstrap skips containers and checks unpartitioned internal disks after installation.
