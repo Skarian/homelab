@@ -66,10 +66,14 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
   tag=tag:homelab-test
   export TEST_HOST=probe-${worker#enroll-test-} ENROLL_URL=https://$worker.$DOMAIN
   export HOSTS_FILE=$work/hosts.json TF_DIR=$work/terraform
-  jq -n --arg host "$TEST_HOST" '{($host): {generation: 1, initialize_backup: true}}' > "$HOSTS_FILE"
   # Derive the same trial-only credential on both runners without a shared file.
   DEPLOY_TOKEN=$(printf '%s' "$DEPLOY_TOKEN:$trial" | sha256sum | cut -d' ' -f1)
   echo "::add-mask::$DEPLOY_TOKEN"
+  generation=1
+  if [[ -z ${LIVE_TEST:-} ]]; then
+    generation=$(trial_api hosts | jq -er --arg h "$TEST_HOST" '.hosts[$h].generation')
+  fi
+  jq -n --arg host "$TEST_HOST" --argjson g "$generation" '{($host): {generation: $g, initialize_backup: true}}' > "$HOSTS_FILE"
   if [[ -z ${LIVE_TEST:-} ]]; then
     mkdir "$TF_DIR"
     cp terraform/{backend,main,provider,versions}.tf "$TF_DIR/"
@@ -83,7 +87,7 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
     fi
     scripts/deploy-lab.sh
     unset TRIAL_PASS
-    verify_test_guest
+    verify_test_guest "$generation"
     exit 0
   fi
   ssh-keygen -q -t ed25519 -N '' -f "$work/recovery"
@@ -103,9 +107,11 @@ jq -n --arg hash "$(printf %s "$USB_TOKEN" | sha256sum | cut -d" " -f1)" '
    TAILSCALE_CLIENT_SECRET:env.TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN:env.DISPATCH_TOKEN} |
   with_entries(select(.value != null))' > "$work/secrets.json"
 progress "Publishing $worker for ${GITHUB_SHA:-local}"
-wrangler deploy --config "$work/wrangler.json" --secrets-file "$work/secrets.json"
+publish() { wrangler deploy --config "$1" --secrets-file "$work/secrets.json"; }
+publish "$work/wrangler.json"
 if [[ -n ${TEST_HOST:-} ]]; then
-  boot_test_host
+  boot_test_host 1
+  replace_test_host
 else
   progress "Deploying enrolled hosts and probe VM"
   scripts/deploy-lab.sh
