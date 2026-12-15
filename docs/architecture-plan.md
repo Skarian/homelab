@@ -176,7 +176,17 @@ On `6284e8c`, the [host runner](https://github.com/Skarian/homelab/actions/runs/
 booted the virtual PC outside the tailnet. The enrollment Worker dispatched a
 [fresh deployment runner](https://github.com/Skarian/homelab/actions/runs/49433996769)
 that joined Tailscale and configured the host. This used the hosting job's temporary
-token. A production dispatch and a later merge against an existing PC remain untested.
+token. The [ISO recovery test](https://github.com/Skarian/homelab/actions/runs/49435767928/job/152172191430)
+rejected an unrelated LAN key, recovered the same enrollment key after a network
+interruption and retained its identity across reboot.
+
+In the [merge rehearsal](https://github.com/Skarian/homelab/actions/runs/49443383280),
+[v1](https://github.com/Skarian/homelab/actions/runs/49444328901) stored the guest boot ID.
+Merging [PR #9](https://github.com/Skarian/homelab/pull/9) triggered a
+[fresh push job](https://github.com/Skarian/homelab/actions/runs/49445509035) on
+`6e3375b`. Terraform made zero changes. V2 returned the same boot ID before backup
+and again after a deliberate restore into a fresh VM. Both cleanup paths passed.
+The temporary push routing is preserved in that commit only.
 Production stays off. Keep physical installation last, after the virtual rehearsals below.
 
 | Step | Implemented | Proven | Outstanding |
@@ -184,7 +194,7 @@ Production stays off. Keep physical installation last, after the virtual rehears
 | 1. PR CI | `integration.yml` and `enrollment.yml` on relevant PR paths, no secrets | [connected run](https://github.com/Skarian/homelab/actions/runs/48206142330) on a PR | — |
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
 | 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48691494754) on `664bada`: ten Worker tests; real 9.2-1 ISO claims a name without supplied machine identifiers; second VM refused with markers intact; one tied 16 GiB disk selected and all other markers preserved; Secure Boot, SSH verification, fake-key handoff, USB-token exclusion and reboot pass | Physical firmware, disks and network adapters |
-| 4. External services | Real credentials, R2 and disposable trial | Independent dispatch, Tailscale join, verified SSH, DNS, Ansible, Terraform, R2 and cleanup | Later merges and physical credentials |
+| 4. External services | Real credentials, R2 and disposable trial | Independent dispatch, merge update, Tailscale join, CI SSH, DNS, Ansible, Terraform, R2 and cleanup | Personal SSH and physical credentials |
 | 5. Factory and data | Sample SQLite app with Restic | [SFTP guest restore](https://github.com/Skarian/homelab/actions/runs/48211863282). Live Drive restore passed on a fresh VM | Factory isolation and release remain open |
 | 6. Physical OptiPlex | Reusable USB design | Virtual only | Recovery key, dispatch, LAN, firmware, real disks and NICs |
 | 7. Stateful move | Not implemented | — | See below |
@@ -517,17 +527,9 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 
 ### 1. Prove the handoff and show progress
 
-- Keep a blank virtual PC running in one job. Its only jobs are hosting QEMU,
-  simulating power/network changes and cleaning up. Give that job no deployment
-  duties. Run it outside the deploy concurrency group so it cannot block the
-  callback. Keep the guest alive through the checks.
-- Declare one test name in Git. The Worker must dispatch a fresh runner after
-  first boot. Give it the test target and isolated state via trusted configuration.
-  It must work without the host job's files, recovery key or localhost access.
-  Test a failed dispatch and a duplicate without a second install or VM.
-- Merge a real change for the disposable target. Check the running app reports
-  the new version with old data. Run again from a clean checkout and expect no
-  changes. A broken update must leave the last good commit visible.
+- Independent dispatch and in-place updates passed (see [build status](#build-status)).
+  Verify the production dispatch credential separately. A broken update must
+  leave the last good commit visible.
 - Use the existing Worker for a private status page. Show last contact, current
   stage, retries, requested and verified commits, health and Actions link per host.
   Check signed-out access is denied. Disconnect the network mid-enrollment,

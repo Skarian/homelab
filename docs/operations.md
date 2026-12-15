@@ -64,18 +64,6 @@ own DNS record, R2 exports, VM and Worker. After interruption, inspect the run's
 `probe-…` Drive folder and `testing/terraform.tfstate` in R2 before retrying. The test
 shares provider permissions with production. Only run trusted code here.
 
-### Rehearse a merge
-
-Keep `LAB_ENABLED` off. Prepare a reviewed PR changing the probe version first.
-Start a live test with `wait_for_merge` enabled. After the callback run succeeds,
-set repository variable `MERGE_TRIAL` to the **hosting** run ID and attempt
-(for example `12345-1`). Merge the PR as the next push to main. Clear the variable
-after the push run's **deploy job** is in progress, never while queued. Also clear
-it if the rehearsal fails. The merged version must return the current VM boot ID
-stored by the previous version before backup and replacement.
-The host checks the verified commit against the push and cleans up. If abandoning
-the rehearsal before merging, cancel the host and check cleanup as above.
-
 For the physical lab, open enrollment once after the initial Worker deployment.
 A new or restored store stays closed until you reconcile its records.
 

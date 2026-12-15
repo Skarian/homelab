@@ -39,6 +39,7 @@
 
 # --- Logs that might leak ---
 **/*.log
+/.cloudflare/cache/
 
 proxmox/dev/VM-Backup/
 proxmox/dev/ISOs/

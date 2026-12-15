@@ -12,9 +12,6 @@ on:
         description: Boot a disposable Proxmox host against real providers
         type: boolean
         default: false
-      wait_for_merge:
-        description: Keep the live test host for a prepared main update
-        type: boolean
       trial:
         description: Disposable host run ID and attempt (set by the enrollment Worker)
         type: string
@@ -33,10 +30,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: >-
-      github.ref == 'refs/heads/main' && (inputs.live_test || inputs.trial ||
-      (vars.LAB_ENABLED == 'true' && !vars.MERGE_TRIAL && !inputs.wait_for_merge) ||
-      (github.event_name == 'push' && vars.MERGE_TRIAL && vars.LAB_ENABLED != 'true'))
+    if: github.ref == 'refs/heads/main' && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
     outputs:
       cleaned: ${{ steps.run.outputs.cleaned }}
     runs-on: ubuntu-24.04
@@ -45,8 +39,7 @@ jobs:
       VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
       DOMAIN: ${{ vars.LAB_DOMAIN || 'skaria.cloud' }}
       LIVE_TEST: ${{ inputs.live_test && '1' || '' }}
-      TRIAL: ${{ inputs.trial || (github.event_name == 'push' && vars.MERGE_TRIAL) || '' }}
-      WAIT_FOR_MERGE: ${{ inputs.wait_for_merge && '1' || '' }}
+      TRIAL: ${{ inputs.trial }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
       AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
@@ -100,7 +93,7 @@ jobs:
           RESTIC_PASSWORD: op://${{ env.VAULT }}/restic-password/password
 
       - name: Read physical lab credentials
-        if: ${{ !inputs.live_test && !env.TRIAL }}
+        if: ${{ !inputs.live_test && !inputs.trial }}
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c # v4
         with:
           export-env: true
