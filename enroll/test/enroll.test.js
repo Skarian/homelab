@@ -58,6 +58,15 @@ test('a machine with no service tag claims the name and gets the disk-selection 
   expect(hosts['enroll-test']).toMatchObject({ name: 'enroll-test', macs: [a], dmi: {}, generation: 1 })
 })
 
+test('a static network stays static even if inventory changes before first boot', async () => {
+  const network = { mac: a, cidr: '192.168.1.2/24', gateway: '192.168.1.1', dns: '192.168.1.1' }
+  await declare({ 'enroll-test': { generation: 1, network } })
+  const body = await (await answer()).text()
+  expect(body).toContain('source = "from-answer"')
+  await declare(hosts)
+  expect(await (await call('GET', `/first-boot/${nonceOf(body)}`)).text()).toContain('if false &&')
+})
+
 test('two new machines cannot consume the same reservation, and a retry cannot reinstall', async () => {
   const statuses = (await Promise.all([answer(a), answer(b)])).map(r => r.status)
   expect(statuses.sort()).toEqual([200, 403])

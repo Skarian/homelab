@@ -19,14 +19,16 @@ tail -f "$work/worker.log" | grep --line-buffered -v '^\s*$' &
 
 (umask 077; USB_TOKEN=$usb_token ./build-iso.sh "$work/enroll.iso" http://10.0.2.2:8787/answer)
 
-boot() { # name ssh-port mac; no firmware serial or UUID is supplied
-  local vm=$work/$1
-  mkdir -p "$vm"
-  truncate -s 32G "$vm/large.raw"
-  truncate -s 16G "$vm/tie-nvme.raw" "$vm/tie-sata.raw"
-  truncate -s 4G "$vm/usb-data.raw"
-  for disk in "$vm"/*.raw; do printf %s "$marker" | dd of="$disk" conv=notrunc status=none; done
-  cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$vm/vars.fd"
+boot() { # name ssh-port mac [new lease for the existing disk]
+  local vm=$work/$1 lease=${4:-10.0.2.15}
+  if [[ $# == 3 ]]; then
+    mkdir -p "$vm"
+    truncate -s 32G "$vm/large.raw"
+    truncate -s 16G "$vm/tie-nvme.raw" "$vm/tie-sata.raw"
+    truncate -s 4G "$vm/usb-data.raw"
+    for disk in "$vm"/*.raw; do printf %s "$marker" | dd of="$disk" conv=notrunc status=none; done
+    cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$vm/vars.fd"
+  fi
   qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu host -smp 2 -m 3G -display none \
     -global driver=cfi.pflash01,property=secure,value=on \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
@@ -36,7 +38,8 @@ boot() { # name ssh-port mac; no firmware serial or UUID is supplied
     -device ahci,id=ahci -drive if=none,id=sata,format=raw,file="$vm/tie-sata.raw" -device ide-hd,drive=sata,bus=ahci.0,serial=TIE-SATA \
     -device qemu-xhci -drive if=none,id=usb,format=raw,readonly=on,file="$work/enroll.iso" -device usb-storage,drive=usb \
     -drive if=none,id=usb-data,format=raw,file="$vm/usb-data.raw" -device usb-storage,drive=usb-data \
-    -netdev user,id=net,hostfwd=tcp:127.0.0.1:"$2"-:22 -device virtio-net-pci,netdev=net,mac="$3",romfile= \
+    -netdev user,id=net,dhcpstart="$lease",hostfwd=tcp:127.0.0.1:"$2"-"$lease":22 \
+    -device virtio-net-pci,netdev=net,mac="$3",romfile= \
     -monitor unix:"$vm/monitor",server,nowait > "$vm/qemu.log" 2>&1 &
   echo $! > "$vm/pid"
 }
@@ -86,7 +89,15 @@ done
 # shellcheck disable=SC2016 # Read the guest's Secure Boot variable.
 on 2221 "$vm/known_hosts" 'test "$(od -An -j4 -N1 -tu1 /sys/firmware/efi/efivars/SecureBoot-* | tr -d " ")" = 1'
 echo "PASS: $selected selected; other disks preserved; Secure Boot enabled"
-on 2221 "$vm/known_hosts" 'sed -n "/^iface vmbr0 inet /p" /etc/network/interfaces'
+echo 'Waiting for DHCP setup before interrupting enrollment'
+until api hosts | jq -e '.hosts["enroll-test"].phase == "connect"' >/dev/null; do
+  if api hosts | jq -e '.hosts["enroll-test"].retry | select(.phase == "install" or .phase == "download" or .phase == "network")'; then
+    on 2221 "$vm/known_hosts" 'journalctl -b -u homelab-enroll -n 30 --no-pager'
+    exit 1
+  fi
+  sleep 5
+done
+on 2221 "$vm/known_hosts" 'grep "^iface vmbr0 inet dhcp" /etc/network/interfaces'
 # The host received its fake Tailscale key; the reusable USB credential stayed off disk.
 check_key() {
   until on 2221 "$vm/known_hosts" test -s /var/lib/homelab-enroll/authkey; do sleep 1; done
@@ -111,10 +122,17 @@ on 2221 "$vm/known_hosts" 'set -e
 check_key
 echo 'PASS: systemd recovered the same key when the Worker became reachable'
 # Leave both USB drives attached. SSH must still trust the original host key.
-boot_id=$(on 2221 "$vm/known_hosts" cat /proc/sys/kernel/random/boot_id)
-on 2221 "$vm/known_hosts" reboot || true
-until on 2221 "$vm/known_hosts" "! grep -qx $boot_id /proc/sys/kernel/random/boot_id" 2>/dev/null; do sleep 5; done
+on 2221 "$vm/known_hosts" poweroff || true
+wait "$(cat "$vm/pid")"
+boot enroll-test 2221 52:54:00:00:00:11 10.0.2.45
+echo 'Waiting for recovery SSH at the new lease 10.0.2.45'
+until on 2221 "$vm/known_hosts" true; do kill -0 "$(cat "$vm/pid")"; sleep 5; done
+on 2221 "$vm/known_hosts" 'set -e
+  ip -4 addr show vmbr0 | grep "inet 10.0.2.45/"
+  getent ahostsv4 enroll-test.skaria.cloud | grep "^10.0.2.45 "
+  until systemctl is-active --quiet pveproxy; do sleep 1; done
+  curl -fsS --cacert /etc/pve/pve-root-ca.pem https://enroll-test.skaria.cloud:8006/ >/dev/null'
 check_key
-echo 'PASS: enrollment identity survived reboot'
+echo 'PASS: SSH identity, node name and Proxmox HTTPS survived a new DHCP lease'
 if grep 'refused enroll-test' "$work/worker.log"; then exit 1; fi
 echo '::endgroup::'
