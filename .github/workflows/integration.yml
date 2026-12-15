@@ -11,6 +11,11 @@ on:
       - terraform/**
       - "!proxmox/**/*.md"
   workflow_dispatch:
+    inputs:
+      move:
+        description: Run the two-host move instead of the Compose test
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,7 +70,12 @@ jobs:
         run: bash proxmox/tests/proxbase/connected.sh restore
 
       - name: Deploy a Compose service and restore its files on a new VM
+        if: ${{ !inputs.move }}
         run: bash proxmox/tests/proxbase/connected.sh workloads
+
+      - name: Rehearse rollback and transfer to an independent host
+        if: inputs.move
+        run: bash proxmox/tests/proxbase/connected.sh move
 
       - name: Destroy the application VMs with Terraform
         run: bash proxmox/tests/proxbase/connected.sh destroy
@@ -73,8 +83,11 @@ jobs:
       - name: Collect Proxmox diagnostics on failure
         if: failure()
         run: |
-          if [[ -f "$RUNNER_TEMP/homelab-connected/guest-console.log" ]]; then
-            cat "$RUNNER_TEMP/homelab-connected/guest-console.log"
+          if [[ -f "$RUNNER_TEMP/homelab-trial/guest-console.log" ]]; then
+            cat "$RUNNER_TEMP/homelab-trial/guest-console.log"
+          fi
+          if [[ -d "$RUNNER_TEMP/homelab-target" ]]; then
+            proxbase ssh target pve1 -- bash -s < proxmox/tests/proxbase/diagnose.sh || true
           fi
           proxbase cp proxmox/tests/proxbase/diagnose.sh trial:pve1:/tmp/diagnose.sh
           proxbase ssh trial pve1 -- bash /tmp/diagnose.sh
@@ -84,4 +97,5 @@ jobs:
         run: |
           if command -v proxbase >/dev/null; then
             proxbase destroy trial --yes
+            if [[ -f "$RUNNER_TEMP/homelab-trial/target.yml" ]]; then proxbase destroy target --yes; fi
           fi

@@ -179,6 +179,17 @@ same name, run `bash scripts/compose-data.sh restore web` before adding `app`
 back. This covers only `/srv/homelab` and requires temporary runner space for
 one archive. Compose backups are manual. Only the probe has scheduled Drive backups.
 
+## Two-host rehearsal
+
+In **Actions → Proxmox integration → Run workflow**, select **move** to run
+the probe transfer instead of the Compose test. The runner creates two
+independent Proxmox installations. It stops the source service and timer,
+takes a final backup and sends the repository without its data packs. The
+target must fail to restore and stay offline before the source restarts.
+The trial writes a new record, stops the source again and repeats the transfer
+with all files. Each node checks its own guest. DNS cutover and recovery
+after an unexpected source failure remain separate tests.
+
 ## Additional storage
 
 Bootstrap skips containers and checks unpartitioned internal disks after installation.
