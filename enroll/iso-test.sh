@@ -27,12 +27,19 @@ boot() { # name ssh-port mac [new lease for the existing disk]
     truncate -s 16G "$vm/tie-nvme.raw" "$vm/tie-sata.raw"
     truncate -s 4G "$vm/usb-data.raw"
     for disk in "$vm"/*.raw; do printf %s "$marker" | dd of="$disk" conv=notrunc status=none; done
+    truncate -s 18G "$vm/blank.raw"
     cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$vm/vars.fd"
+  fi
+  local extra=()
+  if [[ $# == 4 ]]; then
+    truncate -s 1G "$vm/new.raw"
+    extra=(-drive "if=virtio,format=raw,file=$vm/new.raw")
   fi
   qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu host -smp 2 -m 3G -display none \
     -global driver=cfi.pflash01,property=secure,value=on \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
     -drive if=pflash,format=raw,file="$vm/vars.fd" \
+    "${extra[@]}" -drive if=virtio,format=raw,file="$vm/blank.raw" \
     -drive if=none,id=large,format=raw,file="$vm/large.raw" -device nvme,drive=large,serial=LARGE \
     -drive if=none,id=small,format=raw,file="$vm/tie-nvme.raw" -device nvme,drive=small,serial=TIE-NVME \
     -device ahci,id=ahci -drive if=none,id=sata,format=raw,file="$vm/tie-sata.raw" -device ide-hd,drive=sata,bus=ahci.0,serial=TIE-SATA \
@@ -52,7 +59,7 @@ echo '::endgroup::'
 boot unreserved 2220 52:54:00:00:00:10
 echo '::group::Refuse a second machine after the reservation is consumed'
 until grep -q 'refused new machine: 0 pending names' "$work/worker.log"; do sleep 5; done
-for disk in "$work/unreserved"/*.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
+for disk in "$work/unreserved"/{large,tie-nvme,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
 kill "$(cat "$work/unreserved/pid")"
 echo '::endgroup::'
 
@@ -118,6 +125,12 @@ on 2221 "$vm/known_hosts" 'set -e
   iptables -D OUTPUT -p tcp --dport 8787 -j REJECT'
 check_key
 echo 'PASS: systemd recovered the same key when the Worker became reachable'
+storage() { on 2221 "$vm/known_hosts" bash -s < ../proxmox/storage.sh; }
+storage
+on 2221 "$vm/known_hosts" 'set -e
+  test "$(grep -c "^dir: data-" /etc/pve/storage.cfg)" = 1
+  cd /mnt/pve/data-*
+  echo persistent > marker'
 # Leave both USB drives attached. SSH must still trust the original host key.
 on 2221 "$vm/known_hosts" poweroff || true
 wait "$(cat "$vm/pid")"
@@ -131,5 +144,19 @@ on 2221 "$vm/known_hosts" 'set -e
   curl -fsS --cacert /etc/pve/pve-root-ca.pem https://enroll-test.skaria.cloud:8006/ >/dev/null'
 check_key
 echo 'PASS: SSH identity, node name and Proxmox HTTPS survived a new DHCP lease'
+on 2221 "$vm/known_hosts" 'grep -Fx persistent /mnt/pve/data-*/marker'
+storage
+storage
+on 2221 "$vm/known_hosts" 'set -e
+  test "$(grep -c "^UUID=.* /mnt/pve/data-" /etc/fstab)" = 2
+  test "$(pvesm status | grep -c "^data-.*active")" = 2
+  grep -Fx persistent /mnt/pve/data-*/marker'
+for disk in large tie-nvme tie-sata usb-data; do
+  [[ $disk == "$chosen" ]] || test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
+done
+echo 'PASS: blank disks added once, existing data preserved across device reordering'
+# Run only the selector against the new disk layout, without starting an install.
+sed 's|^answer=.*|answer=\x27filter.DEVNAME = "__OS_DISK__"\x27|' src/select-disk.sh |
+  on 2221 "$vm/known_hosts" sh -s | grep -E '^filter.DEVNAME = "/dev/(nvme[0-9]+n1|sd[a-z])"$'
 if grep 'refused enroll-test' "$work/worker.log"; then exit 1; fi
 echo '::endgroup::'
