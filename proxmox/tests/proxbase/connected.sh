@@ -131,6 +131,41 @@ check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 tokens_gone
 }
 
+isolation() {
+  local tap="tap${1}i0" host peer
+  host=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
+  peer=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .probe.ip)
+  # Compare the same listening services before and after filtering, even as guest root.
+  connections() {
+    on_web sudo python3 - "$host" "$peer" "$1" <<'PY'
+import errno, socket, sys
+host, peer, mode = sys.argv[1:]
+expected = (0,) if mode == 'open' else (errno.EAGAIN, errno.ETIMEDOUT)
+for addr in ((host, 22), (host, 8006), (peer, 8080)):
+    with socket.socket() as s:
+        s.settimeout(3)
+        result = s.connect_ex(addr)
+        print(mode, addr, result)
+        assert result in expected, (addr, result)
+PY
+  }
+  connections open
+  node nft -f - <<EOF
+table bridge agent_test {
+  chain inbound {
+    type filter hook prerouting priority 0; policy accept;
+    iifname "$tap" ether type arp accept
+    iifname "$tap" ct state established accept
+    iifname "$tap" counter drop
+  }
+}
+EOF
+  connections filtered || { node nft list table bridge agent_test; return 1; }
+  node nft delete table bridge agent_test
+  connections open
+  echo 'PASS: node-initiated SSH works while the guest cannot connect to SSH, Proxmox or the probe'
+}
+
 workloads() {
 on_web() { ssh -F "$workdir/guest-ssh-config" web "$@"; }
 check_files() {
@@ -140,9 +175,11 @@ check_files() {
 storage=$(node pvesh get /nodes/pve1/storage --output-format json | jq -er '.[] | .storage | select(startswith("data-"))')
 plain=$(jq -nc --arg storage "$storage" '{probe:{app:"probe"},web:{cores:1,datastore:$storage}}')
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
-node qm config "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)" | grep "^scsi0: $storage:"
+web_id=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)
+node qm config "$web_id" | grep "^scsi0: $storage:"
 boot=$(on_web cat /proc/sys/kernel/random/boot_id)
 on_web 'test "$(nproc)" = 1 && ! command -v docker'
+isolation "$web_id"
 stack=$(jq -c '.web.app="web"' <<<"$plain")
 TF_VAR_guests="$stack" TRIAL_PASS=resume "$repo/scripts/deploy.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" = "$boot"
