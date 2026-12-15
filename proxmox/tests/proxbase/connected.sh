@@ -133,18 +133,17 @@ tokens_gone
 
 isolation() {
   local id host peer
-  id=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)
+  read -r id peer < <(terraform -chdir="$TF_DIR" output -json guests | jq -r '[.web.id,.probe.ip] | @tsv')
   host=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
-  peer=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .probe.ip)
   # Compare the same listening services before and after filtering, even as guest root.
   connections() {
     on_web sudo python3 - "$host" "$peer" "$1" <<'PY'
 import errno, socket, sys
 from urllib.request import urlopen
 host, peer, mode = sys.argv[1:]
-assert urlopen(f'http://{peer}:8081/', timeout=5).read().strip() == b'model-marker'
+assert urlopen(f'http://{peer}:8080/', timeout=5).status == 200
 expected = (0,) if mode == 'open' else (errno.EAGAIN, errno.ETIMEDOUT)
-for addr in ((host, 22), (host, 8006), (peer, 8080)):
+for addr in ((host, 22), (host, 8006), (peer, 22)):
     with socket.socket() as s:
         s.settimeout(3)
         result = s.connect_ex(addr)
@@ -152,8 +151,6 @@ for addr in ((host, 22), (host, 8006), (peer, 8080)):
         assert result in expected, (addr, result)
 PY
   }
-  guest 'mkdir -p /tmp/model && echo model-marker > /tmp/model/index.html &&
-    sudo systemd-run --unit=model-marker python3 -m http.server 8081 --directory /tmp/model'
   connections open
   # Disposable cluster only. Preserve the test node's access policy and the VM MAC.
   node bash -se -- "$id" "$host" "$peer" <<'NODE'
@@ -172,14 +169,14 @@ policy_out: DROP
 
 [RULES]
 IN ACCEPT -source $2 -p tcp -dport 22
-OUT ACCEPT -dest $3 -p tcp -dport 8081
+OUT ACCEPT -dest $3 -p tcp -dport 8080
 EOF
 qm start "$id"
 pve-firewall status
 NODE
   until node qm guest exec "$id" -- systemctl is-active ssh | jq -e '.exitcode == 0' >/dev/null; do sleep 2; done
   connections filtered || { node pve-firewall status; return 1; }
-  echo 'PASS: after cold boot, SSH in and model marker out worked, management and sibling app connections timed out'
+  echo 'PASS: after cold boot, SSH in and probe HTTP out worked, management and peer SSH timed out'
 }
 
 workloads() {
