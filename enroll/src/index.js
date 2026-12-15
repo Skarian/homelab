@@ -233,7 +233,7 @@ ordering = "network-online"
     if (!this.env.DEPLOY_TOKEN || request.headers.get('Authorization') !== 'Basic ' + btoa('lab:' + password))
       return new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Homelab"' } })
     const escape = value => String(value ?? '—').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
-    const rows = Object.keys(JSON.parse(this.env.HOSTS)).map(name => {
+    const rows = Object.keys(JSON.parse(this.env.HOSTS ?? '{}')).map(name => {
       const h = this.kv.get('host:' + name) ?? {}
       const d = h.deployment ?? {}
       const run = d.run || h.run

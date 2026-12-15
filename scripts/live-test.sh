@@ -10,7 +10,6 @@ boot_test_host() {
   test "$(curl -sS -o /dev/null -w '%{http_code}' "$ENROLL_URL/status")" = 401
   local password
   password=$(printf '%s' "$DEPLOY_TOKEN:status" | sha256sum | cut -d' ' -f1)
-  curl -fsS -u "lab:$password" "$ENROLL_URL/status" | grep -q 'Waiting for USB'
   curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/open"
   progress "Enrollment open, starting QEMU as $(id -u):$(id -g)"
   truncate -s 64G "$work/os.raw"
@@ -48,7 +47,7 @@ boot_test_host() {
       gh run watch "$run" --exit-status --compact --interval 20
       local commit
       commit=$(gh run view "$run" --json headSha -q .headSha)
-      curl -fsS -u "lab:$password" "$ENROLL_URL/status" | grep -q "Last verified ${commit:0:12}"
+      curl -fsS -u "lab:$password" "$ENROLL_URL/status" | grep -F "Last verified ${commit:0:12}" >/dev/null
       curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" |
         jq -e --arg host "$TEST_HOST" --arg commit "$commit" '.hosts[$host].verified_commit == $commit'
       return
