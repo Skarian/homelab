@@ -118,7 +118,7 @@ check_files() {
   on_web "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://localhost:8080\").read().decode())'" | grep -Fx "$GITHUB_RUN_ID"
   check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 }
-storage=$(node pvesm status --output-format json | jq -er '.[] | .storage | select(startswith("data-"))')
+storage=$(node pvesh get /nodes/pve1/storage --output-format json | jq -er '.[] | .storage | select(startswith("data-"))')
 plain=$(jq -nc --arg storage "$storage" '{probe:{app:"probe"},web:{cores:1,datastore:$storage}}')
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 node qm config "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)" | grep "^scsi0: $storage:"
