@@ -42,8 +42,18 @@ boot_test_host() {
     if run=$(jq -er '.run // empty' "$work/enrollment.log"); then
       progress "Following deployment https://github.com/$GITHUB_REPOSITORY/actions/runs/$run"
       gh run watch "$run" --exit-status --compact --interval 20
+      if [[ -n ${WAIT_FOR_MERGE:-} ]]; then
+        progress "Ready for a merge targeting $TEST_HOST"
+        local since
+        since=$(gh run view "$run" --json createdAt -q .createdAt)
+        until run=$(gh run list -w deploy.yml -b main -e push --created ">=$since" --json databaseId -q '.[0].databaseId') && [[ -n $run ]]; do sleep 10; done
+        progress "Checking merged deployment https://github.com/$GITHUB_REPOSITORY/actions/runs/$run"
+        gh run watch "$run" --exit-status --compact --interval 20
+      fi
+      local commit
+      commit=$(gh run view "$run" --json headSha -q .headSha)
       curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" |
-        jq -e --arg host "$TEST_HOST" '.hosts[$host].state == "verified"'
+        jq -e --arg host "$TEST_HOST" --arg commit "$commit" '.hosts[$host].verified_commit == $commit'
       return
     fi
     sleep 10
@@ -60,21 +70,33 @@ verify_test_guest() {
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$TEST_HOST.$DOMAIN:8006/
   source scripts/pve-token.sh
   guest() { ssh -F "$work/guest-ssh-config" probe "$@"; }
-  check() { guest python3 - 127.0.0.1 "$1" "$TEST_HOST" "$2" < proxmox/tests/proxbase/check-app.py; }
+  # Recompute on the merge runner to detect a guest reboot or replacement.
+  local record
+  record=$(guest cat /proc/sys/kernel/random/boot_id)
+  check() { guest python3 - 127.0.0.1 "$1" "$record" "$2" < proxmox/tests/proxbase/check-app.py; }
   destroy_guest() (
     progress "Destroying the disposable guest on $TEST_HOST"
     pve_token "$TEST_HOST"
     SSL_CERT_FILE=$work/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
   )
-  progress "Writing a record to v1"
-  check v1 write
+  local version restore_version=v2
+  version=$(sed -n 's/^ *app_version: //p' apps/probe/app.yml)
+  if [[ $GITHUB_EVENT_NAME == push ]]; then
+    progress "Checking the pre-merge record on $version before backup"
+    check "$version" read
+    restore_version=$version
+  else
+    progress "Writing a record to $version"
+    check "$version" write
+    if [[ -n ${WAIT_FOR_MERGE:-} ]]; then return; fi
+  fi
   progress "Backing up the record to Google Drive"
   guest sudo systemctl start homelab-backup.service
-  progress "Backup complete, replacing the guest and restoring v2"
+  progress "Backup complete, replacing the guest and restoring $restore_version"
   destroy_guest
-  scripts/deploy.sh -e "@$work/backup.json" -e app_version=v2
-  progress "Reading the restored record from v2"
-  check v2 read
+  scripts/deploy.sh -e "@$work/backup.json" -e app_version="$restore_version"
+  progress "Reading the restored record from $restore_version"
+  check "$restore_version" read
   progress "Verified the restored record, removing the test backup and guest"
   guest sudo rclone --config /etc/homelab-rclone.conf purge "gdrive:$TEST_HOST/probe"
   destroy_guest

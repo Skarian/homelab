@@ -47,8 +47,8 @@ while IFS=$'\t' read -r name address; do
   printf 'Host %s\n  HostName %s\n  HostKeyAlias %s.%s\n  User root\n' "$name" "$address" "$name" "$domain" >> "$work/ssh_config"
   echo "$name ansible_host=$name" >> "$work/inventory.ini"
   record=$(jq -n --arg n "$name.$domain" --arg a "$address" '{type: "A", name: $n, content: $a, proxied: false, ttl: 60} + (if env.TEST_HOST then {comment: $n} else {} end)')
-  id=$(cloudflare "dns_records?type=A&name=$name.$domain" | jq -r '.result[0].id // empty')
-  if [[ -n ${TEST_HOST:-} && -n $id ]]; then echo "Test DNS name already exists"; exit 1; fi
+  id=$(cloudflare "dns_records?type=A&name=$name.$domain" | jq -r '.result[0] |
+    if env.TEST_HOST and .id and .comment != .name then error("Unrelated test DNS record") else .id // empty end')
   cloudflare "dns_records${id:+/$id}" -X "$([[ -n $id ]] && echo PUT || echo POST)" --data "$record" |
     jq -er '.result.id' > /dev/null
 done < "$work/hosts.tsv"
