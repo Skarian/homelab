@@ -123,5 +123,7 @@ verify_test_guest() {
   progress "Verified the restored record, removing the test backup and guest"
   guest sudo rclone --config /etc/homelab-rclone.conf purge "gdrive:$TEST_HOST/probe"
   destroy_guest
+  curl -fsS --aws-sigv4 aws:amz:auto:s3 -u "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+    -X DELETE "$AWS_ENDPOINT_URL_S3/homelab-state/testing/$TEST_HOST/terraform.tfstate"
   echo 'PASS: restored the Google Drive backup into a fresh guest'
 }

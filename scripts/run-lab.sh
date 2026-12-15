@@ -48,11 +48,8 @@ cleanup() {
         wrangler r2 object delete "$key" --remote || cleanup_status=1
       done < "$work/test-exports"
     fi
-    if [[ -n ${LIVE_TEST:-} ]]; then bash scripts/cleanup-trial.sh "$trial" || cleanup_status=1; fi
-    progress "Trial cleanup exited $cleanup_status"
-    if [[ $cleanup_status == 0 && -n ${GITHUB_OUTPUT:-} ]]; then
-      echo "cleaned=true" >> "$GITHUB_OUTPUT"
-    fi
+    if [[ -n ${LIVE_TEST:-} && -z ${GITHUB_ACTIONS:-} ]]; then bash scripts/cleanup-trial.sh "$trial" || cleanup_status=1; fi
+    progress "Runner cleanup exited $cleanup_status"
   fi
   rm -rf -- "$work"
   exit "$((status != 0 ? status : cleanup_status))"
@@ -77,7 +74,7 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
   if [[ -z ${LIVE_TEST:-} ]]; then
     mkdir "$TF_DIR"
     cp terraform/{backend,main,provider,versions}.tf "$TF_DIR/"
-    export TF_CLI_ARGS_init=-backend-config=key=testing/terraform.tfstate
+    export TF_CLI_ARGS_init="-backend-config=key=testing/$TEST_HOST/terraform.tfstate"
     jq -n --arg host "$TEST_HOST" '{node_name: $host}' > "$TF_DIR/deployment.auto.tfvars.json"
     progress "Deploying $TEST_HOST from the enrollment callback"
     if [[ ${TRIAL_PASS:-} == interrupt ]]; then
