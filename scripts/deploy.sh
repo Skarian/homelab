@@ -88,17 +88,19 @@ while read -r name _ _ app <&3; do
   if [[ $app == probe-stopped ]]; then
     progress "Stopping the probe and taking its final backup on $HOMELAB_NODE"
     ssh -F "$work/guest-ssh-config" probe 'sudo bash -se' <<'STOP'
-systemctl disable --now homelab-probe homelab-backup.timer
-cd /var/lib/homelab-probe
-if [[ ! -f retired ]]; then
-  while [[ $(systemctl show -p ActiveState --value homelab-backup.service) == activating ]]; do sleep 1; done
+for unit in homelab-probe.service homelab-backup.timer; do
+  if [[ -f /etc/systemd/system/$unit ]]; then systemctl disable --now "$unit"; fi
+done
+cd /var/lib
+[[ -d homelab-probe ]] || exit 0
+while [[ $(systemctl show -p ActiveState --value homelab-backup.service) == activating ]]; do sleep 1; done
+if [[ -f homelab-probe/data.sqlite3 ]]; then
   systemctl start homelab-backup.service
-  touch retired
 fi
+# Preserve the old copy, but never let it satisfy the next restore's creates check.
+mv -T homelab-probe "homelab-probe.retired-$(date +%s)"
 STOP
   elif [[ $app == probe ]]; then
-    ssh -n -F "$work/guest-ssh-config" probe 'test ! -e /var/lib/homelab-probe/retired' || {
-      echo "Cannot start a retired probe from stale data"; exit 1; }
     ansible-playbook -i "$work/apps.ini" "$repo/apps/probe/app.yml" "$@"
   else
     ansible-playbook -i "$work/apps.ini" "$repo/apps/compose.yml" -e "stack=$app"

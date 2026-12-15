@@ -52,7 +52,7 @@ if [[ ! -s $work/hosts.tsv ]]; then echo "No enrolled hosts; nothing to deploy."
 
 deploy_node() (
   set -e
-  node=$1 address=$2 records=$work/records.json
+  node=$1 address=$2 role=$3 records=$work/records.json
   if [[ -z ${TEST_HOST:-} ]]; then
     work=$work/nodes/$node
     mkdir -p "$work"
@@ -119,7 +119,7 @@ while read -r name address role <&3; do
     continue
   fi
   set +e
-  deploy_node "$name" "$address"
+  deploy_node "$name" "$address" "$role"
   status=$?
   set -e
   if (( status )); then

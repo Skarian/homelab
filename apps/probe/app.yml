@@ -84,16 +84,11 @@
             set -eu
             set -a; . /etc/homelab-backup.env
             restic restore latest --host probe --target / --include /var/backups/probe.sqlite3 --include /var/lib/homelab-probe/files
-            install -o debian -g debian -m 0644 /var/backups/probe.sqlite3 /var/lib/homelab-probe/data.sqlite3
+            cd /var/lib/homelab-probe
+            install -o debian -g debian -m 0644 /var/backups/probe.sqlite3 data.new
+            mv data.new data.sqlite3
           args:
             creates: /var/lib/homelab-probe/data.sqlite3
-
-        - name: Enable the backup timer
-          ansible.builtin.systemd_service:
-            name: homelab-backup.timer
-            state: started
-            enabled: true
-            daemon_reload: true
 
     - name: Install this application version
       ansible.builtin.template:
@@ -130,6 +125,14 @@
       ansible.builtin.wait_for:
         host: 127.0.0.1
         port: 8080
+
+    - name: Enable the backup timer
+      when: backup_repository is defined
+      ansible.builtin.systemd_service:
+        name: homelab-backup.timer
+        state: started
+        enabled: true
+        daemon_reload: true
 
   handlers:
     - name: Restart application
