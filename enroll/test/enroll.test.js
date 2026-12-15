@@ -173,6 +173,42 @@ test('a failed dispatch can retry and a repeated join keeps the same deployment'
   })
 })
 
+async function statusPage() {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(env.DEPLOY_TOKEN + ':status'))
+  const auth = 'Basic ' + btoa('lab:' + new Uint8Array(digest).toHex())
+  const page = await exports.default.fetch('https://enroll.test/status', { headers: { Authorization: auth } })
+  expect(page.status).toBe(200)
+  return page.text()
+}
+
+test('daily backup reports are scoped to one installation and preserve the last success', async () => {
+  const nonce = nonceOf(await (await answer()).text())
+  await keys(nonce)
+  await call('POST', '/enroll/joined', nonce, { node_id: 'n1' })
+  await deploy('POST', '/verified/enroll-test', { commit: 'c1', backups: true })
+  expect(await statusPage()).toContain('Backup Pending')
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(env.DEPLOY_TOKEN + ':backup:enroll-test:1'))
+  const token = new Uint8Array(digest).toHex()
+  const report = result => exports.default.fetch('https://enroll.test/backup/enroll-test', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: result,
+  })
+  expect((await call('GET', '/hosts', token)).status).toBe(401)
+  expect((await report('success')).status).toBe(200)
+  expect(await statusPage()).toContain('Backup Succeeded')
+  const last = (await (await deploy('GET', '/hosts')).json()).hosts['enroll-test'].backup.lastSuccess
+  await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), store => {
+    const h = store.kv.get('host:enroll-test')
+    h.backup.at = '2000-01-01T00:00:00Z'
+    store.kv.put('host:enroll-test', h)
+  })
+  expect(await statusPage()).toContain('Backup Overdue')
+  await report('exit-code')
+  expect(await statusPage()).toContain('Backup Failed · Last success ' + last)
+  await declare({ 'enroll-test': { generation: 2 } })
+  await answer()
+  expect((await report('success')).status).toBe(401)
+})
+
 test('a verified deployment records its commit and retires the generation credential', async () => {
   const nonce = nonceOf(await (await answer()).text())
   expect((await deploy('POST', '/verified/enroll-test', { commit: 'c1' })).status).toBe(409)
@@ -188,11 +224,7 @@ test('a verified deployment records its commit and retires the generation creden
   expect((await call('POST', '/progress', 'invalid', failed)).status).toBe(401)
   await deploy('POST', '/progress', failed)
   expect((await deploy('GET', '/status')).status).toBe(401)
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(env.DEPLOY_TOKEN + ':status'))
-  const auth = 'Basic ' + btoa('lab:' + new Uint8Array(digest).toHex())
-  const page = await exports.default.fetch('https://enroll.test/status', { headers: { Authorization: auth } })
-  expect(page.status).toBe(200)
-  const html = await page.text()
+  const html = await statusPage()
   expect(html).toContain('Requested c2 · Last verified c1')
   expect(html).toContain('Failed at &lt;apply>')
   expect(html).toContain('/actions/runs/123')

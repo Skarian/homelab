@@ -110,6 +110,7 @@ verify_test_guest() {
     guest "echo $record > /var/lib/homelab-probe/files/marker"
     progress "Backing up the record to Google Drive"
     guest sudo systemctl start homelab-backup.service
+    trial_api hosts | jq -e --arg h "$TEST_HOST" '.hosts[$h].backup.lastSuccess != null'
     return
   fi
   progress "Reading the restored record from $version"

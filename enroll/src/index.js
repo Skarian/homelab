@@ -23,6 +23,7 @@ export class Store extends DurableObject {
       'POST enroll': (request, step) => this.ctx.blockConcurrencyWhile(() => this.enroll(request, step)),
       'GET hosts': this.deployer(this.hosts), 'POST verified': this.deployer(this.verified),
       'GET status': this.status, 'POST progress': this.deployer(this.progress),
+      'POST backup': this.backup,
       'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
       'POST open': this.deployer(this.open),
     }[`${request.method} ${route}`]
@@ -228,6 +229,19 @@ ordering = "network-online"
     return text('ok')
   }
 
+  async backup(request, name) {
+    const result = await request.text()
+    const generation = this.kv.get('host:' + name)?.generation
+    if (!generation || !this.env.DEPLOY_TOKEN ||
+        bearer(request) !== await sha256(`${this.env.DEPLOY_TOKEN}:backup:${name}:${generation}`)) return text('unauthorized', 401)
+    const host = this.kv.get('host:' + name)
+    if (host?.generation !== generation) return text('superseded', 409)
+    const at = new Date().toISOString()
+    host.backup = { at, lastSuccess: result === 'success' ? at : host.backup?.lastSuccess, failed: result !== 'success' }
+    this.kv.put('host:' + name, host)
+    return text('ok')
+  }
+
   async status(request) {
     const password = await sha256(this.env.DEPLOY_TOKEN + ':status')
     if (!this.env.DEPLOY_TOKEN || request.headers.get('Authorization') !== 'Basic ' + btoa('lab:' + password))
@@ -237,10 +251,14 @@ ordering = "network-online"
       const h = this.kv.get('host:' + name) ?? {}
       const d = h.deployment ?? {}
       const run = d.run || h.run
+      const b = h.backup
+      const stale = b && Date.parse(b.at) < Date.now() - 2 * 86400000
+      const health = b?.failed ? 'Failed' : stale ? 'Overdue' : b?.lastSuccess ? 'Succeeded' : 'Pending'
       const retry = h.retry && `${h.retry.phase} ×${h.retry.count} (exit ${h.retry.code})`
       return `<h2>${escape(name)}</h2><p>${escape(h.state ?? 'Waiting for USB')} · Last contact ${escape(h.last_seen)}
         <p>Enrollment step ${escape(h.phase)} · Last retry ${escape(retry)}
         <p>Deployment ${escape(d.stage)} · ${escape(d.at)}
+        ${b ? `<p>Backup ${health} · Last success ${escape(b.lastSuccess)}` : ''}
         <p>Requested ${escape(d.commit?.slice(0, 12))} · Last verified ${escape(h.verified_commit?.slice(0, 12))}
         ${run ? `· <a href="https://github.com/${this.env.GITHUB_REPO}/actions/runs/${Number(run)}">Actions log</a>` : ''}`
     })
@@ -253,11 +271,13 @@ ordering = "network-online"
 
   // A verified deployment records its commit and retires the install generation's nonce.
   async verified(request, name) {
-    const { commit } = await request.json()
+    const { commit, backups } = await request.json()
     const record = this.kv.get(`host:${name}`)
     if (!['joined', 'verified'].includes(record?.state)) return text('host has not joined', 409)
     if (record.nonce) this.kv.delete(`nonce:${record.nonce}`)
     delete record.nonce
+    if (backups) record.backup ??= { at: new Date().toISOString() }
+    else delete record.backup
     if (record.deployment?.commit === commit) Object.assign(record.deployment, { stage: 'Verified', at: new Date().toISOString() })
     this.kv.put(`host:${name}`, { ...record, state: 'verified', verified_commit: commit })
     return text('ok')

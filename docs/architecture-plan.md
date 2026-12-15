@@ -542,8 +542,11 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 
 ### 2. Prove recovery without the original runner
 
-- Interrupt a deploy. Check the old writer has stopped, reconcile actual VMs
-  against R2, then resume from a fresh runner without duplicating resources.
+- [Fresh-runner recovery](https://github.com/Skarian/homelab/actions/runs/49478896841)
+  passed on `c1fa4bf`. After apply, the first runner stopped. The next found
+  exactly one matching VM, a no-change plan and a successful Drive restore.
+  [Host cleanup](https://github.com/Skarian/homelab/actions/runs/49478052573)
+  passed. An abrupt interruption during a state write remains untested.
 - Lose the virtual host and Worker records. Restore the ledger closed, reject a
   replayed install, deliberately replace the host and restore data from Drive.
   Record elapsed time and the newest record recovered.
