@@ -602,6 +602,10 @@ a PR-driven move through the same SSH address with one writer throughout.
 
 ### 5. Prove Factory and rehearse the whole sequence
 
+- The connected test temporarily filters the blank web VM's virtual NIC
+  before installing Compose. Compare guest access to SSH, Proxmox and the
+  probe before and after the filter. This experiment does not persist rules
+  across boots or grant model access. Never run agents on this fixture.
 - A real release from the separate Factory repo must open a digest update in
   Home Lab. Merge it, launch a sandboxed agent, reach an approved model, then
   roll back. A sample artifact proves only the delivery mechanism.
