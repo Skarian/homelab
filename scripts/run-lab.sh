@@ -48,7 +48,7 @@ cleanup() {
         wrangler r2 object delete "$key" --remote || cleanup_status=1
       done < "$work/test-exports"
     fi
-    bash scripts/cleanup-trial.sh "$trial" || cleanup_status=1
+    if [[ -n ${LIVE_TEST:-} ]]; then bash scripts/cleanup-trial.sh "$trial" || cleanup_status=1; fi
     progress "Trial cleanup exited $cleanup_status"
     if [[ $cleanup_status == 0 && -n ${GITHUB_OUTPUT:-} ]]; then
       echo "cleaned=true" >> "$GITHUB_OUTPUT"
@@ -58,23 +58,32 @@ cleanup() {
   exit "$((status != 0 ? status : cleanup_status))"
 }
 trap cleanup EXIT
-if [[ -n ${LIVE_TEST:-} ]]; then
-  trial=${GITHUB_RUN_ID:-$RANDOM$RANDOM}-${GITHUB_RUN_ATTEMPT:-1}
+if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
+  source scripts/live-test.sh
+  trial=${TRIAL:-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT}
+  [[ $trial =~ ^[0-9]+-[0-9]+$ ]] || exit 2
   worker=enroll-test-$trial
   tag=tag:homelab-test
   export TEST_HOST=probe-${worker#enroll-test-} ENROLL_URL=https://$worker.$DOMAIN
   export HOSTS_FILE=$work/hosts.json TF_DIR=$work/terraform
   jq -n --arg host "$TEST_HOST" '{($host): {generation: 1}}' > "$HOSTS_FILE"
-  mkdir "$TF_DIR"
-  cp terraform/{backend,main,provider,versions}.tf "$TF_DIR/"
-  export TF_CLI_ARGS_init=-backend-config=key=testing/terraform.tfstate
-  jq -n --arg host "$TEST_HOST" '{node_name: $host}' > "$TF_DIR/deployment.auto.tfvars.json"
+  # Derive the same trial-only credential on both runners without a shared file.
+  DEPLOY_TOKEN=$(printf '%s' "$DEPLOY_TOKEN:$trial" | sha256sum | cut -d' ' -f1)
+  echo "::add-mask::$DEPLOY_TOKEN"
+  if [[ -z ${LIVE_TEST:-} ]]; then
+    mkdir "$TF_DIR"
+    cp terraform/{backend,main,provider,versions}.tf "$TF_DIR/"
+    export TF_CLI_ARGS_init=-backend-config=key=testing/terraform.tfstate
+    jq -n --arg host "$TEST_HOST" '{node_name: $host}' > "$TF_DIR/deployment.auto.tfvars.json"
+    progress "Deploying $TEST_HOST from the enrollment callback"
+    scripts/deploy-lab.sh
+    verify_test_guest
+    exit 0
+  fi
   ssh-keygen -q -t ed25519 -N '' -f "$work/recovery"
   RECOVERY_SSH_KEY=$(cat "$work/recovery.pub")
   USB_TOKEN=$(openssl rand -hex 32)
-  DEPLOY_TOKEN=$(openssl rand -hex 32)
-  export USB_TOKEN DEPLOY_TOKEN
-  unset DISPATCH_TOKEN
+  export USB_TOKEN DISPATCH_TOKEN=$GH_TOKEN TRIAL=$trial
 fi
 
 cp -r enroll/src "$work/"
@@ -82,7 +91,7 @@ sed '/^\/\//d' enroll/wrangler.jsonc | jq --arg name "$worker" --arg tag "$tag" 
   --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c . "$HOSTS_FILE")" '
   .name=$name | .routes[0].pattern=(env.ENROLL_URL | sub("^https://"; "")) |
   .vars += {PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
-            TAILSCALE_TAG:$tag, GITHUB_REPO:env.GITHUB_REPOSITORY}' > "$work/wrangler.json"
+            TAILSCALE_TAG:$tag, GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' > "$work/wrangler.json"
 jq -n --arg hash "$(printf %s "$USB_TOKEN" | sha256sum | cut -d" " -f1)" '
   {USB_TOKEN_SHA256:$hash, DEPLOY_TOKEN:env.DEPLOY_TOKEN, TAILSCALE_CLIENT_ID:env.TAILSCALE_CLIENT_ID,
    TAILSCALE_CLIENT_SECRET:env.TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN:env.DISPATCH_TOKEN} |
@@ -90,9 +99,8 @@ jq -n --arg hash "$(printf %s "$USB_TOKEN" | sha256sum | cut -d" " -f1)" '
 progress "Publishing $worker for ${GITHUB_SHA:-local}"
 wrangler deploy --config "$work/wrangler.json" --secrets-file "$work/secrets.json"
 if [[ -n ${TEST_HOST:-} ]]; then
-  source scripts/live-test.sh
   boot_test_host
+else
+  progress "Deploying enrolled hosts and probe VM"
+  scripts/deploy-lab.sh
 fi
-progress "Deploying enrolled hosts and probe VM"
-scripts/deploy-lab.sh
-if [[ -n ${TEST_HOST:-} ]]; then verify_test_guest; fi

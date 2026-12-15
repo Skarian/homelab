@@ -139,6 +139,31 @@ test('first boot reports the failed phase without advancing enrollment or storin
   expect((await host()).retry).toBeUndefined()
 })
 
+test('a failed dispatch can retry and a repeated join keeps the same deployment', async () => {
+  const nonce = nonceOf(await (await answer()).text())
+  await keys(nonce)
+  await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), async store => {
+    const join = () => store.enroll(new Request('https://test/enroll/joined', {
+      method: 'POST', headers: { Authorization: `Bearer ${nonce}` }, body: '{"node_id":"n1"}',
+    }), 'joined')
+    let attempts = 0
+    store.dispatchDeploy = async () => {
+      if (++attempts === 1) throw Error('dispatch failed')
+      return 123
+    }
+    try {
+      await expect(join()).rejects.toThrow('dispatch failed')
+      expect(store.kv.get('host:enroll-test').state).toBe('registered')
+      await join()
+      await join()
+      expect(attempts).toBe(2)
+      expect(store.kv.get('host:enroll-test').run).toBe(123)
+    } finally {
+      delete store.dispatchDeploy
+    }
+  })
+})
+
 test('a verified deployment records its commit and retires the generation credential', async () => {
   const nonce = nonceOf(await (await answer()).text())
   expect((await deploy('POST', '/verified/enroll-test', { commit: 'c1' })).status).toBe(409)
