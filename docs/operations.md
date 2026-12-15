@@ -181,6 +181,23 @@ same name, run `bash scripts/compose-data.sh restore web` before adding `app`
 back. This covers only `/srv/homelab` and requires temporary runner space for
 one archive. Compose backups are manual. Only the probe has scheduled Drive backups.
 
+## Moving the probe
+
+For a planned move, enroll the destination first. In one PR, change the source
+probe's `app` to `probe-stopped` and declare `"probe": {"app": "probe"}` under
+the destination's `guests`. Leave `initialize_backup` off on the destination.
+The source stops its service and timer and takes a final backup. It keeps
+the VM and moves the old data aside to `/var/lib/homelab-probe.retired-<timestamp>`.
+These copies use disk space until removed manually. If the source fails,
+the destination waits.
+
+To roll back, swap the two app values in another PR. The returning host
+restores from Drive, including writes accepted on the destination. If the
+destination never restored a database, stopping it skips the final backup.
+Do not manually start either service. Client routing is still separate.
+An unreachable source blocks the move. The tested disaster recovery path
+is to reinstall the same host at a new generation and restore from Drive.
+
 ## Two-host rehearsal
 
 In **Actions → Proxmox integration → Run workflow**, select **move** to run
@@ -189,7 +206,8 @@ independent Proxmox installations. It stops the source service and timer,
 takes a final backup and sends the repository without its data packs. The
 target must fail to restore and stay offline before the source restarts.
 The trial writes a new record, stops the source again and repeats the transfer
-with all files. Each node checks its own guest. DNS cutover and recovery
+with all files. It then moves back after a new write on the destination.
+Each node checks its own guest. DNS cutover and recovery
 after an unexpected source failure remain separate tests.
 
 ## Additional storage

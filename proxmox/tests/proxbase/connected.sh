@@ -173,7 +173,7 @@ proxbase create target -f "$workdir/target.yml" --pve-version 9.2-1
 local source=$workdir/guest-ssh-config
 stop_writer() {
   echo 'Stopping the writer and taking a final backup'
-  guest 'sudo systemctl disable --now homelab-probe homelab-backup.timer && sudo systemctl start homelab-backup'
+  TF_VAR_guests='{"probe":{"app":"probe-stopped"}}' "$repo/scripts/deploy.sh"
 }
 stop_writer
 (
@@ -187,10 +187,10 @@ stop_writer
   echo 'Simulating an incomplete transfer with snapshots but no data packs'
   transfer --exclude=probe/data
   reject_restore
+  stop_writer
   (
     connect trial
-    guest 'sudo systemctl enable --now homelab-probe homelab-backup.timer'
-    guest 'curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/ >/dev/null'
+    "$repo/scripts/deploy.sh" -e "@$workdir/backup-vars.json"
     check_app v2 "persistent-record-$GITHUB_RUN_ID" read
     echo 'PASS: source resumed after incomplete transfer'
     check_app v2 "after-rollback-$GITHUB_RUN_ID" write
@@ -203,6 +203,18 @@ stop_writer
   guest "grep -Fx $GITHUB_RUN_ID /var/lib/homelab-probe/files/marker"
   ssh -F "$source" probe 'test "$(systemctl is-active homelab-probe)" = inactive'
   echo 'PASS: destination restored the final record and file with the source stopped'
+  check_app v2 "return-$GITHUB_RUN_ID" write
+  guest "echo return-$GITHUB_RUN_ID > /var/lib/homelab-probe/files/marker"
+  stop_writer
+  stop_writer
+  node tar -C /var/lib/homelab-backups -cf - probe | (connect trial; node tar -C /var/lib/homelab-backups -xf -)
+  (
+    connect trial
+    "$repo/scripts/deploy.sh" -e "@$workdir/backup-vars.json"
+    check_app v2 "return-$GITHUB_RUN_ID" read
+    guest "grep -Fx return-$GITHUB_RUN_ID /var/lib/homelab-probe/files/marker"
+    echo 'PASS: original host restored the later destination writes'
+  )
   destroy
 )
 }

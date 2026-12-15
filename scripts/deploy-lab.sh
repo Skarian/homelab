@@ -29,24 +29,30 @@ enroll hosts > "$work/records.json"
 enroll export > "$work/enroll-export.json"
 save "enroll/$(date -u +%Y%m%dT%H%M%SZ).json" "$work/enroll-export.json"
 jq -e .open "$work/records.json" > /dev/null || echo "Enrollment is closed until restored records are confirmed." >> "$report"
-jq -r --slurpfile desired "${HOSTS_FILE:-$repo/hosts.json}" '.hosts | to_entries[] | select(.value.address
-  and .value.name == .key and $desired[0][.key].generation == .value.generation)
-  | [.key, .value.address] | @tsv' \
+desired=${HOSTS_FILE:-$repo/hosts.json}
+# Deploy the writer last, after any retiring source has confirmed its final backup.
+jq -r --slurpfile desired "$desired" '
+  $desired[0] as $d | .hosts as $hosts |
+  [$d | to_entries[] | select(.value.guests.probe.app == "probe") | .key] as $owners |
+  [$d | to_entries[] | select(.value.guests.probe.app == "probe-stopped") | .key] as $stopped |
+  [$hosts | to_entries[] | select(.value.address and .value.name == .key and
+    $d[.key].generation == .value.generation) | .key] as $ready |
+  if any($d | keys[]; test("^[a-z][a-z0-9-]*$") | not) then error("Invalid host name")
+  elif ($owners | length) > 1 then error("Only one probe writer is allowed")
+  elif ($stopped | length) > 0 and $d[$owners[0] // ""].initialize_backup
+    then error("A moved probe must restore its backup")
+  elif any($hosts | to_entries[]; .key as $k | .value.backup and ($owners + $stopped | index($k)) == null)
+    then error("Declare the previous probe as probe-stopped")
+  elif ($stopped | length) > 0 and (($stopped + $owners) - $ready | length) > 0
+    then error("Both sides of a probe move must be enrolled")
+  else ($ready | sort_by(. == $owners[0]))[] as $name |
+    [$name, $hosts[$name].address, $d[$name].guests.probe.app // "-"] | @tsv end' \
   "$work/records.json" > "$work/hosts.tsv"
 if [[ ! -s $work/hosts.tsv ]]; then echo "No enrolled hosts; nothing to deploy." >> "$report"; exit 0; fi
 
-desired=${HOSTS_FILE:-$repo/hosts.json}
-# Until a handoff is explicit, a second probe must never start against the same backup.
-jq -e --slurpfile hosts "$work/records.json" '
-  [to_entries[] | select(.value.guests.probe) | .key] as $owners |
-  if any(keys[]; test("^[a-z][a-z0-9-]*$") | not) then error("Invalid host name")
-  elif ($owners | length) > 1 or any($hosts[0].hosts | to_entries[];
-    .value.backup and $owners != [] and .key != $owners[0])
-  then error("Stop and retire the previous probe before moving it") else true end' "$desired"
-
 deploy_node() (
   set -e
-  node=$1 address=$2 records=$work/records.json
+  node=$1 address=$2 role=$3 records=$work/records.json
   if [[ -z ${TEST_HOST:-} ]]; then
     work=$work/nodes/$node
     mkdir -p "$work"
@@ -101,18 +107,24 @@ deploy_node() (
 
   progress "Recording verified deployment on $node"
   backups=false
-  if grep -q $'^probe\t' "$work/guests.tsv"; then backups=true; fi
+  if [[ $role == probe ]]; then backups=true; fi
   enroll "verified/$node" -X POST --data "{\"commit\":\"$commit\",\"backups\":$backups}" > /dev/null
 )
 
 failed=0
-while read -r name address <&3; do
+blocked=false
+while read -r name address role <&3; do
+  if [[ $role == probe && $blocked == true ]]; then
+    log_event "Skipping $name because the source did not confirm its final backup"
+    continue
+  fi
   set +e
-  deploy_node "$name" "$address"
+  deploy_node "$name" "$address" "$role"
   status=$?
   set -e
   if (( status )); then
     failed=$status
+    if [[ $role == probe-stopped ]]; then blocked=true; fi
     if [[ -z ${TEST_HOST:-} ]]; then cp "$work/nodes/$name/stage" "$work/stage"; fi
   fi
   echo "- $name at ${commit:0:12} exited $status" >> "$report"
