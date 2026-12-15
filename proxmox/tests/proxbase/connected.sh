@@ -132,7 +132,7 @@ tokens_gone
 }
 
 isolation() {
-  local id host peer
+  local id host peer boot_id restarted name vm ip
   read -r id peer < <(terraform -chdir="$TF_DIR" output -json guests | jq -r '[.web.id,.probe.ip] | @tsv')
   host=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
   # Compare the same listening services before and after filtering, even as guest root.
@@ -141,7 +141,6 @@ isolation() {
 import errno, socket, sys
 from urllib.request import urlopen
 host, peer, mode = sys.argv[1:]
-assert urlopen(f'http://{peer}:8080/', timeout=5).status == 200
 expected = (0,) if mode == 'open' else (errno.EAGAIN, errno.ETIMEDOUT)
 for addr in ((host, 22), (host, 8006), (peer, 22)):
     with socket.socket() as s:
@@ -149,6 +148,7 @@ for addr in ((host, 22), (host, 8006), (peer, 22)):
         result = s.connect_ex(addr)
         print(mode, addr, result)
         assert result in expected, (addr, result)
+assert urlopen(f'http://{peer}:8080/', timeout=5).status == 200
 PY
   }
   connections open
@@ -171,12 +171,34 @@ policy_out: DROP
 IN ACCEPT -source $2 -p tcp -dport 22
 OUT ACCEPT -dest $3 -p tcp -dport 8080
 EOF
-qm start "$id"
-pve-firewall status
 NODE
-  until node qm guest exec "$id" -- systemctl is-active ssh | jq -e '.exitcode == 0' >/dev/null; do sleep 2; done
+  echo 'Restarting the disposable Proxmox host with the web VM powered off'
+  boot_id=$(node cat /proc/sys/kernel/random/boot_id)
+  proxbase stop trial
+  proxbase start trial
+  until restarted=$(node cat /proc/sys/kernel/random/boot_id); do sleep 2; done
+  test "$restarted" != "$boot_id"
+  node 'systemctl is-system-running --wait; systemctl is-active pve-guests.service'
+  while read -r name vm _ <&3; do
+    echo "Waiting for SSH and port 8080 on $name (VM $vm)"
+    node qm status "$vm" | grep -Fx 'status: running'
+    until node qm guest exec "$vm" -- bash -c "'systemctl is-active --quiet ssh && : </dev/tcp/127.0.0.1/8080'" |
+      jq -e '.exitcode == 0' >/dev/null; do sleep 2; done
+    # Proxbase resets its DHCP pool on start. Keep SSH pins and refresh only the addresses.
+    ip=$(node qm guest exec "$vm" -- ip -j -4 route get "$host" |
+      jq -er '."out-data" | fromjson | .[0].prefsrc')
+    [[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+    echo "$name now reaches the host from $ip"
+    sed -i "/^Host $name$/,+1 s/HostName .*/HostName $ip/" "$workdir/guest-ssh-config"
+    if [[ $name == probe && $peer != "$ip" ]]; then
+      peer=$ip
+      node "sed -i 's/^.* probe.internal # homelab-probe$/$peer probe.internal # homelab-probe/' /etc/hosts"
+      node pvesh set "/nodes/pve1/qemu/$id/firewall/rules/1" --dest "$peer"
+    fi
+  done 3< "$workdir/guests.tsv"
+  check_files
   connections filtered || { node pve-firewall status; return 1; }
-  echo 'PASS: after cold boot, SSH in and probe HTTP out worked, management and peer SSH timed out'
+  echo 'PASS: host restart preserved guest data, SSH in and probe HTTP out, management and peer SSH timed out'
 }
 
 workloads() {
