@@ -132,16 +132,18 @@ tokens_gone
 }
 
 isolation() {
-  local tap="tap${1}i0" host peer
+  local id host peer
+  read -r id peer < <(terraform -chdir="$TF_DIR" output -json guests | jq -r '[.web.id,.probe.ip] | @tsv')
   host=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
-  peer=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .probe.ip)
   # Compare the same listening services before and after filtering, even as guest root.
   connections() {
     on_web sudo python3 - "$host" "$peer" "$1" <<'PY'
 import errno, socket, sys
+from urllib.request import urlopen
 host, peer, mode = sys.argv[1:]
+assert urlopen(f'http://{peer}:8080/', timeout=5).status == 200
 expected = (0,) if mode == 'open' else (errno.EAGAIN, errno.ETIMEDOUT)
-for addr in ((host, 22), (host, 8006), (peer, 8080)):
+for addr in ((host, 22), (host, 8006), (peer, 22)):
     with socket.socket() as s:
         s.settimeout(3)
         result = s.connect_ex(addr)
@@ -150,20 +152,31 @@ for addr in ((host, 22), (host, 8006), (peer, 8080)):
 PY
   }
   connections open
-  node nft -f - <<EOF
-table bridge agent_test {
-  chain inbound {
-    type filter hook prerouting priority 0; policy accept;
-    iifname "$tap" ether type arp accept
-    iifname "$tap" ct state established accept
-    iifname "$tap" counter drop
-  }
-}
+  # Disposable cluster only. Preserve the test node's access policy and the VM MAC.
+  node bash -se -- "$id" "$host" "$peer" <<'NODE'
+id=$1
+pvesh set /cluster/firewall/options --enable 1 --policy_in ACCEPT
+qm shutdown "$id"
+net=$(qm config "$id" | sed -n 's/^net0: //p')
+qm set "$id" --net0 "${net/,firewall=0/},firewall=1"
+cat > "/etc/pve/firewall/$id.fw" <<EOF
+[OPTIONS]
+enable: 1
+dhcp: 1
+macfilter: 1
+policy_in: DROP
+policy_out: DROP
+
+[RULES]
+IN ACCEPT -source $2 -p tcp -dport 22
+OUT ACCEPT -dest $3 -p tcp -dport 8080
 EOF
-  connections filtered || { node nft list table bridge agent_test; return 1; }
-  node nft delete table bridge agent_test
-  connections open
-  echo 'PASS: node-initiated SSH works while the guest cannot connect to SSH, Proxmox or the probe'
+qm start "$id"
+pve-firewall status
+NODE
+  until node qm guest exec "$id" -- systemctl is-active ssh | jq -e '.exitcode == 0' >/dev/null; do sleep 2; done
+  connections filtered || { node pve-firewall status; return 1; }
+  echo 'PASS: after cold boot, SSH in and probe HTTP out worked, management and peer SSH timed out'
 }
 
 workloads() {
@@ -179,7 +192,6 @@ web_id=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)
 node qm config "$web_id" | grep "^scsi0: $storage:"
 boot=$(on_web cat /proc/sys/kernel/random/boot_id)
 on_web 'test "$(nproc)" = 1 && ! command -v docker'
-isolation "$web_id"
 stack=$(jq -c '.web.app="web"' <<<"$plain")
 TF_VAR_guests="$stack" TRIAL_PASS=resume "$repo/scripts/deploy.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" = "$boot"
@@ -201,6 +213,7 @@ bash "$repo/scripts/compose-data.sh" restore web
 TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
 check_files
 echo 'PASS: replacement web VM served the restored file and probe retained its record'
+isolation
 }
 
 move() {
