@@ -87,7 +87,7 @@ jobs:
             cat "$RUNNER_TEMP/homelab-trial/guest-console.log"
           fi
           if [[ -d "$RUNNER_TEMP/homelab-target" ]]; then
-            proxbase ssh target pve1 -- bash -s < proxmox/tests/proxbase/diagnose.sh
+            proxbase ssh target pve1 -- bash -s < proxmox/tests/proxbase/diagnose.sh || true
           fi
           proxbase cp proxmox/tests/proxbase/diagnose.sh trial:pve1:/tmp/diagnose.sh
           proxbase ssh trial pve1 -- bash /tmp/diagnose.sh

@@ -183,11 +183,12 @@ one archive. Compose backups are manual. Only the probe has scheduled Drive back
 
 In **Actions → Proxmox integration → Run workflow**, select **move** to run
 the probe transfer instead of the Compose test. The runner creates two
-independent Proxmox installations. It interrupts a backup transfer, resumes
-the source, writes a new record, stops the source and restores on the target.
-Both reads use the same local port through separate SSH forwards. This tests
-planned downtime with a reachable source. DNS cutover and recovery after an
-unexpected source failure remain separate tests.
+independent Proxmox installations. It stops the source service and timer,
+takes a final backup and sends the repository without its data packs. The
+target must fail to restore and stay offline before the source restarts.
+The trial writes a new record, stops the source again and repeats the transfer
+with all files. Each node checks its own guest. DNS cutover and recovery
+after an unexpected source failure remain separate tests.
 
 ## Additional storage
 

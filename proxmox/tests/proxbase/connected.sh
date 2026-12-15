@@ -4,7 +4,7 @@ set -euo pipefail
 repo=$PWD
 fixture=$repo/proxmox/tests/proxbase
 source "$repo/scripts/pve-token.sh"
-node() { ssh -F "$HOMELAB_SSH_CONFIG" trial-pve "$@"; }
+node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 tokens_gone() { node pveum user token list terraform@pve --output-format json | jq -e 'length == 0'; }
 check_app() { node python3 - "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .probe.ip)" "$@" < "$fixture/check-app.py"; }
 
@@ -12,7 +12,7 @@ check_app() { node python3 - "$(terraform -chdir="$TF_DIR" output -json guests |
 # and exports the cluster CA over that verified connection.
 connect() {
 workdir=$RUNNER_TEMP/homelab-$1
-export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=trial-pve
+export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=$1-pve
 export HOMELAB_SSH_CONFIG=$workdir/ssh_config HOMELAB_INVENTORY=$workdir/inventory.ini
 export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
 export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local
@@ -25,7 +25,7 @@ connect trial
 
 setup_node() {
 proxbase ssh "$1" pve1 -- true # writes Proxbase's pinned known_hosts
-jq -r '"Host trial-pve\n  HostName 127.0.0.1\n  Port \(.nodes[0].sshPort)\n  User root\n  IdentityFile \(.sshKey)"' \
+jq -r '"Host \(env.HOMELAB_NODE)\n  HostName 127.0.0.1\n  Port \(.nodes[0].sshPort)\n  User root\n  IdentityFile \(.sshKey)"' \
   "$workdir/proxbase.json" > "$HOMELAB_SSH_CONFIG"
 cat >> "$HOMELAB_SSH_CONFIG" <<EOF
 Host *
@@ -34,10 +34,9 @@ Host *
   UserKnownHostsFile ${XDG_DATA_HOME:-$HOME/.local/share}/proxbase/clusters/$1/run/known_hosts
 EOF
 cp "$(jq -r .caCert "$workdir/proxbase.json")" "$PVE_CA_FILE"
-printf '[proxmox]\npve1 ansible_host=trial-pve ansible_user=root\n' > "$HOMELAB_INVENTORY"
+printf '[proxmox]\npve1 ansible_host=%s ansible_user=root\n' "$HOMELAB_NODE" > "$HOMELAB_INVENTORY"
 mkdir "$TF_DIR"
 cp "$repo"/terraform/{main,provider,versions}.tf "$TF_DIR/" # disposable local state
-
 }
 
 deploy() {
@@ -61,7 +60,7 @@ tokens_gone
 
 echo '::group::Reject an API certificate from an untrusted CA or for another name'
 (
-  pve_token trial-pve
+  pve_token "$HOMELAB_NODE"
   cd "$TF_DIR"
   ! SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt terraform plan -no-color 2> "$workdir/tls.err"
   grep 'certificate signed by unknown authority' "$workdir/tls.err"
@@ -97,6 +96,15 @@ jq -n --arg ip "$node_ip" --rawfile key "$workdir/backup-key" \
 }
 
 guest() { ssh -F "$workdir/guest-ssh-config" probe "$@"; }
+reject_restore() {
+  if "$repo/scripts/deploy.sh" -e "@$workdir/backup-vars.json" "$@" > "$workdir/rejected.log" 2>&1; then
+    echo "Unexpected restore success"; exit 1
+  fi
+  tail -25 "$workdir/rejected.log"
+  grep -Fq 'TASK [Restore the latest backup' "$workdir/rejected.log"
+  guest 'test ! -e /var/lib/homelab-probe/data.sqlite3 && ! systemctl is-active --quiet homelab-probe'
+}
+
 restore() {
 backup_config
 "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json" -e initialize_backup=true
@@ -104,17 +112,12 @@ node 'cp -a /var/lib/homelab-backups/probe /var/lib/homelab-backups/empty'
 guest "echo $GITHUB_RUN_ID > /var/lib/homelab-probe/files/marker"
 guest "sudo systemctl start homelab-backup.service || { sudo journalctl -u homelab-backup --no-pager; exit 1; }"
 (
-  pve_token trial-pve
+  pve_token "$HOMELAB_NODE"
   SSL_CERT_FILE=$workdir/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
 )
 # A failed restore must stop deployment before an empty application can start.
 for invalid in backup_password=wrong backup_repository=rclone:node:/var/lib/homelab-backups/{missing,empty}; do
-  if "$repo/scripts/deploy.sh" -e "@$workdir/backup-vars.json" -e "$invalid" > "$workdir/rejected.log" 2>&1; then
-    echo "Accepted $invalid"; exit 1
-  fi
-  tail -25 "$workdir/rejected.log"
-  grep -Fq 'TASK [Restore the latest backup' "$workdir/rejected.log"
-  guest 'test ! -e /var/lib/homelab-probe/data.sqlite3 && ! systemctl is-active --quiet homelab-probe'
+  reject_restore -e "$invalid"
 done
 node 'test ! -e /var/lib/homelab-backups/missing/config'
 "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
@@ -162,39 +165,38 @@ move() {
 echo 'Preparing independent destination'
 sed 's/name: trial/name: target/; s/memory: 6G/memory: 4G/; s/dataDisks:.*/dataDisks: []/' "$fixture/cluster.yml" > "$workdir/target.yml"
 proxbase create target -f "$workdir/target.yml" --pve-version 9.2-1
-local archive=$workdir/transfer.tar source=$workdir/guest-ssh-config
-client() (
-  ssh -F "$workdir/guest-ssh-config" -o ExitOnForwardFailure=yes -fMN -S "$workdir/client" -L 127.0.0.1:8080:127.0.0.1:8080 probe
-  trap 'ssh -S "$workdir/client" -O exit probe' EXIT
-  curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/ >/dev/null
-  python3 "$fixture/check-app.py" 127.0.0.1 v2 "$1-$GITHUB_RUN_ID" "$2"
-)
+local source=$workdir/guest-ssh-config
 stop_writer() {
-  echo 'Stopping the writer and taking a final backup' >&2
+  echo 'Stopping the writer and taking a final backup'
   guest 'sudo systemctl disable --now homelab-probe homelab-backup.timer && sudo systemctl start homelab-backup'
 }
-transfer() { node tar -C /var/lib/homelab-backups -czf - probe; }
-echo 'Interrupting transfer before the destination starts'
 stop_writer
-transfer | head -c 128 > "$archive" || test -s "$archive"
-if gzip -t "$archive"; then exit 1; fi
-guest 'sudo systemctl enable --now homelab-probe homelab-backup.timer'
-client persistent-record read
-echo 'PASS: source resumed after interrupted transfer'
-client after-rollback write
-stop_writer
-transfer > "$archive"
 (
   connect target
   setup_node target
   backup_config
-  echo 'Restoring on the destination'
-  node tar -C /var/lib/homelab-backups -xzf - < "$archive"
+  transfer() {
+    (connect trial; node tar -C /var/lib/homelab-backups -cf - "$@" probe) |
+      node tar -C /var/lib/homelab-backups -xf -
+  }
+  echo 'Simulating an incomplete transfer with snapshots but no data packs'
+  transfer --exclude=probe/data
+  reject_restore
+  (
+    connect trial
+    guest 'sudo systemctl enable --now homelab-probe homelab-backup.timer'
+    guest 'curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/ >/dev/null'
+    check_app v2 "persistent-record-$GITHUB_RUN_ID" read
+    echo 'PASS: source resumed after incomplete transfer'
+    check_app v2 "after-rollback-$GITHUB_RUN_ID" write
+    stop_writer
+  )
+  echo 'Transferring the complete repository and restoring on the destination'
+  transfer
   "$repo/scripts/deploy.sh" -e "@$workdir/backup-vars.json"
   check_app v2 "after-rollback-$GITHUB_RUN_ID" read
   guest "grep -Fx $GITHUB_RUN_ID /var/lib/homelab-probe/files/marker"
   ssh -F "$source" probe 'test "$(systemctl is-active homelab-probe)" = inactive'
-  client after-rollback read
   echo 'PASS: destination restored the final record and file with the source stopped'
   destroy
 )
@@ -202,7 +204,7 @@ transfer > "$archive"
 
 destroy() {
 (
-  pve_token trial-pve
+  pve_token "$HOMELAB_NODE"
   export SSL_CERT_FILE=$workdir/ca-bundle.pem
   terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
   test -z "$(terraform -chdir="$TF_DIR" state list)"
