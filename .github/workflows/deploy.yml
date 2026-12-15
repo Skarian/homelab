@@ -129,7 +129,7 @@ jobs:
         run: |
           path=/api2/json/access/domains
           origin=$(docker run -d --rm busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 \
-            sh -ec 'mkdir -p /www/api2/json/access; echo "$1" > /www/index.html; echo private > "/www$2"; exec httpd -f -p 8080 -h /www' sh "$GITHUB_RUN_ID" "$path")
+            sh -ec 'mkdir -p "/www${2%/*}"; echo "$1" > /www/index.html; echo private > "/www$2"; exec httpd -f -p 8080 -h /www' sh "$GITHUB_RUN_ID" "$path")
           trap 'docker rm -f ${tunnel:-} "$origin" >/dev/null' EXIT
           tunnel=$(docker run -d -e TUNNEL_TOKEN --network "container:$origin" \
             cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254 \

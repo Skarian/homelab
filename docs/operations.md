@@ -65,6 +65,9 @@ outside Tailscale starts the named connector beside a disposable HTTP server.
 It checks the public run ID and a synthetic admin path that returns 200 locally
 and 404 through the tunnel. The DNS record persists between runs. Only the
 test containers stop. A tunnel failure leaves recovery running.
+The 1Password step can read the whole lab vault. Only the connector receives
+the tunnel token. Rotate it if exposed. This test does not verify routing or
+admin isolation for real services.
 
 With the trial guest's daily timer stopped, the trial takes a Drive backup,
 then overwrites the database record and file. It saves verified enrollment to R2,
