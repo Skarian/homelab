@@ -75,7 +75,7 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
     cp terraform/{backend,main,provider,versions}.tf "$TF_DIR/"
     export TF_CLI_ARGS_init=-backend-config=key=testing/terraform.tfstate
     jq -n --arg host "$TEST_HOST" '{node_name: $host}' > "$TF_DIR/deployment.auto.tfvars.json"
-    progress "Deploying $TEST_HOST from the enrollment callback"
+    progress "Deploying $TEST_HOST on $GITHUB_EVENT_NAME"
     scripts/deploy-lab.sh
     verify_test_guest
     exit 0
@@ -91,7 +91,8 @@ sed '/^\/\//d' enroll/wrangler.jsonc | jq --arg name "$worker" --arg tag "$tag" 
   --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c . "$HOSTS_FILE")" '
   .name=$name | .routes[0].pattern=(env.ENROLL_URL | sub("^https://"; "")) |
   .vars += {PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
-            TAILSCALE_TAG:$tag, GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' > "$work/wrangler.json"
+            TAILSCALE_TAG:$tag, GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // ""),
+            WAIT_FOR_MERGE:(env.WAIT_FOR_MERGE // "")}' > "$work/wrangler.json"
 jq -n --arg hash "$(printf %s "$USB_TOKEN" | sha256sum | cut -d" " -f1)" '
   {USB_TOKEN_SHA256:$hash, DEPLOY_TOKEN:env.DEPLOY_TOKEN, TAILSCALE_CLIENT_ID:env.TAILSCALE_CLIENT_ID,
    TAILSCALE_CLIENT_SECRET:env.TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN:env.DISPATCH_TOKEN} |

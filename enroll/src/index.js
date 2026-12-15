@@ -198,7 +198,8 @@ ordering = "network-online"
     const response = await fetch(`https://api.github.com/repos/${this.env.GITHUB_REPO}/actions/workflows/deploy.yml/dispatches`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.env.GITHUB_TOKEN}`, 'User-Agent': 'homelab-enroll', 'X-GitHub-Api-Version': '2026-03-10' },
-      body: JSON.stringify({ ref: 'main', inputs: { reason, trial: this.env.TRIAL || '' } }),
+      body: JSON.stringify({ ref: 'main', inputs: { reason, trial: this.env.TRIAL || '',
+        wait_for_merge: this.env.WAIT_FOR_MERGE ? 'true' : 'false' } }),
     })
     if (!response.ok) throw new Error(`deploy dispatch: ${response.status}`)
     return (await response.json()).workflow_run_id
