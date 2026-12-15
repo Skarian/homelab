@@ -22,6 +22,7 @@ export class Store extends DurableObject {
       'POST answer': this.answer, 'GET first-boot': this.firstBoot,
       'POST enroll': (request, step) => this.ctx.blockConcurrencyWhile(() => this.enroll(request, step)),
       'GET hosts': this.deployer(this.hosts), 'POST verified': this.deployer(this.verified),
+      'GET status': this.status, 'POST progress': this.deployer(this.progress),
       'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
       'POST open': this.deployer(this.open),
     }[`${request.method} ${route}`]
@@ -218,6 +219,38 @@ ordering = "network-online"
     return Response.json({ open: Boolean(this.kv.get('open')), hosts })
   }
 
+  async progress(request) {
+    const { hosts, commit, run, stage } = await request.json()
+    for (const name of hosts) {
+      const host = this.kv.get('host:' + name)
+      if (host) this.kv.put('host:' + name, { ...host, deployment: { commit, run, stage, at: new Date().toISOString() } })
+    }
+    return text('ok')
+  }
+
+  async status(request) {
+    const password = await sha256(this.env.DEPLOY_TOKEN + ':status')
+    if (!this.env.DEPLOY_TOKEN || request.headers.get('Authorization') !== 'Basic ' + btoa('lab:' + password))
+      return new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Homelab"' } })
+    const escape = value => String(value ?? '—').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    const rows = Object.keys(JSON.parse(this.env.HOSTS)).map(name => {
+      const h = this.kv.get('host:' + name) ?? {}
+      const d = h.deployment ?? {}
+      const run = d.run || h.run
+      const retry = h.retry && `${h.retry.phase} ×${h.retry.count} (exit ${h.retry.code})`
+      return `<h2>${escape(name)}</h2><p>${escape(h.state ?? 'Waiting for USB')} · Last contact ${escape(h.last_seen)}
+        <p>Enrollment step ${escape(h.phase)} · Last retry ${escape(retry)}
+        <p>Deployment ${escape(d.stage)} · ${escape(d.at)}
+        <p>Requested ${escape(d.commit?.slice(0, 12))} · Last verified ${escape(h.verified_commit?.slice(0, 12))}
+        ${run ? `· <a href="https://github.com/${this.env.GITHUB_REPO}/actions/runs/${Number(run)}">Actions log</a>` : ''}`
+    })
+    return new Response(`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width">
+      <title>Homelab</title><style>body{font:1rem/1.5 system-ui;margin:4vw}h2{border-top:1px solid #aaa;padding-top:1em}</style>
+      <h1>Homelab</h1>${rows.join('') || 'No hosts declared'}`, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', Refresh: '15' },
+    })
+  }
+
   // A verified deployment records its commit and retires the install generation's nonce.
   async verified(request, name) {
     const { commit } = await request.json()
@@ -225,6 +258,7 @@ ordering = "network-online"
     if (!['joined', 'verified'].includes(record?.state)) return text('host has not joined', 409)
     if (record.nonce) this.kv.delete(`nonce:${record.nonce}`)
     delete record.nonce
+    if (record.deployment?.commit === commit) Object.assign(record.deployment, { stage: 'Verified', at: new Date().toISOString() })
     this.kv.put(`host:${name}`, { ...record, state: 'verified', verified_commit: commit })
     return text('ok')
   }

@@ -133,7 +133,7 @@ through DNS, Proxmox, Terraform, guest access, service checks, backup, restore a
 cleanup. Use the first failed stage and exit code even if recovery also failed.
 
 The authenticated Worker `/hosts` response shows the last contact, current phase
-(register, download, install, connect or confirm) and last failure with its count.
+(register, download, install, network, connect or confirm) and last failure with its count.
 The installer error tail stays private. On the host, see `journalctl -u homelab-enroll`
 and `/var/lib/homelab-enroll/installer.err`. Without a network the host cannot report.
 
@@ -146,12 +146,19 @@ Worker and marked DNS record from a fresh runner. If the entire workflow stops,
 run `bash scripts/cleanup-trial.sh RUN_ID-ATTEMPT` with the same Cloudflare
 credentials, account ID, zone ID and DOMAIN. Check Drive and R2 separately.
 
-The proposed private `enroll.skaria.cloud/status` page will show the last confirmed
-stage from USB contact through service checks, last-contact time, retry/failure status,
-desired and verified commits, and the GitHub deployment link. It will reuse Worker
-records behind authenticated read-only access; no progress page exists yet.
-While the installer runs, the truthful state is "waiting for first boot". If reports
-stop, the page shows the last contact rather than claiming the machine is healthy.
+Open `https://enroll.skaria.cloud/status` as `lab`. Derive the read-only password
+locally in Bash with 1Password unlocked. Never enter the deploy token in a browser.
+
+```bash
+token=$(op read op://skaria.cloud/deploy-token/password) &&
+  printf '%s' "$token:status" | sha256sum | cut -d' ' -f1
+unset token
+```
+
+The page refreshes every 15 seconds. “Answered” means waiting for first boot.
+Compare the requested commit with the last verified commit and follow the
+Actions link for detailed logs. A hard stop can leave the last stage on screen.
+Verification describes the last deployment check, not continuous health.
 
 ## Recovery
 

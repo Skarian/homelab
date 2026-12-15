@@ -35,6 +35,9 @@ jq -r --slurpfile desired "${HOSTS_FILE:-$repo/hosts.json}" '.hosts | to_entries
   "$work/records.json" > "$work/hosts.tsv"
 if [[ ! -s $work/hosts.tsv ]]; then echo "No enrolled hosts; nothing to deploy." >> "$report"; exit 0; fi
 
+ROLLOUT=$(cut -f1 "$work/hosts.tsv" | jq -Rsc --arg commit "$commit" '{hosts:split("\n")[:-1],commit:$commit,run:env.GITHUB_RUN_ID}')
+export ROLLOUT
+trap 'if (( $? )); then progress "Failed at $(cat "$work/stage")"; fi' EXIT
 printf '[proxmox]\n' > "$work/inventory.ini"
 : > "$work/ssh_config"
 : > "$work/known_hosts"
