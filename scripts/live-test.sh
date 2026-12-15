@@ -26,7 +26,7 @@ boot_test_host() {
     -drive if=pflash,format=raw,file="$work/vars.fd" -drive if=virtio,format=raw,file="$work/os-$1.raw" \
     -device qemu-xhci -drive if=none,id=usb,format=raw,readonly=on,file="$work/test.iso" \
     -device usb-storage,drive=usb \
-    -netdev user,id=net -device virtio-net-pci,netdev=net,romfile= &
+    -netdev user,id=net,hostfwd=tcp:127.0.0.1:2221-:22 -device virtio-net-pci,netdev=net,romfile= &
   vm_pid=$!
   while kill -0 "$vm_pid" 2>/dev/null; do
     trial_api hosts |
@@ -92,6 +92,14 @@ replace_test_host() {
   publish "$work/reinstall.json"
   boot_test_host 2
   progress "Full recovery took $((SECONDS-start)) seconds. Verified Drive record $TEST_HOST"
+
+  progress "Checking local recovery SSH with Tailscale stopped on $TEST_HOST"
+  trial_api hosts | jq -r --arg h "$TEST_HOST" '.hosts[$h].host_keys | split("\n")[] |
+    select(. != "") | "[127.0.0.1]:2221 " + .' > "$work/known_hosts"
+  local lan=(ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -i "$work/recovery"
+    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$work/known_hosts" -p 2221 root@127.0.0.1)
+  "${lan[@]}" 'systemctl is-active --quiet tailscaled && systemctl stop tailscaled'
+  "${lan[@]}" 'test "$(systemctl is-active tailscaled)" = inactive && hostname -s' | grep -Fx "$TEST_HOST"
 }
 
 verify_test_guest() {
