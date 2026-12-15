@@ -558,7 +558,9 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 - [Wrong path, bad password and missing snapshot](https://github.com/Skarian/homelab/actions/runs/49472314735/job/152295440935)
   stopped startup on `c94abeb`. A valid SFTP backup restored SQLite and a file.
   Only a declared first install may initialize empty data. Surface failed and stale backups.
-  Test fallback cleanup after the hosting runner disappears.
+  [Independent cleanup](https://github.com/Skarian/homelab/actions/runs/49492892035/job/152380534675)
+  deleted the trial Worker and DNS record after a successful recovery on
+  `44d93d5`. A hosting runner crash was not simulated.
 
 ### 3. Prove storage and both workload types
 
@@ -567,9 +569,10 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   device reordering and marked drives stayed untouched. The selector skipped
   smaller managed storage and picked the original OS disk. This last check
   ran the selector alone without reinstalling.
-- Declare a standalone VM and a Compose app inside a VM in Git. Exercise CPU,
-  RAM, placement, durable volumes, backups and health checks. Rebuild the OS
-  while preserving data. Restore both database records and ordinary files.
+- [VM and Compose trial](https://github.com/Skarian/homelab/actions/runs/49497461695/job/152379032834)
+  passed on `cd6fb47`. A plain VM kept its boot ID when the healthy stack
+  started. Its file survived stack removal and recreation. Still test VM
+  replacement, file restore and placement on additional storage.
 - Verify a private admin endpoint from Tailscale and a disposable public app
   through Cloudflare Tunnel from outside the tailnet. Check the public route
   cannot reach the admin endpoint. Remove both test routes.

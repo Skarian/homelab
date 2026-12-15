@@ -163,9 +163,15 @@ Keep the key stable to update it in place. All guests here share one Proxmox nod
 Omit `app` for a plain Debian VM. Set `datastore` to choose storage for a new VM.
 The sample `probe` uses its own playbook and Drive backup. Other apps use
 `apps/<app>/compose.yml`, one stack per VM with a health check on each service.
-The web example listens on the guest's loopback interface. Its named volume
-survives container replacement. Replacing the VM also replaces that volume.
-Compose volumes do not yet have the probe's off-site backup.
+The web example serves files from `/srv/homelab/web` on guest loopback.
+Copy any existing named volume there before upgrading this example.
+
+For a cold backup, deploy without `app` to stop the stack. On the same runner,
+set `RESTIC_REPOSITORY` and `RESTIC_PASSWORD` for an initialized repository.
+Run `bash scripts/compose-data.sh backup web`. On a fresh plain VM with the
+same name, run `bash scripts/compose-data.sh restore web` before adding `app`
+back. This covers only `/srv/homelab` and requires temporary runner space for
+one archive. Compose backups are manual. Only the probe has scheduled Drive backups.
 
 ## Additional storage
 

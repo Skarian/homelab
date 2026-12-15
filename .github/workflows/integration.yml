@@ -47,8 +47,10 @@ jobs:
           terraform_version: 1.14.0
           terraform_wrapper: false
 
-      - name: Install Ansible
+      - name: Install Ansible and Restic
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y restic
           python3 -m venv "$RUNNER_TEMP/ansible"
           "$RUNNER_TEMP/ansible/bin/pip" install ansible-core
           echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
@@ -62,7 +64,7 @@ jobs:
       - name: Back up the application, replace its guest, and restore the data
         run: bash proxmox/tests/proxbase/connected.sh restore
 
-      - name: Add a standalone VM and deploy a Compose service to it
+      - name: Deploy a Compose service and restore its files on a new VM
         run: bash proxmox/tests/proxbase/connected.sh workloads
 
       - name: Destroy the application VMs with Terraform

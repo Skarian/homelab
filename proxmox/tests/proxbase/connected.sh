@@ -114,6 +114,10 @@ tokens_gone
 
 workloads() {
 on_web() { ssh -F "$workdir/guest-ssh-config" web "$@"; }
+check_files() {
+  on_web "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://localhost:8080\").read().decode())'" | grep -Fx "$GITHUB_RUN_ID"
+  check_app v2 "persistent-record-$GITHUB_RUN_ID" read
+}
 plain='{"probe":{"app":"probe"},"web":{"cores":1,"memory_mb":1024}}'
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 boot=$(on_web cat /proc/sys/kernel/random/boot_id)
@@ -125,9 +129,20 @@ on_web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo 
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 on_web 'test ! -e /opt/homelab/compose.yml && test -z "$(sudo docker ps -q)"'
 TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
-on_web "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://localhost:8080\").read().decode())'" | grep -Fx "$GITHUB_RUN_ID"
-check_app v2 "persistent-record-$GITHUB_RUN_ID" read
-echo 'PASS: standalone VM gained a healthy Compose stack and kept its volume across recreation'
+check_files
+echo 'PASS: web files survived stack removal and recreation'
+
+TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
+export RESTIC_REPOSITORY=$workdir/web-backup RESTIC_PASSWORD=test-only
+restic init
+bash "$repo/scripts/compose-data.sh" backup web
+ALLOW_DELETE='proxmox_virtual_environment_vm.debian["web"]' "$repo/scripts/deploy.sh"
+TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
+test "$(on_web cat /proc/sys/kernel/random/boot_id)" != "$boot"
+bash "$repo/scripts/compose-data.sh" restore web
+TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
+check_files
+echo 'PASS: replacement web VM served the restored file and probe retained its record'
 }
 
 destroy() {
