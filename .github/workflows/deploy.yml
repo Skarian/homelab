@@ -72,7 +72,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 ovmf acl
-          sudo setfacl -m "u:$USER:rw" /dev/kvm
 
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         if: ${{ !inputs.live_test }}

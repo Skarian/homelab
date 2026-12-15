@@ -17,6 +17,9 @@ boot_test_host() {
   progress "Enrollment open, starting QEMU as $(id -u):$(id -g)"
   truncate -s 64G "$work/os-$1.raw"
   cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$work/vars.fd"
+  # The runner can lose its KVM grant between the original and replacement boots.
+  sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+  getfacl -p /dev/kvm
   qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu host -smp 3 -m 5G -display none \
     -global driver=cfi.pflash01,property=secure,value=on \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
