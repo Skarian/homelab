@@ -5,7 +5,7 @@ nodes:
   count: 1
   defaults:
     cpus: 2
-    memory: 4G
+    memory: 6G
     nested: true
     rootDisk:
       size: 64G

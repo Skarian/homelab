@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # This node contains only disposable test workloads and SSH public keys.
 qm list
+free -h
+cat /proc/pressure/{memory,io}
 df -h
 pvesh get /nodes/pve1/tasks --output-format json |
   python3 -c 'import json,sys; [print(t["upid"]) for t in json.load(sys.stdin) if t.get("id") == "100"]' |
@@ -14,6 +16,6 @@ for config in /etc/pve/qemu-server/*.conf; do
     pvesh get "/nodes/pve1/qemu/$vmid/status/current" --output-format json |
       python3 -c 'import json,sys; s=json.load(sys.stdin); print({k:s.get(k) for k in ("vmid","name","status","qmpstatus","uptime","mem","maxmem","cpu","diskread","diskwrite")})'
     qm guest cmd "$vmid" network-get-interfaces
-    qm guest exec "$vmid" -- sh -c 'cloud-init status --long; ip address; systemctl status qemu-guest-agent; tail -80 /var/log/cloud-init-output.log'
+    qm guest exec "$vmid" -- sh -c 'free -h; cat /proc/pressure/memory /proc/pressure/io; cloud-init status --long; ip address; systemctl status qemu-guest-agent; tail -80 /var/log/cloud-init-output.log'
   fi
 done
