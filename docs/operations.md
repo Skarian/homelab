@@ -71,8 +71,10 @@ This path does not exercise the physical Worker's long-lived dispatch credential
 
 The test removes its guest and Drive folder on success. Each runner cleans up
 its R2 exports and local VM on exit. A separate job removes the trial DNS record
-and Worker after the hosting job ends, even on failure. After interruption, inspect the run's
-`probe-…` Drive folder and `testing/terraform.tfstate` in R2 before retrying. The test
+and Worker after the hosting job ends, even on failure. Rerunning cleanup covers
+all attempts of the same run. Both generations share the trial's own R2 state,
+removed after the final guest is destroyed. After interruption, inspect the run's
+`probe-…` Drive folder and `testing/probe-<run>-<attempt>/terraform.tfstate` in R2. The test
 shares provider permissions with production. Only run trusted code here.
 
 For the physical lab, open enrollment once after the initial Worker deployment.

@@ -74,7 +74,7 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
   if [[ -z ${LIVE_TEST:-} ]]; then
     mkdir "$TF_DIR"
     cp terraform/{backend,main,provider,versions}.tf "$TF_DIR/"
-    export TF_CLI_ARGS_init=-backend-config=key=testing/terraform.tfstate
+    export TF_CLI_ARGS_init="-backend-config=key=testing/$TEST_HOST/terraform.tfstate"
     jq -n --arg host "$TEST_HOST" '{node_name: $host}' > "$TF_DIR/deployment.auto.tfvars.json"
     progress "Deploying $TEST_HOST from the enrollment callback"
     if [[ ${TRIAL_PASS:-} == interrupt ]]; then
