@@ -50,6 +50,10 @@ echo "[127.0.0.1]:$port $(cut -d' ' -f1,2 "$workdir/impostor.pub")" > "$workdir/
 grep 'Host key verification failed' "$workdir/ssh.err"
 echo '::endgroup::'
 
+# A newly enrolled host can have no guests and no resource_changes in its plan.
+TF_VAR_guests='{}' "$repo/scripts/deploy.sh"
+terraform -chdir="$TF_DIR" output -json guests | jq -e '. == {}'
+
 # Record the guest's serial console; the workflow prints it only if a step fails.
 proxbase cp "$fixture/serial-console.py" trial:pve1:/tmp/serial-console.py
 proxbase ssh trial pve1 -- python3 /tmp/serial-console.py > "$workdir/guest-console.log" 2>&1 &

@@ -41,12 +41,12 @@ if [[ ${TRIAL_PASS:-} == resume ]]; then
     jq -e --argjson guests "$(terraform output -json guests)" '
       . as $vms | all($guests | to_entries[]; . as $g |
         [$vms[] | select(.name == $g.key) | .vmid] == [($g.value.id | tonumber)])'
-  jq -e 'all(.resource_changes[] | select(.type == "proxmox_virtual_environment_vm");
+  jq -e 'all((.resource_changes // [])[] | select(.type == "proxmox_virtual_environment_vm");
     .change.actions == ["no-op"])' "$work/plan.json"
 fi
 # Deleting or replacing a resource can destroy data, so it must be allowed explicitly.
 jq -e --arg allowed "${ALLOW_DELETE:-}" '
-  [.resource_changes[] | select(.change.actions | index("delete")) | .address]
+  [(.resource_changes // [])[] | select(.change.actions | index("delete")) | .address]
   - ($allowed | split(" ")) | if length > 0 then error("plan deletes \(.)") else true end' "$work/plan.json"
 progress "Applying guest changes on $HOMELAB_NODE"
 terraform apply -input=false -no-color "$work/plan"
