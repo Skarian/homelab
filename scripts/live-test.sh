@@ -102,7 +102,7 @@ verify_test_guest() {
   local record=$TEST_HOST version
   check() {
     ssh -F "$work/ssh_config" -o "HostName=app.$TEST_HOST.$DOMAIN" "$TEST_HOST" \
-      python3 - probe.internal "$1" "$record" "$2" < proxmox/tests/proxbase/check-app.py
+      python3 - '"$(homelab-ip probe)"' "$1" "$record" "$2" < proxmox/tests/proxbase/check-app.py
   }
   destroy_guest() (
     progress "Destroying the disposable guest on $TEST_HOST"
