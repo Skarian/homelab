@@ -15,7 +15,7 @@ curl() {
   case "$*" in
     *install.sh*) echo 'echo "401 Unauthorized" >&2; exit 100' > install.sh ;;
     */enroll/*) cat >> "$tmp/events" ;;
-    *dns_records\?*) echo '{"result":[{"id":"owned","name":"probe-123-1.example.org","comment":"probe-123-1.example.org"},{"id":"other","name":"probe-123-1.example.org"}]}' ;;
+    *dns_records\?*) echo '{"result":[{"id":"owned","name":"probe-123-1.example.org","comment":"probe-123-1.example.org"},{"id":"app","name":"app.probe-123-1.example.org","comment":"app.probe-123-1.example.org"},{"id":"other","name":"probe-123-1.example.org"}]}' ;;
     *DELETE*) echo "$*" >> "$tmp/deleted"; printf 204 ;;
     *) return 1 ;;
   esac
@@ -33,4 +33,5 @@ jq -se 'map(.phase) == ["download","install","install"] and last.code == 100 and
 bash scripts/cleanup-trial.sh 123-1
 grep -q 'dns_records/owned ' "$tmp/deleted"
 grep -q 'scripts/enroll-test-123-1 ' "$tmp/deleted"
-test "$(wc -l < "$tmp/deleted")" = 2
+grep -q 'dns_records/app ' "$tmp/deleted"
+test "$(wc -l < "$tmp/deleted")" = 3

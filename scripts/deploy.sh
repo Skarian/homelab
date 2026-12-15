@@ -82,12 +82,12 @@ done 3< "$work/guests.tsv"
 cat "$HOMELAB_SSH_CONFIG" >> "$work/guest-ssh-config"
 export ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config"
 failed=()
-while read -r name _ _ app <&3; do
+while read -r name _ ip app <&3; do
   printf '[app]\n%s\n' "$name" > "$work/apps.ini"
   progress "Configuring ${app:-standalone VM} on $name"
   if [[ $app == probe-stopped ]]; then
     progress "Stopping the probe and taking its final backup on $HOMELAB_NODE"
-    ssh -F "$work/guest-ssh-config" probe 'sudo bash -se' <<'STOP'
+    ssh -F "$work/guest-ssh-config" probe 'sudo bash -se' <<'STOP' &&
 for unit in homelab-probe.service homelab-backup.timer; do
   if [[ -f /etc/systemd/system/$unit ]]; then systemctl disable --now "$unit"; fi
 done
@@ -100,8 +100,11 @@ fi
 # Preserve the old copy, but never let it satisfy the next restore's creates check.
 mv -T homelab-probe "homelab-probe.retired-$(date +%s)"
 STOP
+    node "sed -i '/ # homelab-probe$/d' /etc/hosts"
   elif [[ $app == probe ]]; then
-    ansible-playbook -i "$work/apps.ini" "$repo/apps/probe/app.yml" "$@"
+    ansible-playbook -i "$work/apps.ini" "$repo/apps/probe/app.yml" "$@" &&
+      echo "$ip probe.internal # homelab-probe" |
+      node "sed -i '/ # homelab-probe$/d' /etc/hosts && cat >> /etc/hosts && curl -fsS http://probe.internal:8080/ >/dev/null"
   else
     ansible-playbook -i "$work/apps.ini" "$repo/apps/compose.yml" -e "stack=$app"
   fi || failed+=("$name")

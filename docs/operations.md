@@ -191,10 +191,17 @@ the VM and moves the old data aside to `/var/lib/homelab-probe.retired-<timestam
 These copies use disk space until removed manually. If the source fails,
 the destination waits.
 
+For an admin check over Tailscale, run
+`ssh root@app.probe.skaria.cloud curl -fsS http://probe.internal:8080/`.
+DNS switches after the whole destination deploy passes, including the HTTP check.
+Allow for downtime and 60 seconds of DNS caching. Verify the new SSH key
+against the destination's enrollment record. Redeploy if the guest IP changes.
+Retiring the last writer leaves the DNS record pointing at its former host.
+
 To roll back, swap the two app values in another PR. The returning host
 restores from Drive, including writes accepted on the destination. If the
 destination never restored a database, stopping it skips the final backup.
-Do not manually start either service. Client routing is still separate.
+Do not manually start either service.
 An unreachable source blocks the move. The tested disaster recovery path
 is to reinstall the same host at a new generation and restore from Drive.
 

@@ -123,7 +123,10 @@ verify_test_guest() {
   source scripts/pve-token.sh
   guest() { ssh -F "$work/guest-ssh-config" probe "$@"; }
   local record=$TEST_HOST version
-  check() { guest python3 - 127.0.0.1 "$1" "$record" "$2" < proxmox/tests/proxbase/check-app.py; }
+  check() {
+    ssh -F "$work/ssh_config" -o "HostName=app.$TEST_HOST.$DOMAIN" "$TEST_HOST" \
+      python3 - probe.internal "$1" "$record" "$2" < proxmox/tests/proxbase/check-app.py
+  }
   destroy_guest() (
     progress "Destroying the disposable guest on $TEST_HOST"
     pve_token "$TEST_HOST"

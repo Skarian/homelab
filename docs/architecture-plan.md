@@ -592,8 +592,13 @@ restored that record and a file. The source service was inactive at verification
 [Host loss between backups](https://github.com/Skarian/homelab/actions/runs/49549644839)
 passed in 590 seconds on `10e7151`. The replacement recovered the Drive
 snapshot and lost the one database update and one file edit made afterward.
-It used the same virtual NIC. Still prove a PR-driven move with the same
-client address and a single writer throughout cutover.
+It used the same virtual NIC. [Per-host state recovery](https://github.com/Skarian/homelab/actions/runs/49563188692)
+passed in 613 seconds on `4f6ac39`, including DNS and Worker cleanup.
+
+[Round trip](https://github.com/Skarian/homelab/actions/runs/49563183518/job/152608223553)
+on `6a7f644` restored later writes back on the original host. This used
+two Proxmox fixtures and copied the test backup between them. Still prove
+a PR-driven move through the same SSH address with one writer throughout.
 
 ### 5. Prove Factory and rehearse the whole sequence
 
