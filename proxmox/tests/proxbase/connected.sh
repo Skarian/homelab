@@ -132,7 +132,7 @@ tokens_gone
 }
 
 isolation() {
-  local id host peer boot_id
+  local id host peer boot_id restarted name
   read -r id peer < <(terraform -chdir="$TF_DIR" output -json guests | jq -r '[.web.id,.probe.ip] | @tsv')
   host=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
   # Compare the same listening services before and after filtering, even as guest root.
@@ -176,11 +176,15 @@ NODE
   boot_id=$(node cat /proc/sys/kernel/random/boot_id)
   proxbase stop trial
   proxbase start trial
-  test "$(node cat /proc/sys/kernel/random/boot_id)" != "$boot_id"
+  until restarted=$(node cat /proc/sys/kernel/random/boot_id); do sleep 2; done
+  test "$restarted" != "$boot_id"
   node 'systemctl is-system-running --wait; systemctl is-active pve-guests.service'
-  node qm status "$id" | grep -Fx 'status: running'
-  until node qm guest cmd "$id" ping >/dev/null 2>&1; do sleep 2; done
-  node qm guest exec "$id" -- systemctl is-system-running --wait
+  while read -r name id _ <&3; do
+    echo "Waiting for SSH and port 8080 on $name (VM $id)"
+    node qm status "$id" | grep -Fx 'status: running'
+    until node qm guest exec "$id" -- bash -c "'systemctl is-active --quiet ssh && : </dev/tcp/127.0.0.1/8080'" |
+      jq -e '.exitcode == 0' >/dev/null; do sleep 2; done
+  done 3< "$workdir/guests.tsv"
   check_files
   connections filtered || { node pve-firewall status; return 1; }
   echo 'PASS: host restart preserved guest data, SSH in and probe HTTP out, management and peer SSH timed out'

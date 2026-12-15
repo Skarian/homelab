@@ -16,7 +16,11 @@ provider 0.91.0. It needs no repository secrets and never reaches the lab.
    endpoint name is not in the certificate.
 4. A second deployment must report no host or Terraform changes; app v2 reads the
    same record after its restart.
-5. Terraform destroys the VM. After each step, no API token remains.
+5. Replace the probe VM and restore its database and file from a test backup.
+6. On PRs, restore a Compose guest on additional storage. Restart the disposable
+   host and check guest auto-start, both apps' data and the web VM's firewall.
+   A manual run with `move` instead tests a round trip between independent hosts.
+7. Terraform destroys the guests. The test checks that no API token remains.
 
 Failed runs print the guest boot console and Proxmox diagnostics. There are no custom
 boot deadlines or step timeouts; GitHub's job limit applies.
