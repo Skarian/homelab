@@ -581,6 +581,11 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   The marker server returned 404 for the same path. [Recovery and cleanup](https://github.com/Skarian/homelab/actions/runs/49536684200)
   passed on `107567b`. Still test a permanent hostname and admin isolation
   from an independent network.
+- [Private recovery](https://github.com/Skarian/homelab/actions/runs/49636788748/job/152872544321)
+  took 874 seconds on `64bd34d`. The same SSH alias reached the replacement
+  and the restored Drive record. Cleanup removed both DNS records and the Worker.
+  The separate [public check](https://github.com/Skarian/homelab/actions/runs/49636788748/job/152872544519)
+  failed with NXDOMAIN for the temporary tunnel name.
 
 ### 4. Prove a move between two hosts
 
@@ -612,7 +617,9 @@ a PR-driven move through the same SSH address with one writer throughout.
   passed on `4ae37b7` after an earlier guest kernel panic. Both VMs started
   automatically and kept their data. The fixture refreshed changed DHCP
   addresses in SSH, the probe alias and the allow rule before checking access.
-  Automatic production lease handling and real model access remain open.
+  [Dynamic lookup](https://github.com/Skarian/homelab/actions/runs/49637264457/job/152874220423)
+  passed on `5bc15c3`. The probe now looks up its current IP on demand.
+  Automatic firewall updates and real model access remain open.
 - A real release from the separate Factory repo must open a digest update in
   Home Lab. Merge it, launch a sandboxed agent, reach an approved model, then
   roll back. A sample artifact proves only the delivery mechanism.

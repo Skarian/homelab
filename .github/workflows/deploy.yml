@@ -128,14 +128,19 @@ jobs:
           trap 'docker rm -f ${tunnel:-} "$origin" >/dev/null' EXIT
           tunnel=$(docker run -d --network "container:$origin" \
             cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254 \
-            tunnel --no-autoupdate --url http://127.0.0.1:8080)
-          until url=$(docker logs "$tunnel" 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | grep -v '^https://api\.'); do
-            if [[ $(docker inspect -f '{{.State.Running}}' "$tunnel") != true ]]; then docker logs "$tunnel"; exit 1; fi
-            sleep 1
+            tunnel --no-autoupdate --metrics 127.0.0.1:2000 --url http://127.0.0.1:8080)
+          trap 'docker logs "$tunnel" 2>&1 | tail -20' ERR
+          retries=6
+          attempt=0
+          until docker exec "$origin" wget -qO /dev/null http://127.0.0.1:2000/ready; do
+            [[ $(docker inspect -f '{{.State.Running}}' "$tunnel") == true ]]
+            (( attempt < retries )) || { echo 'Tunnel did not connect'; false; }
+            sleep "$((1 << attempt++))"
           done
+          url=$(docker logs "$tunnel" 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | grep -v '^https://api\.')
           echo "Checking public marker at $url"
           bash scripts/wait-dns.sh "${url#https://}"
-          curl -fsS --retry 6 --retry-all-errors "$url/" | grep -Fx "$GITHUB_RUN_ID"
+          curl -fsS --retry "$retries" --retry-all-errors "$url/" | grep -Fx "$GITHUB_RUN_ID"
           code=$(curl -sS -o /dev/null -w '%{http_code}' "$url/api2/json/access/domains")
           echo "Public marker verified and Proxmox path returned $code"
           test "$code" = 404

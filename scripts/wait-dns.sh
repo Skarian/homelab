@@ -15,6 +15,9 @@ echo "Waiting for $name (record TTL ${ttl}s, remaining negative cache ${negative
 until ready; do
   if (( SECONDS >= deadline )); then
     echo "$name resolved to ${resolved:-no address}, expected ${expected:-an IPv4 address}" >&2
+    dig +noall +comments +answer +authority "$name" A || true
+    curl -fsS -H 'accept: application/dns-json' --get --data-urlencode "name=$name" https://cloudflare-dns.com/dns-query |
+      jq '{Status, Answer, Authority}' || true
     exit 1
   fi
   sleep 2
