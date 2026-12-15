@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Standalone hosts only. Never adopt a disk just because it has no partition table.
+# Privileged development containers can see the host's block devices.
 set -euo pipefail
+[[ $(systemd-detect-virt --container) == none ]] || exit 0
 while read -r disk type ro removable; do
   [[ $type == disk && $ro$removable == 00 ]] || continue
   case $(readlink -f "/sys/class/block/${disk##*/}/device") in
@@ -30,7 +31,7 @@ while read -r disk type ro removable; do
   mountpoint -q "$path" || mount "$path"
   [[ $(findmnt -n -o UUID -M "$path") == "$uuid" ]]
   if ! grep -Fxq "dir: $id" /etc/pve/storage.cfg; then
-    pvesm add dir "$id" --path "$path" --is_mountpoint 1 --content images,rootdir
+    pvesm add dir "$id" --nodes "$(hostname -s)" --path "$path" --is_mountpoint 1 --content images,rootdir
     echo "Added $id"
   fi
 done < <(lsblk -dnpo NAME,TYPE,RO,RM)

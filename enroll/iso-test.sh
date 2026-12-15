@@ -149,14 +149,15 @@ storage
 storage
 on 2221 "$vm/known_hosts" 'set -e
   test "$(grep -c "^UUID=.* /mnt/pve/data-" /etc/fstab)" = 2
-  test "$(pvesm status | grep -c "^data-.*active")" = 2
+  test "$(pvesm status | grep -c "^data-.*[[:space:]]active[[:space:]]")" = 2
   grep -Fx persistent /mnt/pve/data-*/marker'
 for disk in large tie-nvme tie-sata usb-data; do
   [[ $disk == "$chosen" ]] || test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
 done
 echo 'PASS: blank disks added once, existing data preserved across device reordering'
 # Run only the selector against the new disk layout, without starting an install.
-sed 's|^answer=.*|answer=\x27filter.DEVNAME = "__OS_DISK__"\x27|' src/select-disk.sh |
-  on 2221 "$vm/known_hosts" sh -s | grep -E '^filter.DEVNAME = "/dev/(nvme[0-9]+n1|sd[a-z])"$'
+target=$(sed 's|^answer=.*|answer=\x27filter.DEVNAME = "__OS_DISK__"\x27|' src/select-disk.sh |
+  on 2221 "$vm/known_hosts" sh -s | cut -d'"' -f2)
+test "$(on 2221 "$vm/known_hosts" lsblk -dno SERIAL "$target")" = "$selected"
 if grep 'refused enroll-test' "$work/worker.log"; then exit 1; fi
 echo '::endgroup::'

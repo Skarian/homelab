@@ -146,11 +146,12 @@ key logs in as root.
 
 ## Additional storage
 
-On standalone hosts, bootstrap checks unpartitioned internal disks after installation.
+Bootstrap skips containers and checks unpartitioned internal disks after installation.
 It reads a candidate end to end before formatting it. Large blank drives can take
 hours. A nonzero byte or read error leaves the disk alone. The script creates a
-separate ext4 filesystem per blank disk and registers it as `data-<UUID>` for VM
-and container disks. It does not move existing guests or provide redundancy.
+separate ext4 filesystem per blank disk and registers it as `data-<UUID>` on its
+owning node. Existing guests stay in place. Large scans can exceed the runner's
+job limit. The disks are independent and provide no redundancy.
 
 Reserve the label `homelab-data` for these filesystems. Bootstrap remounts them
 by UUID after reinstall. Rebuild the USB before using this feature. Older images
