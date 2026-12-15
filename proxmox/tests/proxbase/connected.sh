@@ -6,7 +6,7 @@ fixture=$repo/proxmox/tests/proxbase
 source "$repo/scripts/pve-token.sh"
 node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 tokens_gone() { node pveum user token list terraform@pve --output-format json | jq -e 'length == 0'; }
-check_app() { node python3 - probe.internal "$@" < "$fixture/check-app.py"; }
+check_app() { node python3 - '"$(homelab-ip probe)"' "$@" < "$fixture/check-app.py"; }
 
 # Trust comes from the fixture: Proxbase pins each node's host key when it installs it
 # and exports the cluster CA over that verified connection.
@@ -185,14 +185,11 @@ NODE
     until node qm guest exec "$vm" -- bash -c "'systemctl is-active --quiet ssh && : </dev/tcp/127.0.0.1/8080'" |
       jq -e '.exitcode == 0' >/dev/null; do sleep 2; done
     # Proxbase resets its DHCP pool on start. Keep SSH pins and refresh only the addresses.
-    ip=$(node qm guest exec "$vm" -- ip -j -4 route get "$host" |
-      jq -er '."out-data" | fromjson | .[0].prefsrc')
-    [[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+    ip=$(node homelab-ip "$name")
     echo "$name now reaches the host from $ip"
     sed -i "/^Host $name$/,+1 s/HostName .*/HostName $ip/" "$workdir/guest-ssh-config"
     if [[ $name == probe && $peer != "$ip" ]]; then
       peer=$ip
-      node "sed -i 's/^.* probe.internal # homelab-probe$/$peer probe.internal # homelab-probe/' /etc/hosts"
       node pvesh set "/nodes/pve1/qemu/$id/firewall/rules/1" --dest "$peer"
     fi
   done 3< "$workdir/guests.tsv"

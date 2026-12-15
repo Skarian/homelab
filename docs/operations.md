@@ -191,10 +191,12 @@ These copies use disk space until removed manually. If the source fails,
 the destination waits.
 
 For an admin check over Tailscale, run
-`ssh root@app.probe.skaria.cloud curl -fsS http://probe.internal:8080/`.
+`ssh root@app.probe.skaria.cloud 'curl -fsS "http://$(homelab-ip probe):8080/"'`.
+The node asks the guest agent for its current IPv4 address on each check.
 DNS switches after the whole destination deploy passes, including the HTTP check.
 Allow for downtime and 60 seconds of DNS caching. Verify the new SSH key
-against the destination's enrollment record. Redeploy if the guest IP changes.
+against the destination's enrollment record. A changed guest lease still
+requires refreshing any IP-based firewall rules and runner SSH config.
 Retiring the last writer leaves the DNS record pointing at its former host.
 
 To roll back, swap the two app values in another PR. The returning host

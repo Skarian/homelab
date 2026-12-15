@@ -10,6 +10,12 @@
     vm_storage: "{{ lookup('env', 'PVE_VM_STORAGE') or 'local-lvm' }}"
 
   tasks:
+    - name: Resolve current guest addresses through the guest agent
+      ansible.builtin.copy:
+        src: ../guest-ip.sh
+        dest: /usr/local/bin/homelab-ip
+        mode: "0755"
+
     - name: Register blank internal disks and remount previously managed storage
       ansible.builtin.script: ../storage.sh
       register: storage
