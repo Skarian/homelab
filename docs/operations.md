@@ -57,8 +57,15 @@ temporary GitHub token to dispatch a second run on main with the trial ID.
 Follow the deployment link in the hosting job. The first deployment runner
 stops after Terraform applies and releases its lock. A fresh runner compares
 the VM ID in R2 with Proxmox and requires a no-change VM plan before resuming.
-It backs up to Drive and checks both the database record and a file after
-replacing the guest. This tests a stop between stages, not a crash mid-write.
+This tests a stop between stages, not a crash mid-write.
+
+After the first Drive backup, the trial saves verified enrollment to R2,
+stops the virtual Proxmox host and discards its disk. It clears the trial
+Worker records, restores them closed and checks that replaying the original
+install request is refused after reopening. The trial then publishes generation
+2 and boots the same installer on a blank disk with the same virtual NIC.
+The replacement must read the trial ID from SQLite and a file restored from
+Drive. The hosting job reports elapsed recovery time.
 The host waits for both a successful run and a verified enrollment record.
 This path does not exercise the physical Worker's long-lived dispatch credential.
 
