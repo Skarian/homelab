@@ -64,7 +64,7 @@ export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:80
 jq -n --arg path "${TEST_HOST:-homelab}/probe" \
   '{backup_repository: ("rclone:gdrive:" + $path), backup_password: env.RESTIC_PASSWORD, rclone_config: env.RCLONE_DRIVE_CONFIG}' > "$work/backup.json"
 status=0
-"$repo/scripts/deploy.sh" -e "@$work/backup.json" || status=$?
+"$repo/scripts/deploy.sh" -e "@$work/backup.json" -e "initialize_backup=${INITIALIZE_BACKUP:-false}" || status=$?
 failed_stage=$(cat "$work/stage")
 if (( status )); then
   log_event "Deployment failed at $failed_stage (exit $status)"

@@ -184,6 +184,10 @@ Verification describes the last deployment check, not continuous health.
   VMs, then use `state push <snapshot>` and inspect the plan before resuming.
   Rewinding the serial requires an intentional `-force`. Restoring state does
   not restore disks or undo completed Proxmox operations.
-- **Application data:** restic snapshots, restored automatically into a guest without data.
-  The wrong-path case still needs a test. Verify the repository and expected
-  snapshot before recovery. The current playbook can initialize an empty repository.
+- **Application data:** a fresh guest restores the latest `probe` snapshot before
+  starting the app. A wrong path, unreadable repository or missing snapshot stops
+  recovery. Check the repository and password before retrying. The snapshot covers
+  SQLite and `/var/lib/homelab-probe/files`.
+- **First install only:** `INITIALIZE_BACKUP=true scripts/deploy-lab.sh` creates a
+  new repository and skips restore. Never use this to retry a failed restore.
+  The live trial sets it only for the initial deployment to its unique Drive path.
