@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # This node contains only disposable test workloads and SSH public keys.
 qm list
+pvesm status
+lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS
 free -h
 cat /proc/pressure/{memory,io}
 df -h
