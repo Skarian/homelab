@@ -61,8 +61,11 @@ node=$(jq -r .node_name "$tf/deployment.auto.tfvars.json")
 cut -f1 "$work/hosts.tsv" | grep -Fxq "$node" || { progress "Waiting for declared application host $node"; exit 0; }
 export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
 export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
-jq --arg path "${TEST_HOST:-homelab}/probe" --arg node "$node" --slurpfile desired "${HOSTS_FILE:-$repo/hosts.json}" '
+generation=$(jq -r --arg h "$node" '.hosts[$h].generation' "$work/records.json")
+token=$(printf '%s' "$DEPLOY_TOKEN:backup:$node:$generation" | sha256sum | cut -d' ' -f1)
+jq --arg token "$token" --arg path "${TEST_HOST:-homelab}/probe" --arg node "$node" --slurpfile desired "${HOSTS_FILE:-$repo/hosts.json}" '
   .hosts[$node] | {
+    backup_url: (env.ENROLL_URL + "/backup/" + $node), backup_token: $token,
     initialize_backup: ($desired[0][$node].initialize_backup == true and .generation == 1 and .state == "joined"),
     backup_repository: ("rclone:gdrive:" + $path), backup_password: env.RESTIC_PASSWORD, rclone_config: env.RCLONE_DRIVE_CONFIG
   }' "$work/records.json" > "$work/backup.json"
@@ -90,6 +93,6 @@ progress "Recording verified hosts"
 echo "| Host | Enrollment | Deployment of \`${commit:0:12}\` |" >> "$report"
 echo "| --- | --- | --- |" >> "$report"
 while IFS=$'\t' read -r name _; do
-  enroll "verified/$name" -X POST --data "{\"commit\":\"$commit\"}" > /dev/null
+  enroll "verified/$name" -X POST --data "$(jq -n --arg commit "$commit" --arg host "$name" '{commit:$commit, backups:($host==env.HOMELAB_NODE)}')" > /dev/null
   echo "| $name | $(jq -r --arg h "$name" '.hosts[$h].state' "$work/records.json") | verified |" >> "$report"
 done < "$work/hosts.tsv"

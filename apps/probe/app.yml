@@ -24,7 +24,7 @@
       block:
         - name: Install backup tools
           ansible.builtin.apt:
-            name: [restic, rclone]
+            name: [restic, rclone, curl]
             update_cache: true
 
         - name: Install backup credentials
@@ -40,6 +40,8 @@
                 RCLONE_CONFIG=/etc/homelab-rclone.conf
             - dest: /etc/homelab-restic-password
               content: "{{ backup_password }}"
+            - dest: /etc/homelab-backup.header
+              content: "Authorization: Bearer {{ backup_token | default('') }}"
             - dest: /etc/homelab-rclone.conf
               content: "{{ rclone_config }}"
             - dest: /etc/homelab-rclone.known_hosts # for SSH-based remotes
@@ -59,6 +61,9 @@
                 EnvironmentFile=/etc/homelab-backup.env
                 ExecStart=/usr/bin/python3 -c "import sqlite3; sqlite3.connect('file:/var/lib/homelab-probe/data.sqlite3?mode=ro', uri=True).backup(sqlite3.connect('/var/backups/probe.sqlite3'))"
                 ExecStart=/usr/bin/restic backup --host probe /var/backups/probe.sqlite3 /var/lib/homelab-probe/files
+                {% if backup_url is defined %}
+                ExecStopPost=-/usr/bin/curl -fsS --max-time 10 -H @/etc/homelab-backup.header --data ${SERVICE_RESULT} {{ backup_url }}
+                {% endif %}
             - dest: /etc/systemd/system/homelab-backup.timer
               content: |
                 [Timer]
