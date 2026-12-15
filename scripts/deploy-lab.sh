@@ -18,10 +18,10 @@ cloudflare() {
     "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/$1" "${@:2}"
 }
 publish_address() {
-  local fqdn=$1 record id
+  local fqdn=$1 address=$2 record id
   record=$(jq -n --arg n "$fqdn" --arg a "$address" '{type: "A", name: $n, content: $a, proxied: false, ttl: 60} + (if env.TEST_HOST or ($n | startswith("app.")) then {comment: $n} else {} end)')
-  id=$(cloudflare "dns_records?type=A&name=$fqdn" | jq -r --arg node "$fqdn" '
-    .result[0] | if (env.TEST_HOST or ($node | startswith("app."))) and .id and .comment != $node then error("Unrelated DNS record") else .id // empty end')
+  id=$(cloudflare "dns_records?type=A&name=$fqdn" | jq -r --argjson record "$record" '
+    .result[0] | if $record.comment and .id and .comment != $record.comment then error("Unrelated DNS record") else .id // empty end')
   cloudflare "dns_records${id:+/$id}" -X "$([[ -n $id ]] && echo PUT || echo POST)" --data "$record" |
     jq -er '.result.id' > /dev/null
 }
@@ -75,7 +75,7 @@ deploy_node() (
   jq -r --arg h "$node" '.hosts[$h].ca' "$records" > "$work/pve-ca.pem"
   printf 'Host %s\n  HostName %s\n  HostKeyAlias %s.%s\n  User root\n' "$node" "$address" "$node" "$domain" > "$work/ssh_config"
   printf '[proxmox]\n%s ansible_host=%s\n' "$node" "$node" > "$work/inventory.ini"
-  publish_address "$node.$domain"
+  publish_address "$node.$domain" "$address"
   printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$work/known_hosts" >> "$work/ssh_config"
   TF_VAR_guests=$(jq -c --arg node "$node" '.[$node].guests // {}' "$desired")
   export TF_VAR_guests
@@ -112,7 +112,7 @@ deploy_node() (
   backups=false
   if [[ $role == probe ]]; then
     progress "Routing app.${TEST_HOST:-probe}.$domain to $node"
-    publish_address "app.${TEST_HOST:-probe}.$domain"
+    publish_address "app.${TEST_HOST:-probe}.$domain" "$address"
     backups=true
   fi
   progress "Recording verified deployment on $node"

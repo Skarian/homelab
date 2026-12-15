@@ -13,6 +13,7 @@ terraform() { echo '{}'; }
 curl() {
   case "$*" in
     */hosts) jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",ca:"ca",state:"joined"})}' records.json.in ;;
+    *dns_records\?*name=app.*) echo "${existing:-null}" | jq '{result:[.]}' ;;
     *dns_records\?*) echo '{"result":[]}' ;;
     *dns_records*) echo "$*" >> dns; echo '{"result":{"id":"fake"}}' ;;
     */verified/*) echo "$*" >> verified ;;
@@ -47,6 +48,10 @@ test "$(wc -l < plans)" = 3
 tail -1 plans | grep probe-stopped
 grep 'Skipping second' summary
 if grep -F app.probe. dns; then exit 1; fi
-success=true bash scripts/deploy-lab.sh
+export success=true
+if existing='{"id":"manual"}' bash scripts/deploy-lab.sh; then exit 1; fi
+if grep -F app.probe. dns; then exit 1; fi
+existing='{"id":"owned","comment":"app.probe.skaria.cloud"}' bash scripts/deploy-lab.sh
+grep -F 'dns_records/owned -X PUT' dns
 grep -F app.probe. dns
 tail -1 verified | grep /verified/second
