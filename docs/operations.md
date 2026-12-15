@@ -69,8 +69,9 @@ Drive. The hosting job reports elapsed recovery time.
 The host waits for both a successful run and a verified enrollment record.
 This path does not exercise the physical Worker's long-lived dispatch credential.
 
-The test removes its guest and Drive folder on success. Exit cleanup targets its
-own DNS record, R2 exports, VM and Worker. After interruption, inspect the run's
+The test removes its guest and Drive folder on success. Each runner cleans up
+its R2 exports and local VM on exit. A separate job removes the trial DNS record
+and Worker after the hosting job ends, even on failure. After interruption, inspect the run's
 `probe-…` Drive folder and `testing/terraform.tfstate` in R2 before retrying. The test
 shares provider permissions with production. Only run trusted code here.
 
@@ -156,8 +157,7 @@ Live trials save the first observed error per phase and exit code in private R2
 under `homelab-recovery/diagnostics/<run-id>-<attempt>/`. On failure the runner
 also tries to save the latest enrollment status, node inventory and guest service
 journals there. These files survive trial cleanup. Delete them after diagnosis.
-A hard stop can prevent final collection. A fallback job can remove the trial
-Worker and marked DNS record from a fresh runner. If the entire workflow stops,
+A hard stop can prevent final collection. If the entire workflow stops,
 run `bash scripts/cleanup-trial.sh RUN_ID-ATTEMPT` with the same Cloudflare
 credentials, account ID, zone ID and DOMAIN. Check Drive and R2 separately.
 

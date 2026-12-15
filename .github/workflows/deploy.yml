@@ -35,8 +35,6 @@ jobs:
       matrix:
         pass: ${{ fromJSON(inputs.trial && '["interrupt","resume"]' || '["deploy"]') }}
     if: github.ref == 'refs/heads/main' && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
-    outputs:
-      cleaned: ${{ steps.run.outputs.cleaned }}
     runs-on: ubuntu-24.04
     environment: production
     env:
@@ -107,7 +105,6 @@ jobs:
           RECOVERY_SSH_KEY: op://${{ env.VAULT }}/recovery/public-key
 
       - name: Publish enrollment and deploy
-        id: run
         env:
           TRIAL_PASS: ${{ matrix.pass }}
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
@@ -115,7 +112,7 @@ jobs:
 
   cleanup:
     needs: deploy
-    if: always() && inputs.live_test && github.ref == 'refs/heads/main' && needs.deploy.outputs.cleaned != 'true'
+    if: always() && inputs.live_test && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: production
     permissions:
@@ -130,7 +127,7 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           CLOUDFLARE_API_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/cloudflare/api-token
-      - name: Recover interrupted trial cleanup
+      - name: Remove trial DNS and Worker from a fresh runner
         env:
           DOMAIN: ${{ vars.LAB_DOMAIN || 'skaria.cloud' }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

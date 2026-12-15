@@ -48,11 +48,8 @@ cleanup() {
         wrangler r2 object delete "$key" --remote || cleanup_status=1
       done < "$work/test-exports"
     fi
-    if [[ -n ${LIVE_TEST:-} ]]; then bash scripts/cleanup-trial.sh "$trial" || cleanup_status=1; fi
-    progress "Trial cleanup exited $cleanup_status"
-    if [[ $cleanup_status == 0 && -n ${GITHUB_OUTPUT:-} ]]; then
-      echo "cleaned=true" >> "$GITHUB_OUTPUT"
-    fi
+    if [[ -n ${LIVE_TEST:-} && -z ${GITHUB_ACTIONS:-} ]]; then bash scripts/cleanup-trial.sh "$trial" || cleanup_status=1; fi
+    progress "Runner cleanup exited $cleanup_status"
   fi
   rm -rf -- "$work"
   exit "$((status != 0 ? status : cleanup_status))"
