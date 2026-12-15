@@ -4,7 +4,7 @@ set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{scripts,enroll/node_modules/.bin}
-cp scripts/{deploy-lab,progress}.sh "$tmp/scripts/"
+cp scripts/{deploy-lab,progress,wait-dns}.sh "$tmp/scripts/"
 cd "$tmp"
 export tmp HOMELAB_WORKDIR=$tmp GITHUB_STEP_SUMMARY=$tmp/summary ENROLL_URL=https://example.invalid DEPLOY_TOKEN=fake
 export CLOUDFLARE_API_TOKEN=fake CLOUDFLARE_ZONE_ID=fake
@@ -30,7 +30,8 @@ curl() {
     */progress*) cat >> events ;;
   esac
 }
-export -f git terraform curl getent
+dig() { echo 'skaria.cloud. 240 IN SOA ns.example.org. admin.example.org. 1 2 3 4 300'; }
+export -f git terraform curl getent dig
 ln -s /bin/true enroll/node_modules/.bin/wrangler
 cat > scripts/deploy.sh <<'EOF'
 #!/usr/bin/env bash
@@ -61,7 +62,8 @@ if grep -F app.probe. dns; then exit 1; fi
 export success=true
 if existing='{"id":"manual"}' bash scripts/deploy-lab.sh; then exit 1; fi
 if grep -F app.probe. dns; then exit 1; fi
-existing='{"id":"owned","comment":"app.probe.skaria.cloud"}' bash scripts/deploy-lab.sh
+existing='{"id":"owned","comment":"app.probe.skaria.cloud"}' bash scripts/deploy-lab.sh > deploy.log
+grep 'remaining negative cache 240s' deploy.log
 grep -F 'dns_records/owned -X PUT' dns
 grep -F app.probe. dns
 test "$(wc -l < lookups)" = 3
