@@ -181,6 +181,20 @@ same name, run `bash scripts/compose-data.sh restore web` before adding `app`
 back. This covers only `/srv/homelab` and requires temporary runner space for
 one archive. Compose backups are manual. Only the probe has scheduled Drive backups.
 
+## Moving the probe
+
+For a planned move, enroll the destination first. In one PR, change the source
+probe's `app` to `probe-stopped` and declare `"probe": {"app": "probe"}` under
+the destination's `guests`. Leave `initialize_backup` off on the destination.
+The source stops its service and timer and takes a final backup. A local
+`/var/lib/homelab-probe/retired` marker prevents repeat backups and stale starts.
+The VM stays in place. If the source fails, the destination waits.
+
+If restoration fails, retry on the destination. Only roll back after confirming
+the destination is offline and took no writes. Remove the source's `retired`
+marker and re-enable its service and timer before restoring its Git declaration.
+Keep the destination stopped. Client routing is still separate.
+
 ## Two-host rehearsal
 
 In **Actions → Proxmox integration → Run workflow**, select **move** to run

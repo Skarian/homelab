@@ -31,7 +31,7 @@ terraform init -input=false -no-color
 progress "Planning guest changes on $HOMELAB_NODE"
 terraform plan -input=false -no-color -out="$work/plan"
 terraform show -json "$work/plan" > "$work/plan.json"
-jq -r '.variables.guests.value[].app | select(. and . != "probe")' "$work/plan.json" |
+jq -r '.variables.guests.value[].app | select(. and . != "probe" and . != "probe-stopped")' "$work/plan.json" |
   while read -r stack; do
     [[ -f $repo/apps/$stack/compose.yml ]] || { echo "Missing apps/$stack/compose.yml"; exit 1; }
   done
@@ -85,7 +85,20 @@ failed=()
 while read -r name _ _ app <&3; do
   printf '[app]\n%s\n' "$name" > "$work/apps.ini"
   progress "Configuring ${app:-standalone VM} on $name"
-  if [[ $app == probe ]]; then
+  if [[ $app == probe-stopped ]]; then
+    progress "Stopping the probe and taking its final backup on $HOMELAB_NODE"
+    ssh -F "$work/guest-ssh-config" probe 'sudo bash -se' <<'STOP'
+systemctl disable --now homelab-probe homelab-backup.timer
+cd /var/lib/homelab-probe
+if [[ ! -f retired ]]; then
+  while [[ $(systemctl show -p ActiveState --value homelab-backup.service) == activating ]]; do sleep 1; done
+  systemctl start homelab-backup.service
+  touch retired
+fi
+STOP
+  elif [[ $app == probe ]]; then
+    ssh -n -F "$work/guest-ssh-config" probe 'test ! -e /var/lib/homelab-probe/retired' || {
+      echo "Cannot start a retired probe from stale data"; exit 1; }
     ansible-playbook -i "$work/apps.ini" "$repo/apps/probe/app.yml" "$@"
   else
     ansible-playbook -i "$work/apps.ini" "$repo/apps/compose.yml" -e "stack=$app"

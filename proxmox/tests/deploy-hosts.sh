@@ -37,6 +37,12 @@ grep -F '"hosts":["first"]' events | grep 'first failed at'
 grep -F 'first failed at' stage
 test "$(wc -l < verified)" = 1
 grep -q '/verified/second' verified
-echo '{"first":{"generation":1,"guests":{"probe":{}}},"second":{"generation":1,"guests":{"probe":{}}}}' > hosts.json
+echo '{"first":{"generation":1,"guests":{"probe":{"app":"probe"}}},"second":{"generation":1,"guests":{"probe":{"app":"probe"}}}}' > hosts.json
 if bash scripts/deploy-lab.sh; then exit 1; fi
 test "$(wc -l < plans)" = 2
+# List the destination first. The source must still run first and block it on failure.
+echo '{"second":{"generation":1,"guests":{"probe":{"app":"probe"}}},"first":{"generation":1,"guests":{"probe":{"app":"probe-stopped"}}}}' > hosts.json
+if bash scripts/deploy-lab.sh; then exit 1; fi
+test "$(wc -l < plans)" = 3
+tail -1 plans | grep probe-stopped
+grep 'Skipping second' summary

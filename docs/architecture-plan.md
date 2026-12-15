@@ -589,9 +589,11 @@ passed on `d7f9eb5`. The destination refused an incomplete backup. The source
 resumed, accepted another write and stopped for a final backup. The destination
 restored that record and a file. The source service was inactive at verification.
 
-Still prove a PR-driven move with the same client address and a single writer
-throughout cutover. Keep A recoverable until B passes. Repeat with a dead source
-using the last off-site backup and report what was lost.
+[Host loss between backups](https://github.com/Skarian/homelab/actions/runs/49549644839)
+passed in 590 seconds on `10e7151`. The replacement recovered the Drive
+snapshot and lost the one database update and one file edit made afterward.
+It used the same virtual NIC. Still prove a PR-driven move with the same
+client address and a single writer throughout cutover.
 
 ### 5. Prove Factory and rehearse the whole sequence
 

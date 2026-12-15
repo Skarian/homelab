@@ -173,7 +173,7 @@ proxbase create target -f "$workdir/target.yml" --pve-version 9.2-1
 local source=$workdir/guest-ssh-config
 stop_writer() {
   echo 'Stopping the writer and taking a final backup'
-  guest 'sudo systemctl disable --now homelab-probe homelab-backup.timer && sudo systemctl start homelab-backup'
+  TF_VAR_guests='{"probe":{"app":"probe-stopped"}}' "$repo/scripts/deploy.sh"
 }
 stop_writer
 (
@@ -189,7 +189,7 @@ stop_writer
   reject_restore
   (
     connect trial
-    guest 'sudo systemctl enable --now homelab-probe homelab-backup.timer'
+    guest 'sudo rm /var/lib/homelab-probe/retired && sudo systemctl enable --now homelab-probe homelab-backup.timer'
     guest 'curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/ >/dev/null'
     check_app v2 "persistent-record-$GITHUB_RUN_ID" read
     echo 'PASS: source resumed after incomplete transfer'

@@ -15,7 +15,7 @@ variable "guests" {
   }))
   default = {}
   validation {
-    condition     = alltrue([for name, vm in var.guests : (name == "probe") == (vm.app == "probe")])
+    condition     = alltrue([for name, vm in var.guests : (name == "probe") == (vm.app == "probe" || vm.app == "probe-stopped")])
     error_message = "Reserve the probe VM and backup repository for the probe application."
   }
   validation {
