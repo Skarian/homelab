@@ -196,17 +196,21 @@ test('daily backup reports are scoped to one installation and preserve the last 
   expect((await report('success')).status).toBe(200)
   expect(await statusPage()).toContain('Backup Succeeded')
   const last = (await (await deploy('GET', '/hosts')).json()).hosts['enroll-test'].backup.lastSuccess
-  await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), store => {
+  const stopReporting = () => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), store => {
     const h = store.kv.get('host:enroll-test')
     h.backup.at = '2000-01-01T00:00:00Z'
     store.kv.put('host:enroll-test', h)
   })
+  await stopReporting()
   expect(await statusPage()).toContain('Backup Overdue')
   await report('exit-code')
   expect(await statusPage()).toContain('Backup Failed · Last success ' + last)
+  await stopReporting()
+  expect(await statusPage()).toContain('Backup Overdue (last attempt failed)')
   await declare({ 'enroll-test': { generation: 2 } })
   await answer()
   expect((await report('success')).status).toBe(401)
+  expect(await statusPage()).not.toContain('Last success')
 })
 
 test('a verified deployment records its commit and retires the generation credential', async () => {

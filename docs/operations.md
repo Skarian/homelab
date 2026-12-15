@@ -176,8 +176,8 @@ Actions link for detailed logs. A hard stop can leave the last stage on screen.
 Verification describes the last deployment check, not continuous health.
 
 The daily backup job reports its result directly to the Worker. A failure keeps
-the last successful time visible. After 48 hours without a report, a pending or
-successful backup shows as overdue. Check `journalctl -u homelab-backup` on
+the last successful time visible. After 48 hours without a report, the page
+shows the backup as overdue and flags any prior failure. Check `journalctl -u homelab-backup` on
 the guest to distinguish a backup failure from a lost report. The guest token
 can report only for that host and install generation.
 

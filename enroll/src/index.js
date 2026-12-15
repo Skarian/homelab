@@ -232,10 +232,9 @@ ordering = "network-online"
   async backup(request, name) {
     const result = await request.text()
     const generation = this.kv.get('host:' + name)?.generation
-    if (!generation || !this.env.DEPLOY_TOKEN ||
-        bearer(request) !== await sha256(`${this.env.DEPLOY_TOKEN}:backup:${name}:${generation}`)) return text('unauthorized', 401)
+    const expected = generation && this.env.DEPLOY_TOKEN && await sha256(`${this.env.DEPLOY_TOKEN}:backup:${name}:${generation}`)
     const host = this.kv.get('host:' + name)
-    if (host?.generation !== generation) return text('superseded', 409)
+    if (!expected || bearer(request) !== expected || host?.generation !== generation) return text('unauthorized', 401)
     const at = new Date().toISOString()
     host.backup = { at, lastSuccess: result === 'success' ? at : host.backup?.lastSuccess, failed: result !== 'success' }
     this.kv.put('host:' + name, host)
@@ -253,7 +252,8 @@ ordering = "network-online"
       const run = d.run || h.run
       const b = h.backup
       const stale = b && Date.parse(b.at) < Date.now() - 2 * 86400000
-      const health = b?.failed ? 'Failed' : stale ? 'Overdue' : b?.lastSuccess ? 'Succeeded' : 'Pending'
+      const health = stale ? (b.failed ? 'Overdue (last attempt failed)' : 'Overdue')
+        : b?.failed ? 'Failed' : b?.lastSuccess ? 'Succeeded' : 'Pending'
       const retry = h.retry && `${h.retry.phase} ×${h.retry.count} (exit ${h.retry.code})`
       return `<h2>${escape(name)}</h2><p>${escape(h.state ?? 'Waiting for USB')} · Last contact ${escape(h.last_seen)}
         <p>Enrollment step ${escape(h.phase)} · Last retry ${escape(retry)}
