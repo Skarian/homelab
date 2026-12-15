@@ -14,7 +14,7 @@ curl() {
   case "$*" in
     */hosts) jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",ca:"ca",state:"joined"})}' records.json.in ;;
     *dns_records\?*) echo '{"result":[]}' ;;
-    *dns_records*) echo '{"result":{"id":"fake"}}' ;;
+    *dns_records*) echo "$*" >> dns; echo '{"result":{"id":"fake"}}' ;;
     */verified/*) echo "$*" >> verified ;;
     */progress*) cat >> events ;;
   esac
@@ -25,7 +25,7 @@ cat > scripts/deploy.sh <<'EOF'
 #!/usr/bin/env bash
 echo "$TF_CLI_ARGS_init $TF_VAR_guests" >> "$tmp/plans"
 touch "$HOMELAB_WORKDIR/guests.tsv"
-[[ $HOMELAB_NODE == second ]]
+[[ $HOMELAB_NODE == second || ${success:-} == true ]]
 EOF
 chmod +x scripts/deploy.sh
 echo '{"first":{"name":"first","generation":1},"second":{"name":"second","generation":1}}' > records.json.in
@@ -46,3 +46,7 @@ if bash scripts/deploy-lab.sh; then exit 1; fi
 test "$(wc -l < plans)" = 3
 tail -1 plans | grep probe-stopped
 grep 'Skipping second' summary
+if grep -F app.probe. dns; then exit 1; fi
+success=true bash scripts/deploy-lab.sh
+grep -F app.probe. dns
+tail -1 verified | grep /verified/second

@@ -6,7 +6,7 @@ fixture=$repo/proxmox/tests/proxbase
 source "$repo/scripts/pve-token.sh"
 node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 tokens_gone() { node pveum user token list terraform@pve --output-format json | jq -e 'length == 0'; }
-check_app() { node python3 - "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .probe.ip)" "$@" < "$fixture/check-app.py"; }
+check_app() { node python3 - probe.internal "$@" < "$fixture/check-app.py"; }
 
 # Trust comes from the fixture: Proxbase pins each node's host key when it installs it
 # and exports the cluster CA over that verified connection.

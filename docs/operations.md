@@ -191,6 +191,14 @@ the VM and moves the old data aside to `/var/lib/homelab-probe.retired-<timestam
 These copies use disk space until removed manually. If the source fails,
 the destination waits.
 
+For an admin check over Tailscale, run
+`ssh root@app.probe.skaria.cloud curl -fsS http://probe.internal:8080/`.
+The DNS name points to the active Proxmox host after the HTTP check passes.
+Only that host maps `probe.internal` to the guest in `/etc/hosts`. A guest
+lease change needs another deploy. During a move, allow for downtime and
+a 60-second DNS cache. Verify the new host key against the destination's
+enrollment record before trusting it. This adds no public HTTP listener.
+
 To roll back, swap the two app values in another PR. The returning host
 restores from Drive, including writes accepted on the destination. If the
 destination never restored a database, stopping it skips the final backup.
