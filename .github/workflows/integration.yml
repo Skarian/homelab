@@ -86,6 +86,14 @@ jobs:
       - name: Collect Proxmox diagnostics on failure
         if: failure()
         run: |
+          for dir in "$RUNNER_TEMP"/homelab-*; do
+            [[ -s "$dir/guests.tsv" ]] || continue
+            while read -r name _; do
+              echo "Checking SSH to $name in $dir"
+              ssh -n -F "$dir/guest-ssh-config" -o BatchMode=yes "$name" \
+                'sudo journalctl -b -u ssh -n 12 --no-pager' || true
+            done < "$dir/guests.tsv"
+          done
           if [[ -f "$RUNNER_TEMP/homelab-trial/guest-console.log" ]]; then
             cat "$RUNNER_TEMP/homelab-trial/guest-console.log"
           fi
