@@ -1,7 +1,6 @@
 terraform {
   backend "s3" {
     bucket                      = "homelab-state"
-    key                         = "production/terraform.tfstate"
     region                      = "auto"
     use_lockfile                = true
     skip_credentials_validation = true

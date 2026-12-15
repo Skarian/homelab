@@ -16,6 +16,7 @@ export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=$1-pve
 export HOMELAB_SSH_CONFIG=$workdir/ssh_config HOMELAB_INVENTORY=$workdir/inventory.ini
 export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
 export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local
+export TF_VAR_guests='{"probe":{"app":"probe"}}'
 mkdir -p "$workdir"
 proxbase env "$1" --format json > "$workdir/proxbase.json"
 export TF_VAR_pve_endpoint

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Exercise production host selection without provider access.
+set -eu
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp"/{scripts,enroll/node_modules/.bin}
+cp scripts/{deploy-lab,progress}.sh "$tmp/scripts/"
+cd "$tmp"
+export tmp HOMELAB_WORKDIR=$tmp GITHUB_STEP_SUMMARY=$tmp/summary ENROLL_URL=https://example.invalid DEPLOY_TOKEN=fake
+export CLOUDFLARE_API_TOKEN=fake CLOUDFLARE_ZONE_ID=fake
+git() { echo test-commit; }
+terraform() { echo '{}'; }
+curl() {
+  case "$*" in
+    */hosts) jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",ca:"ca",state:"joined"})}' records.json.in ;;
+    *dns_records\?*) echo '{"result":[]}' ;;
+    *dns_records*) echo '{"result":{"id":"fake"}}' ;;
+    */verified/*) echo "$*" >> verified ;;
+    */progress*) cat >> events ;;
+  esac
+}
+export -f git terraform curl
+ln -s /bin/true enroll/node_modules/.bin/wrangler
+cat > scripts/deploy.sh <<'EOF'
+#!/usr/bin/env bash
+echo "$TF_CLI_ARGS_init $TF_VAR_guests" >> "$tmp/plans"
+touch "$HOMELAB_WORKDIR/guests.tsv"
+[[ $HOMELAB_NODE == second ]]
+EOF
+chmod +x scripts/deploy.sh
+echo '{"first":{"name":"first","generation":1},"second":{"name":"second","generation":1}}' > records.json.in
+echo '{"first":{"generation":1},"second":{"generation":1,"guests":{"web":{"app":"web"}}}}' > hosts.json
+if bash scripts/deploy-lab.sh; then exit 1; fi
+grep -Fx -- '-backend-config=key=production/first/terraform.tfstate {}' plans
+grep -Fx -- '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}' plans
+grep -F '"hosts":["first"]' events | grep 'first failed at'
+grep -F 'first failed at' stage
+test "$(wc -l < verified)" = 1
+grep -q '/verified/second' verified
+echo '{"first":{"generation":1,"guests":{"probe":{}}},"second":{"generation":1,"guests":{"probe":{}}}}' > hosts.json
+if bash scripts/deploy-lab.sh; then exit 1; fi
+test "$(wc -l < plans)" = 2

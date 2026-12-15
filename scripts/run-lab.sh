@@ -22,17 +22,19 @@ cleanup() {
   set +e
   log_event "Deployment exited $status at $(cat "$work/stage")"
   if (( status != 0 )); then
-    if [[ -s $work/guest-ssh-config ]]; then
-      ssh -F "$work/guest-ssh-config" -o BatchMode=yes probe \
-        'sudo journalctl -b -u homelab-probe -u homelab-backup -n 80 --no-pager' > "$work/guest.log"
-    fi
-    if [[ -s $work/ssh_config && -s $work/hosts.tsv && -s $work/known_hosts ]]; then
-      while read -r host _; do
+    [[ ! -s $work/hosts.tsv ]] || while read -r host _; do
+      dir=$work/nodes/$host
+      [[ -z ${TEST_HOST:-} ]] || dir=$work
+      if [[ -s $dir/guest-ssh-config ]] && grep -Fxq 'Host probe' "$dir/guest-ssh-config"; then
+        ssh -n -F "$dir/guest-ssh-config" -o BatchMode=yes probe \
+          'sudo journalctl -b -u homelab-probe -u homelab-backup -n 80 --no-pager' >> "$work/guest.log"
+      fi
+      if [[ -s $dir/ssh_config && -s $dir/known_hosts ]]; then
         echo "$host" >> "$work/nodes.log"
-        ssh -n -F "$work/ssh_config" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$work/known_hosts" "$host" \
+        ssh -n -F "$dir/ssh_config" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" "$host" \
           'systemctl --failed --no-pager; pvesm status; qm list; journalctl -b -u homelab-enroll -n 40 --no-pager' >> "$work/nodes.log"
-      done < "$work/hosts.tsv"
-    fi
+      fi
+    done < "$work/hosts.tsv"
     for file in "$work"/{enrollment,guest,nodes}.log; do
       if [[ -s $file ]]; then evidence "$file"; fi
     done
@@ -70,12 +72,11 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
   if [[ -z ${LIVE_TEST:-} ]]; then
     generation=$(trial_api hosts | jq -er --arg h "$TEST_HOST" '.hosts[$h].generation')
   fi
-  jq -n --arg host "$TEST_HOST" --argjson g "$generation" '{($host): {generation: $g, initialize_backup: true}}' > "$HOSTS_FILE"
+  jq -n --arg host "$TEST_HOST" --argjson g "$generation" '{($host): {generation: $g, guests: {probe: {app: "probe"}}, initialize_backup: true}}' > "$HOSTS_FILE"
   if [[ -z ${LIVE_TEST:-} ]]; then
     mkdir "$TF_DIR"
     cp terraform/{backend,main,provider,versions}.tf "$TF_DIR/"
     export TF_CLI_ARGS_init="-backend-config=key=testing/$TEST_HOST/terraform.tfstate"
-    jq -n --arg host "$TEST_HOST" '{node_name: $host}' > "$TF_DIR/deployment.auto.tfvars.json"
     progress "Deploying $TEST_HOST from the enrollment callback"
     if [[ ${TRIAL_PASS:-} == interrupt ]]; then
       scripts/deploy-lab.sh && exit 1
