@@ -30,12 +30,24 @@ progress "Initializing Terraform state for $HOMELAB_NODE"
 terraform init -input=false -no-color
 progress "Planning guest changes on $HOMELAB_NODE"
 terraform plan -input=false -no-color -out="$work/plan"
+if [[ ${TRIAL_PASS:-} == resume ]]; then
+  progress "Checking that R2 and Proxmox agree before resuming"
+  node pvesh get /cluster/resources --type vm --output-format json |
+    jq -e --argjson guest "$(terraform output -json guest)" '
+      [.[] | select(.name == $guest.name) | .vmid] == [($guest.id | tonumber)]'
+  terraform show -json "$work/plan" | jq -e '
+    [.resource_changes[] | select(.type == "proxmox_virtual_environment_vm") | .change.actions] == [["no-op"]]'
+fi
 # Deleting or replacing a resource can destroy data, so it must be allowed explicitly.
 terraform show -json "$work/plan" | jq -e --arg allowed "${ALLOW_DELETE:-}" '
   [.resource_changes[] | select(.change.actions | index("delete")) | .address]
   - ($allowed | split(" ")) | if length > 0 then error("plan deletes \(.)") else true end'
 progress "Applying guest changes on $HOMELAB_NODE"
 terraform apply -input=false -no-color "$work/plan"
+if [[ ${TRIAL_PASS:-} == interrupt ]]; then
+  progress "Simulating interruption after Terraform apply"
+  exit 75
+fi
 
 guest=$(terraform output -json guest)
 id=$(jq -r .id <<<"$guest") name=$(jq -r .name <<<"$guest") ip=$(jq -r .ip <<<"$guest")

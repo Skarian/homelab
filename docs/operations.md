@@ -54,8 +54,11 @@ credentials and an ephemeral `tag:homelab-test` host. The run ID and attempt ide
 store, recovery key, USB token and derived deployment token. The first runner
 hosts QEMU outside the tailnet. On enrollment the Worker uses the hosting job's
 temporary GitHub token to dispatch a second run on main with the trial ID.
-Follow the deployment link in the hosting job. The second runner joins Tailscale,
-deploys the guest, backs up to Drive and checks the record after replacing it.
+Follow the deployment link in the hosting job. The first deployment runner
+stops after Terraform applies and releases its lock. A fresh runner compares
+the VM ID in R2 with Proxmox and requires a no-change VM plan before resuming.
+It backs up to Drive and checks both the database record and a file after
+replacing the guest. This tests a stop between stages, not a crash mid-write.
 The host waits for both a successful run and a verified enrollment record.
 This path does not exercise the physical Worker's long-lived dispatch credential.
 

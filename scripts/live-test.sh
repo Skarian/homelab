@@ -82,7 +82,7 @@ verify_test_guest() {
   guest sudo systemctl start homelab-backup.service
   progress "Backup complete, replacing the guest and restoring $version"
   destroy_guest
-  scripts/deploy.sh -e "@$work/backup.json"
+  scripts/deploy.sh -e "@$work/backup.json" -e initialize_backup=false
   progress "Reading the restored record from $version"
   check "$version" read
   guest "grep -Fx $record /var/lib/homelab-probe/files/marker"
