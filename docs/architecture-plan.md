@@ -532,13 +532,10 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 - Independent dispatch and in-place updates passed (see [build status](#build-status)).
   Verify the production dispatch credential separately. A broken update must
   leave the last good commit visible.
-- Use the existing Worker for a private status page. Show last contact, current
-  stage, retries, requested and verified commits, health and Actions link per host.
-  Check signed-out access is denied. Disconnect the network mid-enrollment,
-  reboot with USB attached and verify recovery without another disk wipe.
-- Test named human SSH, denied access from another identity and LAN recovery
-  with Tailscale stopped. Change the DHCP lease and check host name resolution,
-  Proxmox API and SSH after reboot. Record any LAN requirement before the pilot.
+- The ISO test covers interrupted enrollment, reboot with USB attached and a
+  changed DHCP lease. The live trial now tries a fresh local SSH connection
+  after stopping Tailscale on the replacement host. Confirm this on main.
+  Personal SSH and denial for a second Tailscale identity remain open.
 
 ### 2. Prove recovery without the original runner
 
@@ -585,7 +582,9 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   took 874 seconds on `64bd34d`. The same SSH alias reached the replacement
   and the restored Drive record. Cleanup removed both DNS records and the Worker.
   The separate [public check](https://github.com/Skarian/homelab/actions/runs/49636788748/job/152872544519)
-  failed with NXDOMAIN for the temporary tunnel name.
+  failed with NXDOMAIN for the temporary tunnel name. On `17e092a` the
+  [connector was ready](https://github.com/Skarian/homelab/actions/runs/49650114000/job/152920301664)
+  but both the runner and Cloudflare DNS still reported the name missing.
 
 ### 4. Prove a move between two hosts
 
