@@ -199,19 +199,16 @@ Production stays off. Keep physical installation last, after the virtual rehears
 | 4. External services | Real credentials, R2 and disposable trial | Independent dispatch, merge update, Tailscale join, CI SSH, DNS, Ansible, Terraform, R2 and cleanup | Personal SSH and physical credentials |
 | 5. Factory and data | Sample SQLite app with Restic | [SFTP guest restore](https://github.com/Skarian/homelab/actions/runs/48211863282). Live Drive restore passed on a fresh VM | Factory isolation and release remain open |
 | 6. Physical OptiPlex | Reusable USB design | Virtual only | Recovery key, dispatch, LAN, firmware, real disks and NICs |
-| 7. Stateful move | Not implemented | — | See below |
+| 7. Stateful move | Two-host rehearsal | Rollback and transfer on independent hosts | PR-driven placement and client cutover |
 
 Proxbase findings that still apply: Proxmox 9 replaced `VM.Monitor` with
 `VM.GuestAgent.Audit`; Debian 12's `cloud-init clean --machine-id` breaks boot, so the
 template empties `/etc/machine-id`; the node needs a 64G root disk. The template
 now also drops SSH host keys so each clone's key exists only after it generates one.
 
-Step 7 limits: a second Proxbase node fits the runner's memory, but a Proxmox
-cluster shares VM IDs while the template (VM 9001) and guest disks use node-local
-storage, so the template must become per-node or shared storage must be chosen first.
-That is the pending cluster/storage decision. Until then, backup and restore into a
-guest on another node is the move path; it is proven only on one node. NAS, ARM, and
-GPU work were left alone.
+The move rehearsal uses independent hosts with separate Terraform state.
+Both can use template ID 9001. A cluster would require distinct IDs or a
+shared template.
 
 The [Compose container fixture](../proxmox/dev/compose.yml) remains a local macOS aid.
 
@@ -579,19 +576,22 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 - [Storage placement](https://github.com/Skarian/homelab/actions/runs/49524067699/job/152470907245)
   passed on `605fc9a`. Proxmox reported the web VM's 20 GiB boot disk on
   the newly registered data drive. Stack recreation and VM recovery passed.
-- Verify a private admin endpoint from Tailscale and a disposable public app
-  through Cloudflare Tunnel from outside the tailnet. Check the public route
-  cannot reach the admin endpoint. Remove both test routes.
+- [Access rehearsal](https://github.com/Skarian/homelab/actions/runs/49538281932/job/152520346700)
+  verified the private Proxmox login realms and a public Quick Tunnel marker.
+  The marker server returned 404 for the same path. [Recovery and cleanup](https://github.com/Skarian/homelab/actions/runs/49536684200)
+  passed on `107567b`. Still test a permanent hostname and admin isolation
+  from an independent network.
 
 ### 4. Prove a move between two hosts
 
-Start with planned downtime and independent virtual Proxmox hosts. Try two
-nodes on one runner first. If capacity is insufficient, use two hosting jobs.
-Move a declared workload from A to B by PR. Report stop, final backup, transfer,
-restore, verification and cutover. Interrupt transfer and test rollback. Verify
-only one writer, matching records and files, and the same client address.
-Keep A recoverable until B passes. Repeat with a dead source using the last
-off-site backup and report what was lost. No cluster decision required yet.
+[Two independent hosts on one runner](https://github.com/Skarian/homelab/actions/runs/49537680870/job/152518230661)
+passed on `d7f9eb5`. The destination refused an incomplete backup. The source
+resumed, accepted another write and stopped for a final backup. The destination
+restored that record and a file. The source service was inactive at verification.
+
+Still prove a PR-driven move with the same client address and a single writer
+throughout cutover. Keep A recoverable until B passes. Repeat with a dead source
+using the last off-site backup and report what was lost.
 
 ### 5. Prove Factory and rehearse the whole sequence
 

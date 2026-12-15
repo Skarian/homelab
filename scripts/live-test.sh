@@ -136,15 +136,20 @@ verify_test_guest() {
     check "$version" write
     guest "echo $record > /var/lib/homelab-probe/files/marker"
     progress "Backing up the record to Google Drive"
-    guest sudo systemctl start homelab-backup.service
+    guest 'sudo systemctl stop homelab-backup.timer && sudo systemctl start homelab-backup.service'
     trial_api hosts | jq -e --arg h "$TEST_HOST" '.hosts[$h].backup.lastSuccess != null' ||
       { log_event "Missing backup report. Check the private guest journal in R2"; return 1; }
+    progress "Overwriting the record and file after the last backup"
+    record=$TEST_HOST-unsaved
+    check "$version" write
+    guest "echo $record > /var/lib/homelab-probe/files/marker && grep -Fx $record /var/lib/homelab-probe/files/marker"
     return
   fi
   progress "Reading the restored record from $version"
   check "$version" read
   guest "grep -Fx $record /var/lib/homelab-probe/files/marker"
-  progress "Verified the restored record, removing the test backup and guest"
+  progress "Recovered the last Drive snapshot. Lost exactly one later database update and one file edit"
+  progress "Removing the test backup and guest"
   guest sudo rclone --config /etc/homelab-rclone.conf purge "gdrive:$TEST_HOST/probe"
   destroy_guest
   curl -fsS --aws-sigv4 aws:amz:auto:s3 -u "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
