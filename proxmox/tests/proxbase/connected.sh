@@ -118,7 +118,7 @@ check_files() {
   on_web "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://localhost:8080\").read().decode())'" | grep -Fx "$GITHUB_RUN_ID"
   check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 }
-plain='{"probe":{"app":"probe"},"web":{"cores":1,"memory_mb":1024}}'
+plain='{"probe":{"app":"probe"},"web":{"cores":1,"memory_mb":2048}}'
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 boot=$(on_web cat /proc/sys/kernel/random/boot_id)
 on_web 'test "$(nproc)" = 1 && ! command -v docker'
