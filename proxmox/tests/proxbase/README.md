@@ -19,6 +19,10 @@ provider 0.91.0. It needs no repository secrets and never reaches the lab.
 5. Replace the probe VM and restore its database and file from a test backup.
 6. On PRs, restore a Compose guest on additional storage. Restart the disposable
    host and check guest auto-start, both apps' data and the web VM's firewall.
+   Proxbase resets DHCP on restart. The test refreshes SSH destinations, the
+   probe alias and the firewall's HTTP destination from the guest agents.
+   This tests data and access after that refresh. Production still needs a
+   redeploy for a changed guest lease.
    A manual run with `move` instead tests a round trip between independent hosts.
 7. Terraform destroys the guests. The test checks that no API token remains.
 
