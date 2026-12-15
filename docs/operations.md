@@ -65,13 +65,14 @@ the marker and checks that the static server returns 404 for the Proxmox path.
 Both containers are removed on exit. Production isolation and custom hostname
 routing still need a separate test from an independent network.
 
-After the first Drive backup, the trial saves verified enrollment to R2,
+With the trial guest's daily timer stopped, the trial takes a Drive backup,
+then overwrites the database record and file. It saves verified enrollment to R2,
 stops the virtual Proxmox host and discards its disk. It clears the trial
 Worker records, restores them closed and checks that replaying the original
 install request is refused after reopening. The trial then publishes generation
 2 and boots the same installer on a blank disk with the same virtual NIC.
 The replacement must read the trial ID from SQLite and a file restored from
-Drive. The hosting job reports elapsed recovery time.
+Drive. The two later edits must be gone. The hosting job reports recovery time.
 The host waits for both a successful run and a verified enrollment record.
 This path does not exercise the physical Worker's long-lived dispatch credential.
 
