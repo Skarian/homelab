@@ -76,7 +76,13 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
     export TF_CLI_ARGS_init=-backend-config=key=testing/terraform.tfstate
     jq -n --arg host "$TEST_HOST" '{node_name: $host}' > "$TF_DIR/deployment.auto.tfvars.json"
     progress "Deploying $TEST_HOST from the enrollment callback"
+    if [[ $TRIAL_PASS == interrupt ]]; then
+      scripts/deploy-lab.sh && exit 1
+      test "$?" = 75
+      exit 0
+    fi
     scripts/deploy-lab.sh
+    unset TRIAL_PASS
     verify_test_guest
     exit 0
   fi

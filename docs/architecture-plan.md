@@ -526,6 +526,9 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 
 ### 1. Prove the handoff and show progress
 
+- [Live status and signed-out denial](https://github.com/Skarian/homelab/actions/runs/49471644739)
+  and the [independent deployment](https://github.com/Skarian/homelab/actions/runs/49472586791)
+  passed on `21eb55b`. The page reports the last check, not ongoing host health.
 - Independent dispatch and in-place updates passed (see [build status](#build-status)).
   Verify the production dispatch credential separately. A broken update must
   leave the last good commit visible.
@@ -544,8 +547,9 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 - Lose the virtual host and Worker records. Restore the ledger closed, reject a
   replayed install, deliberately replace the host and restore data from Drive.
   Record elapsed time and the newest record recovered.
-- Exercise a wrong path, bad password and missing snapshot. Only a declared
-  first install may initialize empty data. Surface failed and stale backups.
+- [Wrong path, bad password and missing snapshot](https://github.com/Skarian/homelab/actions/runs/49472314735/job/152295440935)
+  stopped startup on `c94abeb`. A valid SFTP backup restored SQLite and a file.
+  Only a declared first install may initialize empty data. Surface failed and stale backups.
   Test fallback cleanup after the hosting runner disappears.
 
 ### 3. Prove storage and both workload types
