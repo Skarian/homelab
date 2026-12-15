@@ -113,8 +113,12 @@ jobs:
   public-tunnel:
     if: inputs.live_test && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Check a public marker outside the tailnet
         shell: bash
         run: |
@@ -130,6 +134,7 @@ jobs:
             sleep 1
           done
           echo "Checking public marker at $url"
+          bash scripts/wait-dns.sh "${url#https://}"
           curl -fsS --retry 6 --retry-all-errors "$url/" | grep -Fx "$GITHUB_RUN_ID"
           code=$(curl -sS -o /dev/null -w '%{http_code}' "$url/api2/json/access/domains")
           echo "Public marker verified and Proxmox path returned $code"

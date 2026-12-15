@@ -607,8 +607,12 @@ a PR-driven move through the same SSH address with one writer throughout.
   timed out only while the bridge filter was active. Node-initiated SSH worked.
 - [Native Proxmox firewall](https://github.com/Skarian/homelab/actions/runs/49594675578/job/152721280515)
   passed on `86023f2`. After a cold VM start, HTTP to the probe worked.
-  SSH on that same IP and both management ports timed out. Host reboot,
-  production policy and access to a real model remain untested.
+  SSH on that same IP and both management ports timed out.
+- [Proxmox host restart](https://github.com/Skarian/homelab/actions/runs/49615103123/job/152811476542)
+  passed on `4ae37b7` after an earlier guest kernel panic. Both VMs started
+  automatically and kept their data. The fixture refreshed changed DHCP
+  addresses in SSH, the probe alias and the allow rule before checking access.
+  Automatic production lease handling and real model access remain open.
 - A real release from the separate Factory repo must open a digest update in
   Home Lab. Merge it, launch a sandboxed agent, reach an approved model, then
   roll back. A sample artifact proves only the delivery mechanism.
