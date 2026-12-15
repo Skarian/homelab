@@ -533,8 +533,8 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   Verify the production dispatch credential separately. A broken update must
   leave the last good commit visible.
 - The ISO test checks SSH, node name resolution and Proxmox HTTPS after a
-  DHCP lease change. The live trial checks a fresh SSH connection through
-  QEMU port forwarding after stopping Tailscale. Confirm this on main.
+  DHCP lease change. On `d552b68` the [replacement host](https://github.com/Skarian/homelab/actions/runs/49659288891/job/152953175173)
+  accepted a fresh SSH connection through QEMU port forwarding with Tailscale stopped.
   Personal SSH and denial for a second Tailscale identity remain open.
 
 ### 2. Prove recovery without the original runner
@@ -587,6 +587,12 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   but both the runner and Cloudflare DNS still reported the name missing.
   [Private recovery](https://github.com/Skarian/homelab/actions/runs/49650114000/job/152920301086)
   restored the Drive record in 827 seconds. Cleanup passed.
+- On `d552b68` the [original](https://github.com/Skarian/homelab/actions/runs/49660557808)
+  and [replacement](https://github.com/Skarian/homelab/actions/runs/49663523669)
+  deployments both resumed on fresh runners. Recovery took 668 seconds.
+  [Cleanup](https://github.com/Skarian/homelab/actions/runs/49659288891/job/152973276250)
+  deleted both DNS records and the Worker. [Quick Tunnel](https://github.com/Skarian/homelab/actions/runs/49659288891/job/152953174583)
+  returned HTTP 429 before issuing a hostname, so the full run failed.
 
 ### 4. Prove a move between two hosts
 
