@@ -10,6 +10,16 @@ export tmp HOMELAB_WORKDIR=$tmp GITHUB_STEP_SUMMARY=$tmp/summary ENROLL_URL=http
 export CLOUDFLARE_API_TOKEN=fake CLOUDFLARE_ZONE_ID=fake
 git() { echo test-commit; }
 terraform() { echo '{}'; }
+getent() {
+  if [[ $2 == app.* ]]; then
+    echo lookup >> lookups
+    case $(wc -l < lookups) in
+      1) return 2 ;;
+      2) echo '127.0.0.2 STREAM'; return ;;
+    esac
+  fi
+  echo '127.0.0.1 STREAM'
+}
 curl() {
   case "$*" in
     */hosts) jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",ca:"ca",state:"joined"})}' records.json.in ;;
@@ -20,7 +30,7 @@ curl() {
     */progress*) cat >> events ;;
   esac
 }
-export -f git terraform curl
+export -f git terraform curl getent
 ln -s /bin/true enroll/node_modules/.bin/wrangler
 cat > scripts/deploy.sh <<'EOF'
 #!/usr/bin/env bash
@@ -54,4 +64,5 @@ if grep -F app.probe. dns; then exit 1; fi
 existing='{"id":"owned","comment":"app.probe.skaria.cloud"}' bash scripts/deploy-lab.sh
 grep -F 'dns_records/owned -X PUT' dns
 grep -F app.probe. dns
+test "$(wc -l < lookups)" = 3
 tail -1 verified | grep /verified/second
