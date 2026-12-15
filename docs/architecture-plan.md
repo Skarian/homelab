@@ -547,8 +547,9 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   exactly one matching VM, a no-change plan and a successful Drive restore.
   [Host cleanup](https://github.com/Skarian/homelab/actions/runs/49478052573)
   passed. An abrupt interruption during a state write remains untested.
-- Lose the virtual host and Worker records. Restore the ledger closed, reject a
-  replayed install, deliberately replace the host and restore data from Drive.
+- [First host-loss trial](https://github.com/Skarian/homelab/actions/runs/49480913791/job/152323904239)
+  restored the ledger closed from R2 and rejected the replay. The replacement
+  failed before boot because QEMU lost access to KVM. Repeat through Drive restore.
   Record elapsed time and the newest record recovered.
 - [Wrong path, bad password and missing snapshot](https://github.com/Skarian/homelab/actions/runs/49472314735/job/152295440935)
   stopped startup on `c94abeb`. A valid SFTP backup restored SQLite and a file.
