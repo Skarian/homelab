@@ -199,7 +199,7 @@ Production stays off. Keep physical installation last, after the virtual rehears
 | 4. External services | Real credentials, R2 and disposable trial | Independent dispatch, merge update, Tailscale join, CI SSH, DNS, Ansible, Terraform, R2 and cleanup | Personal SSH and physical credentials |
 | 5. Factory and data | Sample SQLite app with Restic | [SFTP guest restore](https://github.com/Skarian/homelab/actions/runs/48211863282). Live Drive restore passed on a fresh VM | Factory isolation and release remain open |
 | 6. Physical OptiPlex | Reusable USB design | Virtual only | Recovery key, dispatch, LAN, firmware, real disks and NICs |
-| 7. Stateful move | Two-host rehearsal | Rollback and transfer on independent hosts | PR-driven placement and client cutover |
+| 7. Stateful move | Two enrolled virtual hosts | PR placement, final backup and same SSH name | Physical network and real workload downtime |
 
 Proxbase findings that still apply: Proxmox 9 replaced `VM.Monitor` with
 `VM.GuestAgent.Audit`; Debian 12's `cloud-init clean --machine-id` breaks boot, so the
@@ -630,8 +630,23 @@ passed in 613 seconds on `4f6ac39`, including DNS and Worker cleanup.
 
 [Round trip](https://github.com/Skarian/homelab/actions/runs/49563183518/job/152608223553)
 on `6a7f644` restored later writes back on the original host. This used
-two Proxmox fixtures and copied the test backup between them. Still prove
-a PR-driven move through the same SSH address with one writer throughout.
+two Proxmox fixtures and copied the test backup between them.
+
+The [live move](https://github.com/Skarian/homelab/actions/runs/49771413873)
+passed after [PR #43](https://github.com/Skarian/homelab/pull/43) merged on `4cc7bbc`.
+The [source](https://github.com/Skarian/homelab/actions/runs/49772742718)
+changed a database record and file after its first backup. The merge supplied
+placement to the trial. Enrollment triggered the [destination deployment](https://github.com/Skarian/homelab/actions/runs/49776585951).
+It stopped the source before the final Drive backup, restored both later writes
+and read the record through the same SSH name with the destination key.
+The source service and timer were inactive at verification. Both guests, trial
+state, exports, backup, three DNS records and the temporary Worker were removed.
+
+The stop command preceded the successful read by 16 min 28 s. That included
+building the destination VM and configuring the app. Both virtual hosts ran
+on one runner. The test did not measure continuous availability or exercise
+the physical lab push job. The temporary setup is in `fde355c..4cc7bbc` with
+the harness introduced by [PR #42](https://github.com/Skarian/homelab/pull/42).
 
 ### 5. Prove Factory and rehearse the whole sequence
 
