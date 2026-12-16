@@ -511,7 +511,10 @@ Changing the pin or dispatching the ordinary connected test loads the verified
 image on the disposable web VM. [The VM test](https://github.com/Skarian/homelab/actions/runs/49874117588/job/153691941338)
 passed on `3823f14`. Pi read the exact hostname offline and separately received a
 reply from local Qwen. Both checks ran before the VM firewall was enabled.
-The host restart, firewall checks and teardown then passed.
+The host restart, firewall checks and teardown then passed. The
+[next release](https://github.com/Skarian/factory/actions/runs/49894155406)
+supports caching Qwen before reboot. The next test runs Pi behind the firewall
+and repeats the checks with the previous image on the same VM.
 Autonomous tool selection, automated updates, a dedicated agent VM, persistent
 workspaces and real provider access remain open.
 

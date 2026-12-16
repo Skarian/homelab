@@ -232,17 +232,31 @@ bash "$repo/scripts/compose-data.sh" restore web
 TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
 check_files
 echo 'PASS: replacement web VM served the restored file and probe retained its record'
-if [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]] || ! git diff --quiet HEAD^ HEAD -- apps/factory; then
-  read -r revision digest < apps/factory/release
-  echo "Checking Factory $revision on the disposable web VM"
-  archive=$workdir/factory.tar.gz
+if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory; then
+  isolation
+  return
+fi
+local revision digest
+load_factory() {
+  local archive=$workdir/factory.tar.gz
+  read -r revision digest
+  echo "Loading Factory $revision on the disposable web VM"
   curl -fsSL "https://github.com/Skarian/factory/releases/download/pi-$revision/factory.tar.gz" -o "$archive"
   echo "$digest  $archive" | sha256sum -c -
   on_web 'sudo docker load' < "$archive"
-  curl -fsSL "https://raw.githubusercontent.com/Skarian/factory/$revision/smoke.sh" -o "$workdir/smoke.sh"
-  on_web 'sudo bash -s -- factory' < "$workdir/smoke.sh"
-fi
+  on_web 'sudo docker image inspect factory --format "{{.Id}}"'
+}
+load_factory < apps/factory/release
+curl -fsSL "https://raw.githubusercontent.com/Skarian/factory/$revision/smoke.sh" -o "$workdir/smoke.sh"
+on_web 'sudo bash -s -- --prepare factory-model' < "$workdir/smoke.sh"
 isolation
+on_web 'sudo bash -s -- factory factory-model' < "$workdir/smoke.sh"
+if ! git diff --quiet HEAD^ HEAD -- apps/factory/release; then
+  echo "Rolling back to the previous Factory image with the same offline test"
+  git show HEAD^:apps/factory/release | load_factory
+  on_web 'sudo bash -s -- factory factory-model' < "$workdir/smoke.sh"
+fi
+on_web 'sudo docker volume rm factory-model'
 }
 
 move() {
