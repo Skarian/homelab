@@ -532,9 +532,9 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 - Independent dispatch and in-place updates passed (see [build status](#build-status)).
   Verify the production dispatch credential separately. A broken update must
   leave the last good commit visible.
-- The ISO test covers interrupted enrollment, reboot with USB attached and a
-  changed DHCP lease. The live trial now tries a fresh local SSH connection
-  after stopping Tailscale on the replacement host. Confirm this on main.
+- The ISO test checks SSH, node name resolution and Proxmox HTTPS after a
+  DHCP lease change. On `d552b68` the [replacement host](https://github.com/Skarian/homelab/actions/runs/49659288891/job/152953175173)
+  accepted a fresh SSH connection through QEMU port forwarding with Tailscale stopped.
   Personal SSH and denial for a second Tailscale identity remain open.
 
 ### 2. Prove recovery without the original runner
@@ -585,6 +585,14 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   failed with NXDOMAIN for the temporary tunnel name. On `17e092a` the
   [connector was ready](https://github.com/Skarian/homelab/actions/runs/49650114000/job/152920301664)
   but both the runner and Cloudflare DNS still reported the name missing.
+  [Private recovery](https://github.com/Skarian/homelab/actions/runs/49650114000/job/152920301086)
+  restored the Drive record in 827 seconds. Cleanup passed.
+- On `d552b68` the [original](https://github.com/Skarian/homelab/actions/runs/49660557808)
+  and [replacement](https://github.com/Skarian/homelab/actions/runs/49663523669)
+  deployments both resumed on fresh runners. Recovery took 668 seconds.
+  [Cleanup](https://github.com/Skarian/homelab/actions/runs/49659288891/job/152973276250)
+  deleted both DNS records and the Worker. [Quick Tunnel](https://github.com/Skarian/homelab/actions/runs/49659288891/job/152953174583)
+  returned HTTP 429 before issuing a hostname, so the full run failed.
 
 ### 4. Prove a move between two hosts
 
@@ -634,7 +642,9 @@ a PR-driven move through the same SSH address with one writer throughout.
 
 Use one expendable x86 PC with no valuable disks attached. Confirm actual USB
 media, firmware boot order, Secure Boot, NIC and disk enumeration, router behavior,
-power cycles and unattended restart. Verify recovery access before adding data.
+power cycles and unattended restart. With Tailscale off, find the host from a
+laptop, verify recovery SSH and Proxmox HTTPS, and record how to reach the
+LAN address if the usual name still resolves to the Tailscale address.
 The Radxa needs a separate ARM onboarding path.
 
 ## Sources

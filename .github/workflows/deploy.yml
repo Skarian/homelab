@@ -113,36 +113,33 @@ jobs:
   public-tunnel:
     if: inputs.live_test && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
+    environment: production
+    permissions: {}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
-          persist-credentials: false
-      - name: Check a public marker outside the tailnet
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          TUNNEL_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/trial-tunnel/password
+      - name: Check the named tunnel outside the tailnet
         shell: bash
+        env:
+          URL: https://trial.${{ vars.LAB_DOMAIN || 'skaria.cloud' }}
         run: |
-          echo "Serving a disposable public marker through Cloudflare Tunnel"
+          path=/api2/json/access/domains
           origin=$(docker run -d --rm busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 \
-            sh -c 'mkdir /www && echo "$1" > /www/index.html && exec httpd -f -p 8080 -h /www' sh "$GITHUB_RUN_ID")
+            sh -ec 'mkdir -p "/www${2%/*}"; echo "$1" > /www/index.html; echo private > "/www$2"; exec httpd -f -p 8080 -h /www' sh "$GITHUB_RUN_ID" "$path")
           trap 'docker rm -f ${tunnel:-} "$origin" >/dev/null' EXIT
-          tunnel=$(docker run -d --network "container:$origin" \
+          tunnel=$(docker run -d -e TUNNEL_TOKEN --network "container:$origin" \
             cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254 \
-            tunnel --no-autoupdate --metrics 127.0.0.1:2000 --url http://127.0.0.1:8080)
+            tunnel --no-autoupdate run)
           trap 'docker logs "$tunnel" 2>&1 | tail -20' ERR
-          retries=6
-          attempt=0
-          until docker exec "$origin" wget -qO /dev/null http://127.0.0.1:2000/ready; do
-            [[ $(docker inspect -f '{{.State.Running}}' "$tunnel") == true ]]
-            (( attempt < retries )) || { echo 'Tunnel did not connect'; false; }
-            sleep "$((1 << attempt++))"
-          done
-          url=$(docker logs "$tunnel" 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | grep -v '^https://api\.')
-          echo "Checking public marker at $url"
-          bash scripts/wait-dns.sh "${url#https://}"
-          curl -fsS --retry "$retries" --retry-all-errors "$url/" | grep -Fx "$GITHUB_RUN_ID"
-          code=$(curl -sS -o /dev/null -w '%{http_code}' "$url/api2/json/access/domains")
-          echo "Public marker verified and Proxmox path returned $code"
+          echo "Checking this run's marker at $URL"
+          curl -fsS --retry 6 --retry-all-errors "$URL/" | grep -Fx "$GITHUB_RUN_ID"
+          docker exec "$origin" wget -qO- "http://127.0.0.1:8080$path" | grep -Fx private
+          code=$(curl -sS -o /dev/null -w '%{http_code}' "$URL$path")
+          echo "Synthetic admin path returned 200 locally and $code publicly"
           test "$code" = 404
 
   cleanup:
