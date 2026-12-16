@@ -503,13 +503,15 @@ needed to document these.
 
 ## Factory release contract: Home Lab side
 
-[Factory CI](https://github.com/Skarian/factory/actions/runs/49861980561)
-published the first Pi image. `apps/factory/release` pins its source commit and
-archive SHA-256. Changing the pin or dispatching the ordinary connected test
-loads the verified image on the disposable web VM and runs that commit's
-read-tool test against local Ollama before the firewall rehearsal.
-This covers a disposable workload only. Automated updates, a dedicated
-agent VM, persistent workspaces and real provider access remain open.
+The [first VM run](https://github.com/Skarian/homelab/actions/runs/49862742737)
+loaded Pi but saw no matching file read. The [next release run](https://github.com/Skarian/factory/actions/runs/49872231800)
+showed Qwen stopping without a tool call even at temperature zero.
+`apps/factory/release` pins the source commit and archive SHA-256.
+Changing the pin or dispatching the ordinary connected test loads the verified
+image on the disposable web VM before the firewall rehearsal. [Factory #3](https://github.com/Skarian/factory/pull/3)
+checks Pi's read tool offline and separately requires a reply from local Ollama.
+Autonomous tool selection, automated updates, a dedicated agent VM, persistent
+workspaces and real provider access remain open.
 
 ## Milestones
 

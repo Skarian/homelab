@@ -239,7 +239,6 @@ if [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]] || ! git diff --quiet HEAD^
   curl -fsSL "https://github.com/Skarian/factory/releases/download/pi-$revision/factory.tar.gz" -o "$archive"
   echo "$digest  $archive" | sha256sum -c -
   on_web 'sudo docker load' < "$archive"
-  on_web 'sudo apt-get install -y jq'
   curl -fsSL "https://raw.githubusercontent.com/Skarian/factory/$revision/smoke.sh" -o "$workdir/smoke.sh"
   on_web 'sudo bash -s -- factory' < "$workdir/smoke.sh"
 fi
