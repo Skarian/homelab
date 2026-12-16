@@ -1,0 +1,4 @@
+{
+  "probe":  {"generation": 1, "guests": {"probe": {"app": "probe-stopped"}}},
+  "target": {"generation": 1, "guests": {"probe": {"app": "probe"}}}
+}
