@@ -8,7 +8,6 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 export HOMELAB_WORKDIR=${HOMELAB_WORKDIR:-$(mktemp -d)}
 work=$HOMELAB_WORKDIR domain=${DOMAIN:-skaria.cloud}
-exports=$work/test-exports
 tf=${TF_DIR:-$repo/terraform}
 source "$repo/scripts/progress.sh"
 report=${GITHUB_STEP_SUMMARY:-/dev/stderr}
@@ -32,7 +31,7 @@ save() {
   local key="homelab-recovery/${TEST_HOST:+$TEST_HOST/}$1"
   progress "Saving R2 export $key"
   "$repo/enroll/node_modules/.bin/wrangler" r2 object put "$key" --file "$2" --remote
-  if [[ -n ${TEST_HOST:-} ]]; then echo "$key" >> "$exports"; fi
+  if [[ -n ${TEST_HOST:-} ]]; then echo "$key" >> "$work/test-exports"; fi
 }
 
 progress "Reading enrolled hosts and exporting enrollment records"
@@ -64,12 +63,10 @@ if [[ ! -s $work/hosts.tsv ]]; then echo "No enrolled hosts; nothing to deploy."
 deploy_node() (
   set -e
   node=$1 address=$2 role=$3 records=$work/records.json
-  if [[ -z ${TEST_HOST:-} || -n ${MOVE:-} ]]; then
+  if [[ -z ${TEST_HOST:-} ]]; then
     work=$work/nodes/$node
     mkdir -p "$work"
-    local prefix=production
-    if [[ -n ${TEST_HOST:-} ]]; then prefix=testing; fi
-    export HOMELAB_WORKDIR=$work TF_DATA_DIR=$work/terraform TF_CLI_ARGS_init="-backend-config=key=$prefix/$node/terraform.tfstate"
+    export HOMELAB_WORKDIR=$work TF_DATA_DIR=$work/terraform TF_CLI_ARGS_init="-backend-config=key=production/$node/terraform.tfstate"
   fi
   ROLLOUT=$(jq -nc --arg node "$node" --arg commit "$commit" '{hosts:[$node],commit:$commit,run:env.GITHUB_RUN_ID}')
   export ROLLOUT
@@ -142,7 +139,7 @@ while read -r name address role <&3; do
   if (( status )); then
     failed=$status
     if [[ $role == probe-stopped ]]; then blocked=true; fi
-    if [[ -d $work/nodes/$name ]]; then cp "$work/nodes/$name/stage" "$work/stage"; fi
+    if [[ -z ${TEST_HOST:-} ]]; then cp "$work/nodes/$name/stage" "$work/stage"; fi
   fi
   echo "- $name at ${commit:0:12} exited $status" >> "$report"
 done 3< "$work/hosts.tsv"

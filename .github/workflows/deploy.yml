@@ -33,7 +33,7 @@ jobs:
     strategy:
       max-parallel: 1
       matrix:
-        pass: ${{ fromJSON(inputs.trial && !startsWith(inputs.reason, 'enrolled target-') && '["interrupt","resume"]' || '["deploy"]') }}
+        pass: ${{ fromJSON(inputs.trial && '["interrupt","resume"]' || '["deploy"]') }}
     if: github.ref == 'refs/heads/main' && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
     runs-on: ubuntu-24.04
     environment: production
@@ -107,7 +107,6 @@ jobs:
       - name: Publish enrollment and deploy
         env:
           TRIAL_PASS: ${{ matrix.pass }}
-          MOVE: ${{ inputs.live_test && inputs.reason == 'move' && '1' || '' }}
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
         run: bash scripts/run-lab.sh
 
