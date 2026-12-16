@@ -10,6 +10,8 @@ export tmp HOMELAB_WORKDIR=$tmp GITHUB_STEP_SUMMARY=$tmp/summary ENROLL_URL=http
 export CLOUDFLARE_API_TOKEN=fake CLOUDFLARE_ZONE_ID=fake
 git() { echo test-commit; }
 terraform() { echo '{}'; }
+sudo() { [[ $* == 'tee -a /etc/hosts' ]] && cat >> pinned; }
+export RUNNER_ENVIRONMENT=github-hosted
 getent() {
   if [[ $2 == app.* ]]; then
     echo lookup >> lookups
@@ -31,7 +33,7 @@ curl() {
   esac
 }
 dig() { echo 'skaria.cloud. 240 IN SOA ns.example.org. admin.example.org. 1 2 3 4 300'; }
-export -f git terraform curl getent dig
+export -f git terraform curl getent dig sudo
 ln -s /bin/true enroll/node_modules/.bin/wrangler
 cat > scripts/deploy.sh <<'EOF'
 #!/usr/bin/env bash
@@ -43,6 +45,7 @@ chmod +x scripts/deploy.sh
 echo '{"first":{"name":"first","generation":1},"second":{"name":"second","generation":1}}' > records.json.in
 echo '{"first":{"generation":1},"second":{"generation":1,"guests":{"web":{"app":"web"}}}}' > hosts.json
 if bash scripts/deploy-lab.sh; then exit 1; fi
+grep -Fx '127.0.0.1 second.skaria.cloud' pinned
 grep -Fx -- '-backend-config=key=production/first/terraform.tfstate {}' plans
 grep -Fx -- '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}' plans
 grep -F '"hosts":["first"]' events | grep 'first failed at'
@@ -67,4 +70,5 @@ grep 'remaining negative cache 240s' deploy.log
 grep -F 'dns_records/owned -X PUT' dns
 grep -F app.probe. dns
 test "$(wc -l < lookups)" = 3
+if grep -F app.probe. pinned; then exit 1; fi
 tail -1 verified | grep /verified/second
