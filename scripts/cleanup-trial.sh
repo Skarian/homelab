@@ -19,7 +19,7 @@ remove() {
 }
 zone=zones/$CLOUDFLARE_ZONE_ID/dns_records
 status=0
-for name in probe-$1.$DOMAIN app.probe-$1.$DOMAIN; do
+for name in probe-$1.$DOMAIN target-$1.$DOMAIN app.probe-$1.$DOMAIN; do
   echo "Checking trial DNS for $name"
   if records=$(api "$zone?type=A&name=$name" -f); then
     if ids=$(jq -r --arg name "$name" '.result[] | select(.name == $name and .comment == $name) | .id' <<<"$records"); then
