@@ -137,10 +137,14 @@ isolation() {
   host=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
   # Compare the same listening services before and after filtering, even as guest root.
   connections() {
-    on_web sudo python3 - "$host" "$peer" "$1" <<'PY'
-import errno, socket, sys
+    on_web sudo "${@:2}" python3 - "$host" "$peer" "$1" <<'PY'
+import errno, os, socket, sys
 from urllib.request import urlopen
 host, peer, mode = sys.argv[1:]
+if mode == 'sandbox':
+    assert os.getuid() != 0 and not os.access('/home/debian/.ssh/authorized_keys', os.R_OK)
+    with socket.socket(socket.AF_UNIX) as s:
+        assert s.connect_ex('/run/docker.sock') == errno.EACCES
 expected = (0,) if mode == 'open' else (errno.EAGAIN, errno.ETIMEDOUT)
 for addr in ((host, 22), (host, 8006), (peer, 22)):
     with socket.socket() as s:
@@ -195,6 +199,9 @@ NODE
   done 3< "$workdir/guests.tsv"
   check_files
   connections filtered || { node pve-firewall status; return 1; }
+  on_web 'test -s /home/debian/.ssh/authorized_keys && sudo docker info >/dev/null'
+  connections sandbox systemd-run --wait --pipe --collect -p DynamicUser=yes -p ProtectHome=yes
+  echo 'PASS: sandbox reached probe HTTP but could not read authorized_keys or connect to Docker'
   echo 'PASS: host restart preserved guest data, SSH in and probe HTTP out, management and peer SSH timed out'
 }
 

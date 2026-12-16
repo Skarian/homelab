@@ -21,7 +21,9 @@ provider 0.91.0. It needs no repository secrets and never reaches the lab.
    host and check guest auto-start, both apps' data and the web VM's firewall.
    Proxbase resets DHCP on restart. The test uses the node's `homelab-ip`
    helper to refresh runner SSH and the firewall's HTTP destination.
-   The probe check looks up its address on every request.
+   A temporary systemd user repeats the network checks and must be denied
+   access to the deployment user's authorized_keys and the Docker socket.
+   This tests the fixture only. Factory must supply its own agent sandbox.
    A manual run with `move` instead tests a round trip between independent hosts.
 7. Terraform destroys the guests. The test checks that no API token remains.
 
