@@ -66,9 +66,13 @@ export success=true
 if existing='{"id":"manual"}' bash scripts/deploy-lab.sh; then exit 1; fi
 if grep -F app.probe. dns; then exit 1; fi
 existing='{"id":"owned","comment":"app.probe.skaria.cloud"}' bash scripts/deploy-lab.sh > deploy.log
-grep 'remaining negative cache 240s' deploy.log
+grep 'remaining cache 240s' deploy.log
 grep -F 'dns_records/owned -X PUT' dns
 grep -F app.probe. dns
 test "$(wc -l < lookups)" = 3
 if grep -F app.probe. pinned; then exit 1; fi
 tail -1 verified | grep /verified/second
+# A stale A record must get time to expire even with no new-record wait.
+dig() { echo 'app.probe.skaria.cloud. 59 IN A 127.0.0.2'; }
+: > lookups
+bash scripts/wait-dns.sh app.probe.skaria.cloud 127.0.0.1 0
