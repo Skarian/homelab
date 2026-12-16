@@ -244,7 +244,19 @@ stop_writer() {
   echo 'Stopping the writer and taking a final backup'
   TF_VAR_guests='{"probe":{"app":"probe-stopped"}}' "$repo/scripts/deploy.sh"
 }
+check_stopped() {
+  guest 'for unit in homelab-probe.service homelab-backup.timer; do
+    test "$(systemctl is-active "$unit")" = inactive && test "$(systemctl is-enabled "$unit")" = disabled || exit 1
+  done'
+}
+guest 'cd /etc && sudo mv homelab-restic-password homelab-restic-password.held'
+if stop_writer; then echo 'Move continued despite missing backup password'; exit 1; fi
+check_stopped
+guest 'systemctl is-failed --quiet homelab-backup.service && test -s /var/lib/homelab-probe/data.sqlite3 &&
+  cd /etc && sudo mv homelab-restic-password.held homelab-restic-password'
 stop_writer
+check_stopped
+echo 'PASS: failed final backup kept source data for retry with writer and timer disabled'
 (
   connect target
   setup_node target
@@ -276,6 +288,7 @@ stop_writer
   guest "echo return-$GITHUB_RUN_ID > /var/lib/homelab-probe/files/marker"
   stop_writer
   stop_writer
+  check_stopped
   node tar -C /var/lib/homelab-backups -cf - probe | (connect trial; node tar -C /var/lib/homelab-backups -xf -)
   (
     connect trial

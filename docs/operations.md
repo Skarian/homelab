@@ -215,8 +215,10 @@ is to reinstall the same host at a new generation and restore from Drive.
 
 In **Actions → Proxmox integration → Run workflow**, select **move** to run
 the probe transfer instead of the Compose test. The runner creates two
-independent Proxmox installations. It stops the source service and timer,
-takes a final backup and sends the repository without its data packs. The
+independent Proxmox installations. It withholds the test backup password
+and checks that a failed final backup leaves the source data intact with
+the writer and timer disabled. It restores the password, retries the backup
+and sends the repository without its data packs. The
 target must fail to restore and stay offline before the source restarts.
 The trial writes a new record, stops the source again and repeats the transfer
 with all files. It then moves back after a new write on the destination.
