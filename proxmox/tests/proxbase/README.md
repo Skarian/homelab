@@ -22,6 +22,10 @@ provider 0.91.0. It needs no repository secrets and never reaches the lab.
    Proxbase resets DHCP on restart. The test uses the node's `homelab-ip`
    helper to refresh runner SSH and the firewall's HTTP destination.
    The probe check looks up its address on every request.
+   Factory pin updates and manual workloads runs cache Qwen before reboot,
+   then run Pi once the firewall checks pass. Pin updates also reload the
+   base commit's image and repeat both checks behind the firewall. Each
+   load must point the Factory tag at the image ID in the verified archive.
    A manual run with `move` instead tests a round trip between independent hosts.
 7. Terraform destroys the guests. The test checks that no API token remains.
 

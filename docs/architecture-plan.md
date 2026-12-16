@@ -508,8 +508,13 @@ loaded Pi but saw no matching file read. The [next release run](https://github.c
 showed Qwen stopping without a tool call even at temperature zero.
 `apps/factory/release` pins the source commit and archive SHA-256.
 Changing the pin or dispatching the ordinary connected test loads the verified
-image on the disposable web VM before the firewall rehearsal. [Factory #3](https://github.com/Skarian/factory/pull/3)
-checks Pi's read tool offline and separately requires a reply from local Ollama.
+image on the disposable web VM. [The VM test](https://github.com/Skarian/homelab/actions/runs/49874117588/job/153691941338)
+passed on `3823f14`. Pi read the exact hostname offline and separately received a
+reply from local Qwen. Both checks ran before the VM firewall was enabled.
+The host restart, firewall checks and teardown then passed. The
+[next release](https://github.com/Skarian/factory/actions/runs/49894155406)
+supports caching Qwen before reboot. The next test runs Pi behind the firewall
+and repeats the checks with the previous image on the same VM.
 Autonomous tool selection, automated updates, a dedicated agent VM, persistent
 workspaces and real provider access remain open.
 
@@ -651,6 +656,18 @@ the harness introduced by [PR #42](https://github.com/Skarian/homelab/pull/42).
 
 ### 5. Prove Factory and rehearse the whole sequence
 
+- [Pre-pilot rehearsal](https://github.com/Skarian/homelab/actions/runs/49883865767)
+  passed on `b4038ff` with the probe and temporary credentials. The
+  [original](https://github.com/Skarian/homelab/actions/runs/49885466100) and
+  [replacement](https://github.com/Skarian/homelab/actions/runs/49890662729)
+  resumed on fresh runners with no Terraform changes. Both status checks
+  matched the deployed commits. R2 enrollment recovery rejected replay.
+  Recovery took 16 min 42 s. Drive restored the saved row and file without
+  the later edits. Fresh SSH worked with Tailscale stopped via QEMU forwarding.
+  The tunnel blocked the synthetic admin path. The trial removed its backup,
+  guest, state and exports. [Cloudflare cleanup](https://github.com/Skarian/homelab/actions/runs/49883865767/job/153759894666)
+  deleted both DNS records and the Worker. Personal SSH and the physical
+  enrollment credential remain untested.
 - [Temporary isolation](https://github.com/Skarian/homelab/actions/runs/49579220273/job/152665651923)
   passed on `edf31b6`. Guest connections to node SSH, Proxmox and the probe
   timed out only while the bridge filter was active. Node-initiated SSH worked.
