@@ -576,8 +576,12 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 - [Access rehearsal](https://github.com/Skarian/homelab/actions/runs/49538281932/job/152520346700)
   verified the private Proxmox login realms and a public Quick Tunnel marker.
   The marker server returned 404 for the same path. [Recovery and cleanup](https://github.com/Skarian/homelab/actions/runs/49536684200)
-  passed on `107567b`. Still test a permanent hostname and admin isolation
-  from an independent network.
+  passed on `107567b`.
+- [Named tunnel](https://github.com/Skarian/homelab/actions/runs/49706884199/job/153117593124)
+  on `0ba8ebe` served the run ID outside Tailscale. The synthetic admin path
+  returned 200 locally and 404 publicly. Real service isolation remains open.
+  The [first deploy](https://github.com/Skarian/homelab/actions/runs/49707980291/job/153121239205)
+  lost DNS resolution during apply. Cleanup passed. Recovery did not run.
 - [Private recovery](https://github.com/Skarian/homelab/actions/runs/49636788748/job/152872544321)
   took 874 seconds on `64bd34d`. The same SSH alias reached the replacement
   and the restored Drive record. Cleanup removed both DNS records and the Worker.
