@@ -503,14 +503,15 @@ needed to document these.
 
 ## Factory release contract: Home Lab side
 
-No factory repository, release artifact, or bot exists (checked 2026-12-08), so no
-factory integration was built or tested. The sample app shows the Home Lab half of
-the contract with ordinary Ansible: a version pinned in Git (`app_version`), a
-Terraform-provisioned guest, a persistent path (`/var/lib/homelab-probe`), an
-application-consistent backup, restore into an empty guest, and a health check
-(the HTTP record check). A factory release would add an immutable artifact digest,
-resource requirements, and secret references; Renovate or a factory workflow would
-open the version PR. Factory extends the vault integration established by the live test.
+The [first VM run](https://github.com/Skarian/homelab/actions/runs/49862742737)
+loaded Pi but saw no matching file read. The [next release run](https://github.com/Skarian/factory/actions/runs/49872231800)
+showed Qwen stopping without a tool call even at temperature zero.
+`apps/factory/release` pins the source commit and archive SHA-256.
+Changing the pin or dispatching the ordinary connected test loads the verified
+image on the disposable web VM before the firewall rehearsal. [Factory #3](https://github.com/Skarian/factory/pull/3)
+checks Pi's read tool offline and separately requires a reply from local Ollama.
+Autonomous tool selection, automated updates, a dedicated agent VM, persistent
+workspaces and real provider access remain open.
 
 ## Milestones
 
