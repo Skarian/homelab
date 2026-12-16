@@ -582,6 +582,13 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   returned 200 locally and 404 publicly. Real service isolation remains open.
   The [first deploy](https://github.com/Skarian/homelab/actions/runs/49707980291/job/153121239205)
   lost DNS resolution during apply. Cleanup passed. Recovery did not run.
+- On `1ed8c24` both hosts completed Terraform apply and resumed without changes.
+  The [original](https://github.com/Skarian/homelab/actions/runs/49721184117)
+  wrote through the app alias. The [replacement](https://github.com/Skarian/homelab/actions/runs/49722812658/job/153170194469)
+  restored from Drive but still saw the old alias at the DNS deadline. The next
+  lookup was correct. Data verification, offline SSH and Drive and state deletion
+  did not run. [Cleanup](https://github.com/Skarian/homelab/actions/runs/49720354367/job/153175261708)
+  removed both DNS records and the Worker.
 - [Private recovery](https://github.com/Skarian/homelab/actions/runs/49636788748/job/152872544321)
   took 874 seconds on `64bd34d`. The same SSH alias reached the replacement
   and the restored Drive record. Cleanup removed both DNS records and the Worker.
