@@ -80,7 +80,7 @@ deploy_node() (
   publish_address "$node.$domain" "$address"
   # Keep Terraform on the verified address if a later DNS lookup returns NXDOMAIN.
   if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
-    printf '%s %s\n' "$address" "$node.$domain" | sudo tee -a /etc/hosts
+    printf '%s %s\n' "$address" "$node.$domain" | sudo tee -a /etc/hosts >/dev/null
   fi
   printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$work/known_hosts" >> "$work/ssh_config"
   TF_VAR_guests=$(jq -c --arg node "$node" '.[$node].guests // {}' "$desired")

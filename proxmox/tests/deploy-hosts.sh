@@ -37,6 +37,7 @@ export -f git terraform curl getent dig sudo
 ln -s /bin/true enroll/node_modules/.bin/wrangler
 cat > scripts/deploy.sh <<'EOF'
 #!/usr/bin/env bash
+grep -Fxq "127.0.0.1 $HOMELAB_NODE.skaria.cloud" "$tmp/pinned" || exit 1
 echo "$TF_CLI_ARGS_init $TF_VAR_guests" >> "$tmp/plans"
 touch "$HOMELAB_WORKDIR/guests.tsv"
 [[ $HOMELAB_NODE == second || ${success:-} == true ]]
@@ -45,7 +46,6 @@ chmod +x scripts/deploy.sh
 echo '{"first":{"name":"first","generation":1},"second":{"name":"second","generation":1}}' > records.json.in
 echo '{"first":{"generation":1},"second":{"generation":1,"guests":{"web":{"app":"web"}}}}' > hosts.json
 if bash scripts/deploy-lab.sh; then exit 1; fi
-grep -Fx '127.0.0.1 second.skaria.cloud' pinned
 grep -Fx -- '-backend-config=key=production/first/terraform.tfstate {}' plans
 grep -Fx -- '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}' plans
 grep -F '"hosts":["first"]' events | grep 'first failed at'
