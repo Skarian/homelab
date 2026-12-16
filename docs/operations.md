@@ -199,7 +199,7 @@ For an admin check over Tailscale, run
 `ssh root@app.probe.skaria.cloud 'curl -fsS "http://$(homelab-ip probe):8080/"'`.
 The node asks the guest agent for its current IPv4 address on each check.
 DNS switches after the whole destination deploy passes, including the HTTP check.
-Allow for downtime while the destination is configured and DNS caches expire.
+Allow for downtime during setup and DNS propagation. The record TTL is 60 seconds.
 The [live rehearsal](https://github.com/Skarian/homelab/actions/runs/49771413873)
 took 16 min 28 s from the stop command to the first verified read. Verify the new SSH key
 against the destination's enrollment record. A changed guest lease still
@@ -224,8 +224,8 @@ and sends the repository without its data packs. The
 target must fail to restore and stay offline before the source restarts.
 The trial writes a new record, stops the source again and repeats the transfer
 with all files. It then moves back after a new write on the destination.
-Each node checks its own guest. DNS cutover and recovery
-after an unexpected source failure remain separate tests.
+Each node checks its own guest. The [live move](https://github.com/Skarian/homelab/actions/runs/49771413873)
+also checked DNS cutover. Unexpected host loss is a separate recovery test.
 
 ## Additional storage
 
