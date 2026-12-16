@@ -607,6 +607,16 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 
 ### 4. Prove a move between two hosts
 
+The [full replacement trial](https://github.com/Skarian/homelab/actions/runs/49730536010)
+passed on `7721a1f` in the same run as the named tunnel check. Both the
+[original](https://github.com/Skarian/homelab/actions/runs/49731440447) and
+[replacement](https://github.com/Skarian/homelab/actions/runs/49733986208)
+resumed with no Terraform changes. The same app name reached the replacement
+after a cached address with 59 seconds remaining. Recovery took 751 seconds.
+SQLite and the file matched the Drive snapshot. Later edits were absent.
+Local SSH worked with Tailscale stopped. Cleanup removed the test backup,
+VM, state, exports, both trial DNS records and Worker.
+
 [Two independent hosts on one runner](https://github.com/Skarian/homelab/actions/runs/49537680870/job/152518230661)
 passed on `d7f9eb5`. The destination refused an incomplete backup. The source
 resumed, accepted another write and stopped for a final backup. The destination
