@@ -24,7 +24,7 @@ cleanup() {
   if (( status != 0 )); then
     [[ ! -s $work/hosts.tsv ]] || while read -r host _; do
       dir=$work/nodes/$host
-      [[ -z ${TEST_HOST:-} ]] || dir=$work
+      [[ -d $dir ]] || dir=$work
       if [[ -s $dir/guest-ssh-config ]] && grep -Fxq 'Host probe' "$dir/guest-ssh-config"; then
         ssh -n -F "$dir/guest-ssh-config" -o BatchMode=yes probe \
           'sudo journalctl -b -u homelab-probe -u homelab-backup -n 80 --no-pager' >> "$work/guest.log"
@@ -40,6 +40,7 @@ cleanup() {
     done
   fi
   if [[ -n ${TEST_HOST:-} ]]; then
+    if [[ -n ${source_pid:-} ]]; then kill "$source_pid" || true; fi
     if [[ -n ${vm_pid:-} ]]; then
       kill "$vm_pid" 2>/dev/null || true
       wait "$vm_pid" || progress "QEMU exited $? (shutdown requested during cleanup)"
@@ -77,6 +78,11 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
     mkdir "$TF_DIR"
     cp terraform/{backend,main,provider,versions}.tf "$TF_DIR/"
     export TF_CLI_ARGS_init="-backend-config=key=testing/$TEST_HOST/terraform.tfstate"
+    if [[ ${TRIAL_PASS:-} == deploy ]]; then
+      export MOVE=1
+      move_inventory < trial-move.json > "$HOSTS_FILE"
+      generation=move
+    fi
     progress "Deploying $TEST_HOST from the enrollment callback"
     if [[ ${TRIAL_PASS:-} == interrupt ]]; then
       scripts/deploy-lab.sh && exit 1
@@ -109,7 +115,12 @@ publish() { wrangler deploy --config "$1" --secrets-file "$work/secrets.json"; }
 publish "$work/wrangler.json"
 if [[ -n ${TEST_HOST:-} ]]; then
   boot_test_host 1
-  replace_test_host
+  if [[ -n ${MOVE:-} ]]; then
+    source_pid=$vm_pid
+    move_test_host
+  else
+    replace_test_host
+  fi
 else
   progress "Deploying enrolled hosts and probe VM"
   scripts/deploy-lab.sh
