@@ -238,13 +238,14 @@ if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ H
 fi
 local revision digest
 load_factory() {
-  local archive=$workdir/factory.tar.gz
+  local archive=$workdir/factory.tar.gz image
   read -r revision digest
   echo "Loading Factory $revision on the disposable web VM"
   curl -fsSL "https://github.com/Skarian/factory/releases/download/pi-$revision/factory.tar.gz" -o "$archive"
   echo "$digest  $archive" | sha256sum -c -
+  image=$(tar -xOzf "$archive" manifest.json | jq -er '.[0].Config | split("/")[-1]')
   on_web 'sudo docker load' < "$archive"
-  on_web 'sudo docker image inspect factory --format "{{.Id}}"'
+  on_web 'sudo docker image inspect factory --format "{{.Id}}"' | grep -Fx "sha256:$image"
 }
 load_factory < apps/factory/release
 curl -fsSL "https://raw.githubusercontent.com/Skarian/factory/$revision/smoke.sh" -o "$workdir/smoke.sh"
