@@ -25,15 +25,22 @@ getent() {
 curl() {
   case "$*" in
     */hosts) jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",ca:"ca",state:"joined"})}' records.json.in ;;
+    *dns_records\?type=CNAME*) echo "${aliases:-[]}" | jq '{success:true,result:.}' ;;
     *dns_records\?*name=app.*) echo "${existing:-null}" | jq '{result:[.]}' ;;
     *dns_records\?*) echo '{"result":[]}' ;;
-    *dns_records*) echo "$*" >> dns; echo '{"result":{"id":"fake"}}' ;;
+    *dns_records*) echo "$*" >> dns; echo '{"success":true,"result":{"id":"fake"}}' ;;
     */verified/*) echo "$*" >> verified ;;
     */progress*) cat >> events ;;
   esac
 }
 dig() { echo 'skaria.cloud. 240 IN SOA ns.example.org. admin.example.org. 1 2 3 4 300'; }
-export -f git terraform curl getent dig sudo
+ssh() {
+  echo "$*" >> ssh.log
+  local wanted=${!#}
+  wanted=${wanted##*--hostname=}
+  printf '{"Self":{"DNSName":"%s.example.ts.net."}}\n' "${assigned:-${wanted%% *}}"
+}
+export -f git terraform curl getent dig sudo ssh
 ln -s /bin/true enroll/node_modules/.bin/wrangler
 cat > scripts/deploy.sh <<'EOF'
 #!/usr/bin/env bash
@@ -76,3 +83,33 @@ tail -1 verified | grep /verified/second
 dig() { echo 'app.probe.skaria.cloud. 59 IN A 127.0.0.2'; }
 : > lookups
 bash scripts/wait-dns.sh app.probe.skaria.cloud 127.0.0.1 0
+
+# Rename a host without moving the VM, its state, or the verified identity.
+echo '{"second":{"generation":1,"alias":"delphi","guests":{"web":{"app":"web"}}}}' > hosts.json
+bash scripts/deploy-lab.sh
+grep -F 'dns_records -X POST' dns | grep -F 'delphi.skaria.cloud'
+export aliases='[{"id":"ours","name":"delphi.skaria.cloud","content":"second.skaria.cloud","comment":"homelab-second","type":"CNAME"}]'
+sed -i s/delphi/ithaca/ hosts.json
+bash scripts/deploy-lab.sh
+grep -F 'dns_records/ours -X PUT' dns | grep -F 'ithaca.skaria.cloud'
+grep -F 'second tailscale set --hostname=ithaca' ssh.log
+tail -1 verified | grep /verified/second
+test "$(tail -2 plans | sort -u)" = '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}'
+if grep -F 'Tailscale reports' summary; then exit 1; fi
+assigned=ithaca-1 bash scripts/deploy-lab.sh
+grep -F 'Tailscale reports ithaca-1 for second, expected ithaca' summary
+: > verified
+aliases='[{"id":"manual"}]' bash scripts/deploy-lab.sh
+grep -F 'Friendly name update failed for second' summary
+grep /verified/second verified
+if grep -F 'dns_records/manual' dns; then exit 1; fi
+echo '{"second":{"generation":1}}' > hosts.json
+bash scripts/deploy-lab.sh
+grep -F 'dns_records/ours -X DELETE' dns
+: > ssh.log
+aliases='[]' bash scripts/deploy-lab.sh
+tail -1 ssh.log | grep -F 'second tailscale set --hostname=second'
+for bad in second 'bad.name' 'bad-' ''; do
+  jq -n --arg a "$bad" '{second:{generation:1,alias:$a}}' > hosts.json
+  if bash scripts/deploy-lab.sh; then exit 1; fi
+done

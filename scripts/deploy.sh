@@ -40,10 +40,16 @@ if [[ ${TRIAL_PASS:-} == resume ]]; then
   node pvesh get /cluster/resources --type vm --output-format json |
     jq -e --argjson guests "$(terraform output -json guests)" '
       . as $vms | all($guests | to_entries[]; . as $g |
-        [$vms[] | select(.name == $g.key) | .vmid] == [($g.value.id | tonumber)])'
+        [$vms[] | select(.name == ($g.value.name // $g.key)) | .vmid] == [($g.value.id | tonumber)])'
   jq -e 'all((.resource_changes // [])[] | select(.type == "proxmox_virtual_environment_vm");
     .change.actions == ["no-op"])' "$work/plan.json"
 fi
+# Terraform can detach a nested disk in an update without deleting the VM.
+jq -e '
+  def data: [.disk[]? | select(.interface == "virtio1") | {datastore_id,size,serial}];
+  all((.resource_changes // [])[] | select(.type == "proxmox_virtual_environment_vm")
+    | .change | select(.actions == ["update"]); (.before | data) == (.after | data))
+  or error("Changing a data disk requires an explicit migration to a fresh VM")' "$work/plan.json"
 # Deleting or replacing a resource can destroy data, so it must be allowed explicitly.
 jq -e --arg allowed "${ALLOW_DELETE:-}" '
   [(.resource_changes // [])[] | select(.change.actions | index("delete")) | .address]
@@ -66,8 +72,13 @@ while read -r name id ip _ <&3; do
   progress "Installing temporary access for $name on $HOMELAB_NODE"
   echo "$name $key" >> "$work/guest_known_hosts"
   [[ -f $work/run-key ]] || ssh-keygen -q -t ed25519 -N '' -C homelab-run -f "$work/run-key"
+  # The template has no host keys. Preserve this clone's generated keys if a
+  # Proxmox rename causes cloud-init to run its per-instance SSH module again.
   echo "expiry-time=\"$(date -u -d '+6 hours' +%Y%m%d%H%M)\" $(cat "$work/run-key.pub")" |
-    node qm guest exec "$id" --pass-stdin 1 -- sh -c "'install -d -o debian -g debian -m 700 /home/debian/.ssh && cat > /home/debian/.ssh/authorized_keys && chown debian: /home/debian/.ssh/authorized_keys'" |
+    node qm guest exec "$id" --pass-stdin 1 -- sh -ec "'echo ssh_deletekeys: false > /etc/cloud/cloud.cfg.d/99-homelab-ssh.cfg
+      install -d -o debian -g debian -m 700 /home/debian/.ssh
+      cat > /home/debian/.ssh/authorized_keys
+      chown debian: /home/debian/.ssh/authorized_keys'" |
     jq -e '.exitcode == 0'
   cat >> "$work/guest-ssh-config" <<EOF
 Host $name
@@ -84,6 +95,11 @@ export ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config"
 failed=()
 while read -r name _ _ app <&3; do
   printf '[app]\n%s\n' "$name" > "$work/apps.ini"
+  if jq -e --arg key "$name" '.variables.guests.value[$key].data_disk != null' "$work/plan.json" >/dev/null; then
+    progress "Checking application disk on $name"
+    ssh -F "$work/guest-ssh-config" "$name" 'sudo bash -se' < "$repo/scripts/guest-data.sh" ||
+      { failed+=("$name"); continue; }
+  fi
   progress "Configuring ${app:-standalone VM} on $name"
   if [[ $app == probe-stopped ]]; then
     progress "Stopping the probe and taking its final backup on $HOMELAB_NODE"

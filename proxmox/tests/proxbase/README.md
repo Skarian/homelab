@@ -17,8 +17,10 @@ provider 0.91.0. It needs no repository secrets and never reaches the lab.
 4. A second deployment must report no host or Terraform changes; app v2 reads the
    same record after its restart.
 5. Replace the probe VM and restore its database and file from a test backup.
-6. On PRs, restore a Compose guest on additional storage. Restart the disposable
-   host and check guest auto-start, both apps' data and the web VM's firewall.
+6. On PRs, rename a Compose VM, reject disk detachment and restore its files
+   onto a replacement with a separate `/srv` disk. Remove the alias and restart
+   the host. Check guest auto-start, the original replacement SSH key, the
+   data mount, both apps' data and the web VM's firewall.
    Proxbase resets DHCP on restart. The test uses the node's `homelab-ip`
    helper to refresh runner SSH and the firewall's HTTP destination.
    The probe check looks up its address on every request.

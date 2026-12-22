@@ -246,7 +246,7 @@ ordering = "network-online"
     if (!this.env.DEPLOY_TOKEN || request.headers.get('Authorization') !== 'Basic ' + btoa('lab:' + password))
       return new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Homelab"' } })
     const escape = value => String(value ?? '—').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
-    const rows = Object.keys(JSON.parse(this.env.HOSTS ?? '{}')).map(name => {
+    const rows = Object.entries(JSON.parse(this.env.HOSTS ?? '{}')).map(([name, { alias }]) => {
       const h = this.kv.get('host:' + name) ?? {}
       const d = h.deployment ?? {}
       const run = d.run || h.run
@@ -255,7 +255,7 @@ ordering = "network-online"
       const health = stale ? (b.failed ? 'Overdue (last attempt failed)' : 'Overdue')
         : b?.failed ? 'Failed' : b?.lastSuccess ? 'Succeeded' : 'Pending'
       const retry = h.retry && `${h.retry.phase} ×${h.retry.count} (exit ${h.retry.code})`
-      return `<h2>${escape(name)}</h2><p>${escape(h.state ?? 'Waiting for USB')} · Last contact ${escape(h.last_seen)}
+      return `<h2>${escape(alias ? `${alias} (${name})` : name)}</h2><p>${escape(h.state ?? 'Waiting for USB')} · Last contact ${escape(h.last_seen)}
         <p>Enrollment step ${escape(h.phase)} · Last retry ${escape(retry)}
         <p>Deployment ${escape(d.stage)} · ${escape(d.at)}
         ${b ? `<p>Backup ${health} · Last success ${escape(b.lastSuccess)}` : ''}

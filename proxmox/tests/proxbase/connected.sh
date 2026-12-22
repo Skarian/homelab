@@ -193,6 +193,8 @@ NODE
       node pvesh set "/nodes/pve1/qemu/$id/firewall/rules/1" --dest "$peer"
     fi
   done 3< "$workdir/guests.tsv"
+  on_web 'sudo cloud-init status --wait && hostname && mountpoint /srv'
+  test "$(web_key)" = "$replacement_key"
   check_files
   connections filtered || { node pve-firewall status; return 1; }
   echo 'PASS: host restart preserved guest data, SSH in and probe HTTP out, management and peer SSH timed out'
@@ -200,21 +202,33 @@ NODE
 
 workloads() {
 on_web() { ssh -F "$workdir/guest-ssh-config" web "$@"; }
+web_key() { on_web cat /etc/ssh/ssh_host_ed25519_key.pub | awk '/^ssh-ed25519 / {print $2}'; }
 check_files() {
   on_web "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://localhost:8080\").read().decode())'" | grep -Fx "$GITHUB_RUN_ID"
   check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 }
 storage=$(node pvesh get /nodes/pve1/storage --output-format json | jq -er '.[] | .storage | select(startswith("data-"))')
-plain=$(jq -nc --arg storage "$storage" '{probe:{app:"probe"},web:{cores:1,datastore:$storage}}')
+plain=$(jq -nc --arg storage "$storage" '{probe:{app:"probe"},web:{cores:1,datastore:$storage,data_disk:{datastore:"local",size_gb:1}}}')
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 web_id=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)
 node qm config "$web_id" | grep "^scsi0: $storage:"
+node qm config "$web_id" | grep '^virtio1: local:'
+on_web 'mountpoint /srv'
 boot=$(on_web cat /proc/sys/kernel/random/boot_id)
+original_key=$(web_key)
 on_web 'test "$(nproc)" = 1 && ! command -v docker'
 stack=$(jq -c '.web.app="web"' <<<"$plain")
 TF_VAR_guests="$stack" TRIAL_PASS=resume "$repo/scripts/deploy.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" = "$boot"
 on_web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $GITHUB_RUN_ID > /www/index.html'"
+plain=$(jq -c '.web.alias="athens"' <<<"$plain")
+stack=$(jq -c '.web.app="web"' <<<"$plain")
+TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
+node qm config "$web_id" | grep -Fx 'name: athens'
+check_files
+if TF_VAR_guests=$(jq -c 'del(.web.data_disk)' <<<"$stack") "$repo/scripts/deploy.sh" > "$workdir/detach.log" 2>&1; then exit 1; fi
+grep 'Changing a data disk' "$workdir/detach.log"
+echo 'PASS: rename kept the VM and its data, and disk detachment was refused'
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 on_web 'test ! -e /opt/homelab/compose.yml && test -z "$(sudo docker ps -q)"'
 TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
@@ -228,8 +242,14 @@ bash "$repo/scripts/compose-data.sh" backup web
 ALLOW_DELETE='proxmox_virtual_environment_vm.debian["web"]' "$repo/scripts/deploy.sh"
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" != "$boot"
+replacement_key=$(web_key)
+[[ -n $original_key && -n $replacement_key && $replacement_key != "$original_key" ]]
+on_web hostname
 bash "$repo/scripts/compose-data.sh" restore web
+# Remove the alias before the host restart to exercise cloud-init on a renamed VM.
+stack=$(jq -c 'del(.web.alias)' <<<"$stack")
 TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
+node qm config "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)" | grep -Fx 'name: web'
 check_files
 echo 'PASS: replacement web VM served the restored file and probe retained its record'
 if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory; then
