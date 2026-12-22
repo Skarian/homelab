@@ -26,6 +26,10 @@ boot() {
     truncate -s 4G "$vm/usb-data.raw"
     for disk in "$vm"/*.raw; do printf %s "$marker" | dd of="$disk" conv=notrunc status=none; done
     truncate -s 18G "$vm/blank.raw"
+    mkdir "$vm/existing"
+    echo before-install > "$vm/existing/original"
+    truncate -s 12G "$vm/managed.raw"
+    mkfs.ext4 -q -L homelab-data -d "$vm/existing" "$vm/managed.raw"
     cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$vm/vars.fd"
   fi
   local extra=()
@@ -38,6 +42,7 @@ boot() {
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
     -drive if=pflash,format=raw,file="$vm/vars.fd" \
     "${extra[@]}" -drive if=virtio,format=raw,file="$vm/blank.raw" \
+    -drive if=virtio,format=raw,file="$vm/managed.raw" \
     -drive if=none,id=large,format=raw,file="$vm/large.raw" -device nvme,drive=large,serial=LARGE \
     -drive if=none,id=small,format=raw,file="$vm/tie-nvme.raw" -device nvme,drive=small,serial=TIE-NVME \
     -device ahci,id=ahci -drive if=none,id=sata,format=raw,file="$vm/tie-sata.raw" -device ide-hd,drive=sata,bus=ahci.0,serial=TIE-SATA \
@@ -123,9 +128,11 @@ echo 'PASS: systemd recovered the same key when the Worker became reachable'
 storage() { on 2221 "$vm/known_hosts" bash -s < ../proxmox/storage.sh; }
 storage
 on 2221 "$vm/known_hosts" 'set -e
-  test "$(grep -c "^dir: data-" /etc/pve/storage.cfg)" = 1
-  cd /mnt/pve/data-*
-  echo persistent > marker'
+  test "$(grep -c "^dir: data-" /etc/pve/storage.cfg)" = 2
+  grep -Fx before-install /mnt/pve/data-*/original
+  for path in /mnt/pve/data-*; do
+    test -e "$path/original" || echo persistent > "$path/marker"
+  done'
 on 2221 "$vm/known_hosts" poweroff || true
 wait "$(cat "$vm/pid")"
 boot enroll-test 2221 52:54:00:00:00:11 10.0.2.45
@@ -142,8 +149,9 @@ on 2221 "$vm/known_hosts" 'grep -Fx persistent /mnt/pve/data-*/marker'
 storage
 storage
 on 2221 "$vm/known_hosts" 'set -e
-  test "$(grep -c "^UUID=.* /mnt/pve/data-" /etc/fstab)" = 2
-  test "$(pvesm status | grep -c "^data-.*[[:space:]]active[[:space:]]")" = 2
+  test "$(grep -c "^UUID=.* /mnt/pve/data-" /etc/fstab)" = 3
+  test "$(pvesm status | grep -c "^data-.*[[:space:]]active[[:space:]]")" = 3
+  grep -Fx before-install /mnt/pve/data-*/original
   grep -Fx persistent /mnt/pve/data-*/marker'
 for disk in large tie-nvme tie-sata usb-data; do
   [[ $disk == "$chosen" ]] || test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"

@@ -539,7 +539,7 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   passed on `21eb55b`. The page reports the last check, not ongoing host health.
 - Independent dispatch and in-place updates passed (see [build status](#build-status)).
   On `b2c84b0` the [vault dispatch credential](https://github.com/Skarian/homelab/actions/runs/51123502417)
-  started the [disposable enrollment test](https://github.com/Skarian/homelab/actions/runs/51123536746).
+  started the [passing Worker and ISO tests](https://github.com/Skarian/homelab/actions/runs/51123536746).
   The Worker test checks that a failed update keeps the last good commit visible.
 - The ISO test checks SSH, node name resolution and Proxmox HTTPS after a
   DHCP lease change. On `78658de` the [replacement host](https://github.com/Skarian/homelab/actions/runs/51117311837)
@@ -556,8 +556,10 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   passed.
 - On `d3c8bd6` a [signed R2 upload](https://github.com/Skarian/homelab/actions/runs/51125699255)
   stopped after 65,536 bytes. The prior state was identical, a fresh Terraform
-  plan found no changes and the complete upload succeeded. This interrupted
-  the HTTP request. Killing Terraform mid-write remains untested.
+  plan found no changes and the complete upload succeeded. Separately, a local
+  Moto 5.2.7 S3 test killed Terraform 1.14.0 after 8,192 of 2,000,248 bytes.
+  The stale lock blocked a fresh plan. After confirming the writer had exited
+  and releasing that lock, the plan was clean and the full write succeeded.
 - [Whole-host recovery](https://github.com/Skarian/homelab/actions/runs/49489525145)
   passed on `e125c42` in 735 seconds after refreshing KVM permissions for each boot.
   R2 restored enrollment closed, replay was refused, and the [replacement](https://github.com/Skarian/homelab/actions/runs/49492764125)
