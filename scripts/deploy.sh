@@ -72,8 +72,13 @@ while read -r name id ip _ <&3; do
   progress "Installing temporary access for $name on $HOMELAB_NODE"
   echo "$name $key" >> "$work/guest_known_hosts"
   [[ -f $work/run-key ]] || ssh-keygen -q -t ed25519 -N '' -C homelab-run -f "$work/run-key"
+  # The template has no host keys. Preserve this clone's generated keys if a
+  # Proxmox rename causes cloud-init to run its per-instance SSH module again.
   echo "expiry-time=\"$(date -u -d '+6 hours' +%Y%m%d%H%M)\" $(cat "$work/run-key.pub")" |
-    node qm guest exec "$id" --pass-stdin 1 -- sh -c "'install -d -o debian -g debian -m 700 /home/debian/.ssh && cat > /home/debian/.ssh/authorized_keys && chown debian: /home/debian/.ssh/authorized_keys'" |
+    node qm guest exec "$id" --pass-stdin 1 -- sh -ec "'echo ssh_deletekeys: false > /etc/cloud/cloud.cfg.d/99-homelab-ssh.cfg
+      install -d -o debian -g debian -m 700 /home/debian/.ssh
+      cat > /home/debian/.ssh/authorized_keys
+      chown debian: /home/debian/.ssh/authorized_keys'" |
     jq -e '.exitcode == 0'
   cat >> "$work/guest-ssh-config" <<EOF
 Host $name
