@@ -82,12 +82,22 @@ replace_test_host() {
   trial_api hosts | jq -e --arg h "$TEST_HOST" '.open == false and .hosts[$h].state == "verified"'
   trial_api open -X POST
   jq --arg k "host:$TEST_HOST" '{network_interfaces:[{mac:.[$k].macs[0]}]}' "$work/restored.json" > "$work/replay.json"
-  test "$(curl -sS -o "$work/refusal" -w '%{http_code}' -H "Authorization: Bearer $USB_TOKEN" --data-binary "@$work/replay.json" "$ENROLL_URL/answer")" = 409
-  grep -F 'generation already served' "$work/refusal"
+  expect_refusal() {
+    local code deadline=$((SECONDS+60))
+    while true; do
+      code=$(curl -sS --max-time 15 -o "$work/refusal" -w '%{http_code}' -H "Authorization: Bearer $USB_TOKEN" --data-binary "@$work/replay.json" "$ENROLL_URL/answer")
+      if [[ $code == "$1" ]]; then grep -F "$2" "$work/refusal"; return; fi
+      [[ $code == 409 && $SECONDS -lt $deadline ]] && grep -Fq 'generation already served' "$work/refusal" || return 1
+      sleep 2
+    done
+  }
+  expect_refusal 409 'generation already served'
   progress "Replay refused. Authorizing generation 2 on a blank disk with a new NIC"
   jq '.vars.HOSTS |= (fromjson | .[].generation=2 | .[].replace_generation=1 | tojson)' "$work/wrangler.json" > "$work/reinstall.json"
   publish "$work/reinstall.json"
+  expect_refusal 403 'replacement requires new network cards'
   boot_test_host 2
+  expect_refusal 403 'retired network card'
   trial_api hosts | jq -e --arg h "$TEST_HOST" '.hosts[$h] | .macs == ["52:54:00:12:34:52"] and .retired_macs == ["52:54:00:12:34:51"]'
   progress "Full recovery took $((SECONDS-start)) seconds. Verified Drive record $TEST_HOST"
 

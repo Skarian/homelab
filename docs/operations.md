@@ -325,10 +325,12 @@ can report only for that host and install generation.
   `/import`, compare its generations with `hosts.json`, then POST `/open`.
   Records now use `host:<name>` and include discovered `macs`; old serial-keyed trial
   exports must be reconciled before opening enrollment, never treated as an empty lab.
-- **All NICs replaced** — power off the old host. Keep its node ID, set
+- **All NICs replaced** — power off the old host and retire its verified Tailscale device.
+  Leave all old NICs behind, including USB adapters. Keep the same `hosts.json` key, set
   `replace_generation` to its current generation and increase `generation` by one.
   The first unknown machine with the USB token claims the sole pending name.
-  Remove `replace_generation` after enrollment. The old NICs stay retired.
+  Remove `replace_generation` after enrollment to allow future reinstalls.
+  A single retired NIC blocks enrollment even alongside a new one.
 - **Terraform state:** use the pinned Terraform CLI with `AWS_ACCESS_KEY_ID` and
   `AWS_SECRET_ACCESS_KEY` from the Terraform vault item. Set `AWS_ENDPOINT_URL_S3` to
   `https://<account-id>.r2.cloudflarestorage.com`. For example, run

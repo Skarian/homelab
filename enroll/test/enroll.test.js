@@ -113,6 +113,13 @@ test('a replacement retires old NICs and credentials across ledger recovery', as
   expect((await answer(a)).status).toBe(403)
   expect((await answer(b)).status).toBe(409)
   expect((await answer(c)).status).toBe(200)
+  await declare({ 'enroll-test': { generation: 3, replace_generation: 1 } })
+  expect((await answer(b)).status).toBe(403)
+  await declare({ 'enroll-test': { generation: 3 } })
+  const mixed = await call('POST', '/answer', 'usb-test-token', { network_interfaces: [{ mac: b }, { mac: a }] })
+  expect(mixed.status).toBe(403)
+  expect(await mixed.text()).toBe('retired network card')
+  expect((await answer(b)).status).toBe(200)
 })
 
 test('a replacement requires the recorded generation and exactly one increment', async () => {
