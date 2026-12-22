@@ -167,7 +167,7 @@ PY
   node bash -se -- "$id" "$host" "$peer" "$guest" <<'NODE'
 id=$1
 pvesh set /cluster/firewall/options --enable 1 --policy_in ACCEPT
-qm shutdown "$id"
+qm shutdown "$id" --timeout 120
 net=$(qm config "$id" | sed -n 's/^net0: //p')
 qm set "$id" --net0 "${net/,firewall=0/},firewall=1"
 allow=
@@ -194,7 +194,7 @@ NODE
       (( SECONDS < deadline )) || return 1
       sleep 2
     done
-    connections filtered
+    connections filtered || { node pve-firewall status; return 1; }
     return
   fi
   echo 'Restarting the disposable Proxmox host with the web VM powered off'
