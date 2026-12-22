@@ -205,16 +205,26 @@ check_files() {
   check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 }
 storage=$(node pvesh get /nodes/pve1/storage --output-format json | jq -er '.[] | .storage | select(startswith("data-"))')
-plain=$(jq -nc --arg storage "$storage" '{probe:{app:"probe"},web:{cores:1,datastore:$storage}}')
+plain=$(jq -nc --arg storage "$storage" '{probe:{app:"probe"},web:{cores:1,datastore:$storage,data_disk:{datastore:"local",size_gb:1}}}')
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 web_id=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)
 node qm config "$web_id" | grep "^scsi0: $storage:"
+node qm config "$web_id" | grep '^virtio1: local:'
+on_web 'mountpoint /srv'
 boot=$(on_web cat /proc/sys/kernel/random/boot_id)
 on_web 'test "$(nproc)" = 1 && ! command -v docker'
 stack=$(jq -c '.web.app="web"' <<<"$plain")
 TF_VAR_guests="$stack" TRIAL_PASS=resume "$repo/scripts/deploy.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" = "$boot"
 on_web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $GITHUB_RUN_ID > /www/index.html'"
+plain=$(jq -c '.web.alias="athens"' <<<"$plain")
+stack=$(jq -c '.web.app="web"' <<<"$plain")
+TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
+node qm config "$web_id" | grep -Fx 'name: athens'
+check_files
+if TF_VAR_guests=$(jq -c 'del(.web.data_disk)' <<<"$stack") "$repo/scripts/deploy.sh" > "$workdir/detach.log" 2>&1; then exit 1; fi
+grep 'Changing a data disk' "$workdir/detach.log"
+echo 'PASS: rename kept the VM and its data, and disk detachment was refused'
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 on_web 'test ! -e /opt/homelab/compose.yml && test -z "$(sudo docker ps -q)"'
 TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"

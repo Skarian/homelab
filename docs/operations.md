@@ -173,8 +173,10 @@ key logs in as root.
 
 ## Guests on a node
 
-Set `guests` under each host in `hosts.json`. Keep VM names stable to update
-them in place. Only one host can own the probe and its Drive repository.
+Set `guests` under each host in `hosts.json`. Keep guest keys stable for
+Terraform, runner SSH, IP lookup and backups. Edit only the guest's `alias`
+to change its Proxmox display name. This does not rename the running guest OS
+or create a DNS record. Only one host can own the probe and its Drive repository.
 
 ```json
 {
@@ -185,11 +187,24 @@ them in place. Only one host can own the probe and its Drive repository.
       "sandbox": { "cores": 1, "memory_mb": 1024 }
     }
   },
-  "worker2": { "generation": 1, "guests": { "web": { "app": "web" } } }
+  "worker2": {
+    "generation": 1,
+    "guests": {
+      "web": {
+        "alias": "athens", "app": "web",
+        "data_disk": { "datastore": "local-lvm", "size_gb": 10 }
+      }
+    }
+  }
 }
 ```
 
-Omit `app` for a plain Debian VM. Set `datastore` to choose storage for a new VM.
+Omit `app` for a plain Debian VM. Set `datastore` for its OS disk. On a new
+plain or Compose VM, optionally set `data_disk` to mount a separate disk at
+`/srv`. Pick its datastore independently. Keep that declaration unchanged.
+To migrate, stop the stack, back up, restore on a fresh VM and verify before
+deleting the original. Both disks belong to the VM and are deleted with it.
+The probe keeps its own backup and restore path under `/var/lib`.
 The sample `probe` uses its own playbook and Drive backup. Other apps use
 `apps/<app>/compose.yml`, one stack per VM with a health check on each service.
 The web example serves files from `/srv/homelab/web` on guest loopback.
