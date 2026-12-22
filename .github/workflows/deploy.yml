@@ -109,6 +109,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 ovmf acl
 
+      - name: Install Compose backup tools on the trial runner
+        if: inputs.trial && matrix.pass == 'resume'
+        run: sudo apt-get update -qq && sudo apt-get install -y restic rclone
+
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         if: ${{ !inputs.live_test }}
         with:
