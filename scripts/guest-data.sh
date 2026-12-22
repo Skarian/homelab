@@ -3,9 +3,15 @@
 set -euo pipefail
 disk=/dev/disk/by-id/virtio-homelab-data
 udevadm settle
-[[ -b $disk && $(lsblk -nro TYPE "$disk") == disk ]]
+[[ -b $disk && $(lsblk -nro TYPE "$disk") == disk ]] || { echo "Expected a dedicated disk at $disk" >&2; exit 1; }
+verify_mount() {
+  expected=$(lsblk -dnro MAJ:MIN "$disk")
+  actual=$(findmnt -nro MAJ:MIN -M /srv)
+  [[ -n $expected && $actual == "$expected" ]] ||
+    { echo "/srv mounted on $actual, expected $expected" >&2; exit 1; }
+}
 if mountpoint -q /srv; then
-  [[ $(findmnt -n -o MAJ:MIN -M /srv) == "$(lsblk -dnro MAJ:MIN "$disk")" ]]
+  verify_mount
   exit
 fi
 mkdir -p /srv
@@ -23,4 +29,4 @@ if ! grep -qE '^[^#[:space:]]+[[:space:]]+/srv[[:space:]]' /etc/fstab; then
   systemctl daemon-reload
 fi
 mount /srv
-[[ $(findmnt -n -o MAJ:MIN -M /srv) == "$(lsblk -dnro MAJ:MIN "$disk")" ]]
+verify_mount
