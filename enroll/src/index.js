@@ -168,7 +168,7 @@ ordering = "network-online"
       this.kv.put(`host:${name}`, latest)
       console.log(name, 'joined')
       try {
-        latest.run = await this.dispatchDeploy(`enrolled ${name}`)
+        Object.assign(latest, await this.dispatchDeploy(`enrolled ${name}`))
       } catch {
         console.error(name, 'deployment dispatch unconfirmed')
         return text('ok')
@@ -211,13 +211,15 @@ ordering = "network-online"
   async dispatchDeploy(reason) {
     if (!this.env.GITHUB_TOKEN) return
     const response = await fetch(`https://api.github.com/repos/${this.env.GITHUB_REPO}/actions/workflows/deploy.yml/dispatches`, {
-      signal: AbortSignal.timeout(10000),
       method: 'POST',
       headers: { Authorization: `Bearer ${this.env.GITHUB_TOKEN}`, 'User-Agent': 'homelab-enroll', 'X-GitHub-Api-Version': '2026-03-10' },
       body: JSON.stringify({ ref: 'main', inputs: { reason, trial: this.env.TRIAL || '' } }),
     })
-    if (!response.ok) throw new Error(`deploy dispatch: ${response.status}`)
-    return (await response.json()).workflow_run_id
+    if (!response.ok) {
+      console.error('deploy dispatch', response.status)
+      return { dispatch_failed: true }
+    }
+    return { run: (await response.json()).workflow_run_id }
   }
 
   deployer(handler) {

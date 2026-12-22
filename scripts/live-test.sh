@@ -2,7 +2,7 @@
 work=${HOMELAB_WORKDIR:?}
 trial_api() { curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
 boot_test_host() {
-  local run failure stage='waiting for USB' previous='' saved='' dispatch_deadline
+  local run failure stage='waiting for USB' previous='' saved=''
   if [[ $1 == 1 ]]; then
     progress "Building installer for $TEST_HOST at $ENROLL_URL"
     enroll/build-iso.sh "$work/test.iso" "$ENROLL_URL/answer"
@@ -29,7 +29,7 @@ boot_test_host() {
   vm_pid=$!
   while kill -0 "$vm_pid" 2>/dev/null; do
     trial_api hosts |
-      jq --arg host "$TEST_HOST" --argjson g "$1" '.hosts[$host] | if .generation == $g then {state, phase, last_seen, retry, run: (.run // .deployment.run)} else null end' > "$work/enrollment.log"
+      jq --arg host "$TEST_HOST" --argjson g "$1" '.hosts[$host] | if .generation == $g then {state, phase, last_seen, retry, dispatch_failed, run: (.run // .deployment.run)} else null end' > "$work/enrollment.log"
     stage=$(jq -r '(.state // "waiting for USB") + (if .phase then " / " + .phase else "" end) +
       (if .retry then " (last failure: \(.retry.phase), exit \(.retry.code), attempt \(.retry.count) at \(.retry.at))"
        else "" end) + (if .last_seen then " | last contact " + .last_seen else "" end)' "$work/enrollment.log")
@@ -59,12 +59,9 @@ boot_test_host() {
         jq -e --arg host "$TEST_HOST" --arg commit "$commit" '.hosts[$host].verified_commit == $commit'
       return
     fi
-    if jq -e '.state == "joined" or .state == "verified"' "$work/enrollment.log" >/dev/null; then
-      : "${dispatch_deadline:=$((SECONDS + 120))}"
-      if (( SECONDS >= dispatch_deadline )); then
-        log_event "$TEST_HOST joined but GitHub did not confirm a deployment run within two minutes"
-        return 1
-      fi
+    if jq -e '.dispatch_failed' "$work/enrollment.log" >/dev/null; then
+      log_event "$TEST_HOST joined but GitHub rejected the deployment request"
+      return 1
     fi
     sleep 10
   done

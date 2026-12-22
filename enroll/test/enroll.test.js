@@ -184,7 +184,7 @@ test('first boot reports the failed phase without advancing enrollment or storin
   expect((await host()).retry).toBeUndefined()
 })
 
-test.each([123, undefined])('join dispatches once and permits verification with run ID %s', async run => {
+test.each([{ run: 123 }, { dispatch_failed: true }, {}])('join dispatches once and permits verification with result %j', async result => {
   const nonce = nonceOf(await (await answer()).text())
   await keys(nonce)
   await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), async store => {
@@ -194,7 +194,7 @@ test.each([123, undefined])('join dispatches once and permits verification with 
     let attempts = 0
     store.dispatchDeploy = async () => {
       attempts++
-      if (run) return run
+      if (result.run || result.dispatch_failed) return result
       throw Error('response lost')
     }
     try {
@@ -202,14 +202,15 @@ test.each([123, undefined])('join dispatches once and permits verification with 
       const host = store.kv.get('host:enroll-test')
       expect(host).toMatchObject({ state: 'joined', node_id: 'n1', address: '100.64.0.1' })
       expect(host.authkey).toBeUndefined()
-      expect(host.run).toBe(run)
+      expect(host.run).toBe(result.run)
+      expect(host.dispatch_failed).toBe(result.dispatch_failed)
       expect((await join()).status).toBe(200)
       expect(attempts).toBe(1)
     } finally {
       delete store.dispatchDeploy
     }
   })
-  expect((await statusPage()).includes('Dispatch unconfirmed')).toBe(!run)
+  expect((await statusPage()).includes('Dispatch unconfirmed')).toBe(!result.run)
   expect((await deploy('POST', '/verified/enroll-test', { commit: 'manual' })).status).toBe(200)
   expect(await statusPage()).not.toContain('Dispatch unconfirmed')
   expect((await answer()).status).toBe(409)
