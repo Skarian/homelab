@@ -56,6 +56,7 @@ console_pid=$!
 "$repo/scripts/deploy.sh" -e app_version=v1
 kill "$console_pid" 2>/dev/null || true
 check_app v1 "persistent-record-$GITHUB_RUN_ID" write
+guest 'systemctl is-enabled homelab-probe && ! command -v docker'
 tokens_gone
 
 echo '::group::Reject an API certificate from an untrusted CA or for another name'
