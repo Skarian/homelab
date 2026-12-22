@@ -1,6 +1,6 @@
 # Homelab architecture plan
 
-Updated 2026-12-15. This is the working plan for skaria.cloud.
+Updated 2026-12-22. This is the working plan for skaria.cloud.
 Start with the [milestones](#milestones) for what to build and the
 [build status](#build-status) for what has actually passed.
 Earlier candidates and reviews are summarized in [the history](architecture-history.md);
@@ -46,9 +46,8 @@ Confirmed by the user:
 - Automate storage setup, host access, credentials, provider configuration, and
   application connections. The user can SSH in after onboarding.
 - Human access uses Tailscale SSH and memorable, user-selected machine names.
-- Tailscale provides sensitive private access; Cloudflare Tunnel provides services
-  that should open in a browser on another PC. Both use the Cloudflare-managed
-  domain skaria.cloud.
+- Home services work on the LAN. Use Tailscale for private remote access
+  and administration. Publish only selected services through Cloudflare Tunnel.
 - Normal operation must not require repeated interactive 1Password logins.
 - Show onboarding progress after USB boot without needing the machine's console:
   last confirmed stage, last contact, deployment run and verified result.
@@ -172,6 +171,11 @@ Recheck R11 before reinstalling a machine that now holds data.
 VMs. Factory agents get a separate VM with no management access. Keep the
 hypervisor for infrastructure. Isolate more workloads when their trust differs.
 
+**R16. LAN-first networking (2026-12-22).** VMs and containers can reach the
+internet and shared services by default, including a shared MCP server. No
+per-endpoint allowlists. Keep administrative access private and retain local
+recovery. Revisit isolation for workloads that need it.
+
 ## Build status
 
 On `6284e8c`, the [host runner](https://github.com/Skarian/homelab/actions/runs/49433037461)
@@ -197,7 +201,7 @@ Production stays off. Keep physical installation last, after the virtual rehears
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
 | 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48691494754) on `664bada`: ten Worker tests; real 9.2-1 ISO claims a name without supplied machine identifiers; second VM refused with markers intact; one tied 16 GiB disk selected and all other markers preserved; Secure Boot, SSH verification, fake-key handoff, USB-token exclusion and reboot pass | Physical firmware, disks and network adapters |
 | 4. External services | Real credentials, R2 and disposable trial | Independent dispatch, merge update, Tailscale join, CI SSH, DNS, Ansible, Terraform, R2 and cleanup | Personal SSH and physical credentials |
-| 5. Factory and data | Native Pi, Compose and SQLite | Disposable VM isolation and live Drive restores | Deployed network policy, native workspace recovery and provider access |
+| 5. Factory and data | Native and Compose fixtures | Native workspace recovery, image rollback and live Drive restores | Scheduled native backups, automated release PRs and real Factory design |
 | 6. Physical OptiPlex | Reusable USB design | Virtual only | Recovery key, dispatch, LAN, firmware, real disks and NICs |
 | 7. Stateful move | Two enrolled virtual hosts | PR placement, final backup and same SSH name | Physical network and real workload downtime |
 
@@ -489,8 +493,8 @@ authorization per generation, and R2 state as implementation defaults. The
 installer and SSH tests must establish feasibility before live use. Record any
 necessary departure and its evidence instead of silently changing the design.
 
-Before the physical pilot, record actual hardware, addresses, recovery access,
-factory placement, and the human SSH account. Before valuable data is kept, choose
+Before the physical pilot, confirm the machine, recovery access and human SSH
+account. Record its DHCP address during the pilot. Before valuable data is kept, choose
 acceptable data loss and recovery time, Google authentication, backup keys, and
 restore procedure. Downtime tolerance does not define data-loss tolerance.
 
@@ -678,7 +682,7 @@ on one runner. The test did not measure continuous availability or exercise
 the physical lab push job. The temporary setup is in `fde355c..4cc7bbc` with
 the harness introduced by [PR #42](https://github.com/Skarian/homelab/pull/42).
 
-### 5. Prove Factory and rehearse the whole sequence
+### 5. Rehearse recovery and Factory delivery with disposable workloads
 
 - [Live recovery](https://github.com/Skarian/homelab/actions/runs/51150035268)
   took 20 min 40 s on `cb4b6c8`. The [source](https://github.com/Skarian/homelab/actions/runs/51152484075)
@@ -708,16 +712,18 @@ the harness introduced by [PR #42](https://github.com/Skarian/homelab/pull/42).
   addresses in SSH, the probe alias and the allow rule before checking access.
   [Dynamic lookup](https://github.com/Skarian/homelab/actions/runs/49637264457/job/152874220423)
   passed on `5bc15c3`. The probe now looks up its current IP on demand.
-  Automatic firewall updates and real model access remain open.
-- A real release from the separate Factory repo must open a digest update in
-  Home Lab. Merge it, launch a sandboxed agent, reach an approved model, then
-  roll back. A sample artifact proves only the delivery mechanism.
-- From the agent VM verify management access is denied and deployment secrets,
-  state, other services and backup deletion are unavailable. Keep backup
-  authority outside the agent. The probe's shared Drive credentials do not qualify.
+  The restrictive firewall rules above were disposable experiments.
+- After the pilot, automate Factory release PRs and test the chosen agent,
+  model and rollback path. The fixtures prove only the delivery mechanism.
+- Keep management credentials, deployment state and backup deletion authority
+  outside the agent VM. Test access to shared services such as MCP.
 - Repeat the full rehearsal if the installer or deployment changes before the pilot.
 
 ### 6. Physical pilot
+
+Start with host enrollment and recovery on `node01` (alias `delphi`). Verify
+personal Tailscale SSH and denial for an unauthorized identity. Decide the
+Factory application and model setup after the platform proves reliable.
 
 Use one expendable x86 PC with no valuable disks attached. Confirm actual USB
 media, firmware boot order, Secure Boot, NIC and disk enumeration, router behavior,
@@ -725,6 +731,11 @@ power cycles and unattended restart. With Tailscale off, find the host from a
 laptop, verify recovery SSH and Proxmox HTTPS, and record how to reach the
 LAN address if the usual name still resolves to the Tailscale address.
 The Radxa needs a separate ARM onboarding path.
+
+After the pilot, use one `service.skaria.cloud` name per web service. Point
+router DNS overrides at shared Caddy for local HTTPS. Use Tailscale for remote
+private access and Cloudflare Tunnel for explicitly public names. Verify the
+same URL at home and away, and local access during an internet outage.
 
 ## Sources
 
