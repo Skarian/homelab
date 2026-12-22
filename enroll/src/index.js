@@ -161,13 +161,19 @@ ordering = "network-online"
       const device = await this.tailscaleDevice(body.node_id, record.name)
       if (device.hostname !== record.name || !device.tags?.includes(this.env.TAILSCALE_TAG)) return text('device does not match this host', 409)
       const latest = this.kv.get(`host:${name}`)
-      const run = await this.dispatchDeploy(`enrolled ${record.name}`)
-      Object.assign(latest, { node_id: body.node_id, address: device.addresses[0], state: 'joined', run, last_seen: record.last_seen })
+      Object.assign(latest, { node_id: body.node_id, address: device.addresses[0], state: 'joined', last_seen: record.last_seen })
       delete latest.phase
       delete latest.authkey
       delete latest.retry
       this.kv.put(`host:${name}`, latest)
       console.log(name, 'joined')
+      try {
+        latest.run = await this.dispatchDeploy(`enrolled ${name}`)
+      } catch {
+        console.error(name, 'deployment dispatch unconfirmed')
+        return text('ok')
+      }
+      this.kv.put(`host:${name}`, latest)
       return text('ok')
     }
     return text('not found', 404)
@@ -205,6 +211,7 @@ ordering = "network-online"
   async dispatchDeploy(reason) {
     if (!this.env.GITHUB_TOKEN) return
     const response = await fetch(`https://api.github.com/repos/${this.env.GITHUB_REPO}/actions/workflows/deploy.yml/dispatches`, {
+      signal: AbortSignal.timeout(10000),
       method: 'POST',
       headers: { Authorization: `Bearer ${this.env.GITHUB_TOKEN}`, 'User-Agent': 'homelab-enroll', 'X-GitHub-Api-Version': '2026-03-10' },
       body: JSON.stringify({ ref: 'main', inputs: { reason, trial: this.env.TRIAL || '' } }),
@@ -263,7 +270,7 @@ ordering = "network-online"
       const retry = h.retry && `${h.retry.phase} ×${h.retry.count} (exit ${h.retry.code})`
       return `<h2>${escape(alias ? `${alias} (${name})` : name)}</h2><p>${escape(h.state ?? 'Waiting for USB')} · Last contact ${escape(h.last_seen)}
         <p>Enrollment step ${escape(h.phase)} · Last retry ${escape(retry)}
-        <p>Deployment ${escape(d.stage)} · ${escape(d.at)}
+        <p>Deployment ${escape(d.stage ?? (h.state === 'joined' && !run ? 'Dispatch unconfirmed. Check Actions and run Deploy if missing.' : undefined))} · ${escape(d.at)}
         ${b ? `<p>Backup ${health} · Last success ${escape(b.lastSuccess)}` : ''}
         <p>Requested ${escape(d.commit?.slice(0, 12))} · Last verified ${escape(h.verified_commit?.slice(0, 12))}
         ${run ? `· <a href="https://github.com/${this.env.GITHUB_REPO}/actions/runs/${Number(run)}">Actions log</a>` : ''}`
