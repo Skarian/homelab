@@ -87,14 +87,18 @@ export ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config"
 failed=()
 while read -r name _ _ data_disk_gb app <&3; do
   printf '[app]\n%s\n' "$name" > "$work/apps.ini"
-  progress "Checking guest storage on $name"
-  ssh -F "$work/guest-ssh-config" "$name" "sudo bash -se -- $data_disk_gb" < "$repo/scripts/guest-storage.sh" ||
+  native=
+  if [[ $app == probe-stopped ]]; then native=probe
+  elif [[ -n $app && -f $repo/apps/$app/app.yml ]]; then native=$app
+  fi
+  progress "Preparing $name for ${app:-stack removal}"
+  ssh -F "$work/guest-ssh-config" "$name" "sudo bash -se -- $data_disk_gb $native" < "$repo/scripts/prepare-guest.sh" ||
     { failed+=("$name"); continue; }
   progress "Configuring ${app:-stopped stack} on $name"
   if [[ $app == probe-stopped ]]; then
     progress "Stopping the probe and taking its final backup on $HOMELAB_NODE"
-    ssh -F "$work/guest-ssh-config" probe 'sudo bash -se' < "$repo/apps/probe/stop.sh"
-  elif [[ -n $app && -f $repo/apps/$app/app.yml ]]; then
+    ssh -F "$work/guest-ssh-config" "$name" 'sudo bash -se' < "$repo/apps/probe/stop.sh"
+  elif [[ -n $native ]]; then
     args=()
     if [[ $app == probe ]]; then args=("$@"); fi
     ansible-playbook -i "$work/apps.ini" "$repo/apps/$app/app.yml" "${args[@]}" &&
