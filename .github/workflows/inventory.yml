@@ -1,0 +1,25 @@
+name: Inventory
+
+on:
+  pull_request:
+    paths:
+      - hosts.json
+      - config/validate-hosts.jq
+      - scripts/**
+      - proxmox/tests/deploy-hosts.sh
+      - .github/workflows/inventory.yml
+      - .github/workflows/deploy.yml
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: jq -se -f config/validate-hosts.jq hosts.json
+      - run: for script in scripts/*.sh; do bash -n "$script" || exit 1; done
+      - run: bash proxmox/tests/deploy-hosts.sh

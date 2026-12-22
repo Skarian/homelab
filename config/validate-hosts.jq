@@ -1,0 +1,12 @@
+def generation: type == "number" and . >= 1 and . <= 9007199254740991 and floor == .;
+if length != 1 or (.[0] | type) != "object" then error("Expected one host inventory") else .[0] end |
+[(keys[]), (.[] | select(has("alias")) | .alias)] as $names |
+if any($names[]; test("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?\\z") | not) then error("Invalid host name")
+elif ($names | unique | length) != ($names | length) then error("Duplicate node ID or alias")
+elif any(.[]; .generation | generation | not) then error("Expected a positive integer generation")
+elif any(.[]; .replace_generation != null and
+  ((.replace_generation | generation | not) or .generation != .replace_generation + 1))
+then error("Replacement must advance exactly one generation")
+elif any(.[]; has("guests") and (.guests | type) != "object") then error("Expected a guest map")
+elif ([.[] | select(.guests.probe.app == "probe")] | length) > 1 then error("Only one probe writer is allowed")
+else true end

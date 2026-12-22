@@ -2,9 +2,14 @@
 set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp"/{scripts,enroll/node_modules/.bin}
+mkdir -p "$tmp"/{scripts,config,enroll/node_modules/.bin}
+cp config/validate-hosts.jq "$tmp/config/"
 cp scripts/{deploy-lab,progress,wait-dns,backup-compose,guest-ssh}.sh "$tmp/scripts/"
 cd "$tmp"
+jq -se -f config/validate-hosts.jq <<< '{"first":{"generation":2,"replace_generation":1}}'
+for invalid in '{}' '{"generation":0}' '{"generation":1.5}' '{"generation":3,"replace_generation":1}' '{"generation":1,"guests":[]}'; do
+  if jq -se -f config/validate-hosts.jq <<< "{\"first\":$invalid}"; then exit 1; fi
+done
 export tmp HOMELAB_WORKDIR=$tmp GITHUB_STEP_SUMMARY=$tmp/summary ENROLL_URL=https://example.invalid DEPLOY_TOKEN=fake
 export CLOUDFLARE_API_TOKEN=fake CLOUDFLARE_ZONE_ID=fake
 git() { echo test-commit; }

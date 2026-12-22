@@ -59,17 +59,14 @@ enroll export > "$work/enroll-export.json"
 save "enroll/$(date -u +%Y%m%dT%H%M%SZ).json" "$work/enroll-export.json"
 jq -e .open "$work/records.json" > /dev/null || echo "Enrollment is closed until restored records are confirmed." >> "$report"
 desired=${HOSTS_FILE:-$repo/hosts.json}
+jq -se -f "$repo/config/validate-hosts.jq" "$desired" >/dev/null
 jq -r --slurpfile desired "$desired" '
   $desired[0] as $d | .hosts as $hosts |
   [$d | to_entries[] | select(.value.guests.probe.app == "probe") | .key] as $owners |
   [$d | to_entries[] | select(.value.guests.probe.app == "probe-stopped") | .key] as $stopped |
   [$hosts | to_entries[] | select(.value.address and .value.name == .key and
     $d[.key].generation == .value.generation) | .key] as $ready |
-  [($d | keys[]), ($d[] | select(has("alias")) | .alias)] as $names |
-  if any($names[]; test("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?\\z") | not) then error("Invalid host name")
-  elif ($names | unique | length) != ($names | length) then error("Duplicate node ID or alias")
-  elif ($owners | length) > 1 then error("Only one probe writer is allowed")
-  elif ($stopped | length) > 0 and $d[$owners[0] // ""].initialize_backup
+  if ($stopped | length) > 0 and $d[$owners[0] // ""].initialize_backup
     then error("A moved probe must restore its backup")
   elif any($hosts | to_entries[]; .key as $k | .value.backup and ($owners + $stopped | index($k)) == null)
     then error("Declare the previous probe as probe-stopped")
