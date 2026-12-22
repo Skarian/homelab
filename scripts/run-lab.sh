@@ -94,7 +94,7 @@ fi
 
 cp -r enroll/src "$work/"
 jq --arg name "$worker" --arg tag "$tag" \
-  --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c 'map_values({generation,network,alias})' "$HOSTS_FILE")" '
+  --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c 'map_values({generation,replace_generation,network,alias})' "$HOSTS_FILE")" '
   .name=$name | .routes[0].pattern=(env.ENROLL_URL | sub("^https://"; "")) |
   .vars += {PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
             TAILSCALE_TAG:$tag, GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' enroll/wrangler.jsonc > "$work/wrangler.json"

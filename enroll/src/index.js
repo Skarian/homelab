@@ -45,12 +45,19 @@ export class Store extends DurableObject {
         mac !== '00:00:00:00:00:00' && !(parseInt(mac, 16) & 1))
     if (!macs.length) return text('no usable network-card address', 422)
     const desired = JSON.parse(this.env.HOSTS ?? '{}')
-    const matches = [...this.kv.list({ prefix: 'host:' })]
-      .filter(([, record]) => record.macs?.some(mac => macs.includes(mac)))
+    const records = new Map(this.kv.list({ prefix: 'host:' }))
+    const overlaps = list => list?.some(mac => macs.includes(mac))
+    if ([...records.values()].some(record => overlaps(record.retired_macs))) return text('retired network card', 403)
+    const matches = [...records].filter(([, record]) => overlaps(record.macs))
     if (matches.length > 1) return text('network cards match multiple machines', 409)
     let name = matches[0]?.[0].slice(5)
     if (!name) {
-      const pending = Object.keys(desired).filter(id => !this.kv.get(`host:${id}`))
+      const pending = Object.keys(desired).filter(id => {
+        const old = records.get(`host:${id}`)
+        const { generation, replace_generation } = desired[id]
+        return replace_generation == null ? !old
+          : old?.generation === replace_generation && generation === replace_generation + 1
+      })
       if (pending.length !== 1) {
         console.log(`refused new machine: ${pending.length} pending names`)
         return text('declare exactly one pending machine name', pending.length ? 409 : 403)
@@ -65,8 +72,11 @@ export class Store extends DurableObject {
       console.log(`refused ${name}: generation ${host.generation} already served`)
       return text('generation already served; declare a new generation in Git to reinstall', 409)
     }
+    if (matches.length && host.replace_generation != null) return text('replacement requires new network cards', 403)
+    const retired_macs = record?.retired_macs ?? []
+    if (record && !matches.length) retired_macs.push(...record.macs)
     if (record?.nonce) this.kv.delete(`nonce:${record.nonce}`)
-    this.kv.put(`host:${name}`, { name, macs, dmi, dhcp: !host.network, generation: host.generation, state: 'answered',
+    this.kv.put(`host:${name}`, { name, macs, retired_macs, dmi, dhcp: !host.network, generation: host.generation, state: 'answered',
       nonce: nonceHash, last_seen: new Date().toISOString() })
     this.kv.put(`nonce:${nonceHash}`, name)
     console.log(`answered ${name} generation ${host.generation}`)

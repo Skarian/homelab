@@ -97,6 +97,43 @@ test('a generation bump reinstalls only the bound machine and retires its old cr
   expect((await call('GET', `/first-boot/${oldNonce}`)).status).toBe(404)
 })
 
+test('a replacement retires old NICs and credentials across ledger recovery', async () => {
+  const oldNonce = nonceOf(await (await answer(a)).text())
+  const replacement = { 'enroll-test': { generation: 2, replace_generation: 1 } }
+  await declare({ ...replacement, second: { generation: 1 } })
+  expect((await answer(b)).status).toBe(409)
+  await declare(replacement)
+  expect((await answer(a)).status).toBe(403)
+  expect((await answer(b)).status).toBe(200)
+  expect((await answer(c)).status).toBe(403)
+  expect((await keys(oldNonce)).status).toBe(401)
+  await deploy('POST', '/import', await (await deploy('GET', '/export')).json())
+  await deploy('POST', '/open')
+  await declare({ ...replacement, second: { generation: 1 } })
+  expect((await answer(a)).status).toBe(403)
+  expect((await answer(b)).status).toBe(409)
+  expect((await answer(c)).status).toBe(200)
+  await declare({ 'enroll-test': { generation: 3, replace_generation: 1 } })
+  expect((await answer(b)).status).toBe(403)
+  await declare({ 'enroll-test': { generation: 3 } })
+  const mixed = await call('POST', '/answer', 'usb-test-token', { network_interfaces: [{ mac: b }, { mac: a }] })
+  expect(mixed.status).toBe(403)
+  expect(await mixed.text()).toBe('retired network card')
+  expect((await answer(b)).status).toBe(200)
+})
+
+test('a replacement requires the recorded generation and exactly one increment', async () => {
+  await declare({ 'enroll-test': { generation: 2, replace_generation: 1 } })
+  expect((await answer(a)).status).toBe(403)
+  await declare(hosts)
+  await answer(a)
+  for (const replace_generation of [1, 2]) {
+    await declare({ 'enroll-test': { generation: 3, replace_generation } })
+    expect((await answer(b)).status).toBe(403)
+    expect((await answer(a)).status).toBe(403)
+  }
+})
+
 test('zero or several pending names cannot authorize an installation', async () => {
   await declare({})
   expect((await answer()).status).toBe(403)
