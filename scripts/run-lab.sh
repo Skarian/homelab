@@ -39,6 +39,9 @@ cleanup() {
     done
   fi
   if [[ -n ${TEST_HOST:-} ]]; then
+    if (( status != 0 )) && [[ -n ${LIVE_TEST:-} ]]; then
+      log_event "Inspect gdrive:$TEST_HOST/{probe,compose} and testing/$TEST_HOST/terraform.tfstate before removing failed trial data"
+    fi
     if [[ -n ${vm_pid:-} ]]; then
       kill "$vm_pid" 2>/dev/null || true
       wait "$vm_pid" || progress "QEMU exited $? (shutdown requested during cleanup)"
