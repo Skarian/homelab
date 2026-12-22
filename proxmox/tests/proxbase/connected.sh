@@ -139,31 +139,39 @@ tokens_gone
 }
 
 isolation() {
-  local id host peer boot_id restarted name vm ip
-  read -r id peer < <(terraform -chdir="$TF_DIR" output -json guests | jq -r '[.web.id,.probe.ip] | @tsv')
+  local guest=$1 id host peer boot_id restarted name vm ip
+  local -a run=(sudo)
+  if [[ $guest == factory ]]; then run+=(-Hu factory); fi
+  read -r id peer < <(terraform -chdir="$TF_DIR" output -json guests | jq -r --arg vm "$guest" '[.[$vm].id,.probe.ip] | @tsv')
   host=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
   connections() {
-    on_web sudo python3 - "$host" "$peer" "$1" <<'PY'
+    ssh -F "$workdir/guest-ssh-config" "$guest" "${run[@]}" python3 - "$host" "$peer" "$1" "$guest" <<'PY'
 import errno, socket, sys
 from urllib.request import urlopen
-host, peer, mode = sys.argv[1:]
+host, peer, mode, guest = sys.argv[1:]
 expected = (0,) if mode == 'open' else (errno.EAGAIN, errno.ETIMEDOUT)
-for addr in ((host, 22), (host, 8006), (peer, 22)):
+blocked = [(host, 22), (host, 8006), (peer, 22)]
+if guest == 'factory':
+    blocked.append((peer, 8080))
+for addr in blocked:
     with socket.socket() as s:
         s.settimeout(3)
         result = s.connect_ex(addr)
         print(mode, addr, result)
         assert result in expected, (addr, result)
-assert urlopen(f'http://{peer}:8080/', timeout=5).status == 200
+if guest == 'web':
+    assert urlopen(f'http://{peer}:8080/', timeout=5).status == 200
 PY
   }
   connections open
-  node bash -se -- "$id" "$host" "$peer" <<'NODE'
+  node bash -se -- "$id" "$host" "$peer" "$guest" <<'NODE'
 id=$1
 pvesh set /cluster/firewall/options --enable 1 --policy_in ACCEPT
-qm shutdown "$id"
+qm shutdown "$id" --timeout 120
 net=$(qm config "$id" | sed -n 's/^net0: //p')
 qm set "$id" --net0 "${net/,firewall=0/},firewall=1"
+allow=
+if [[ $4 == web ]]; then allow="OUT ACCEPT -dest $3 -p tcp -dport 8080"; fi
 cat > "/etc/pve/firewall/$id.fw" <<EOF
 [OPTIONS]
 enable: 1
@@ -174,9 +182,21 @@ policy_out: DROP
 
 [RULES]
 IN ACCEPT -source $2 -p tcp -dport 22
-OUT ACCEPT -dest $3 -p tcp -dport 8080
+$allow
 EOF
+if [[ $4 == factory ]]; then qm start "$id"; fi
 NODE
+  if [[ $guest == factory ]]; then
+    local deadline=$((SECONDS+180))
+    until ip=$(node homelab-ip factory); do (( SECONDS < deadline )) || return 1; sleep 2; done
+    sed -i "/^Host factory$/,+1 s/HostName .*/HostName $ip/" "$workdir/guest-ssh-config"
+    until ssh -o ConnectTimeout=5 -F "$workdir/guest-ssh-config" factory true; do
+      (( SECONDS < deadline )) || return 1
+      sleep 2
+    done
+    connections filtered || { node pve-firewall status; return 1; }
+    return
+  fi
   echo 'Restarting the disposable Proxmox host with the web VM powered off'
   boot_id=$(node cat /proc/sys/kernel/random/boot_id)
   proxbase stop trial
@@ -210,11 +230,14 @@ NODE
 }
 
 native() {
-  if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/{app.yml,native}; then return; fi
+  if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/{app.yml,native} proxmox/tests/proxbase/connected.sh; then return; fi
   TF_VAR_guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests") "$repo/scripts/deploy.sh"
-  ssh -F "$workdir/guest-ssh-config" factory 'sudo -Hu factory bash -se' <<'NATIVE'
+  isolation factory
+  ssh -F "$workdir/guest-ssh-config" factory 'test -s ~/.ssh/authorized_keys && sudo -Hu factory bash -se' <<'NATIVE'
 mountpoint /srv
 if command -v docker; then exit 1; fi
+if sudo -n true; then exit 1; fi
+test ! -r /home/debian/.ssh/authorized_keys
 cd ~
 test "$PWD" = /srv/factory
 test -w .
@@ -292,7 +315,7 @@ node qm config "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id
 check_files
 echo 'PASS: replacement web VM served the restored file and probe retained its record'
 if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/release; then
-  isolation
+  isolation web
   return
 fi
 local revision digest
@@ -309,7 +332,7 @@ load_factory() {
 load_factory < apps/factory/release
 curl -fsSL "https://raw.githubusercontent.com/Skarian/factory/$revision/smoke.sh" -o "$workdir/smoke.sh"
 on_web 'sudo bash -s -- --prepare factory-model' < "$workdir/smoke.sh"
-isolation
+isolation web
 on_web 'sudo bash -s -- factory factory-model' < "$workdir/smoke.sh"
 if ! git diff --quiet HEAD^ HEAD -- apps/factory/release; then
   echo "Rolling back to the previous Factory image with the same offline test"
