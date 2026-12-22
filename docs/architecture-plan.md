@@ -686,14 +686,16 @@ the harness introduced by [PR #42](https://github.com/Skarian/homelab/pull/42).
   resumed with clean plans and matching status records. Neither reported a retry.
   The old NIC was refused before and after replacement. Drive restored the probe
   row and file without later edits. Compose served its saved marker.
-  With Tailscale stopped, fresh SSH and CA-verified HTTPS passed via QEMU.
+  With Tailscale stopped, the trial recovery key and CA-verified HTTPS worked
+  through QEMU port forwarding. The run used temporary enrollment credentials
+  and shared provider accounts. Personal SSH, the physical USB enrollment
+  credential and LAN access remain untested.
   The tunnel blocked the synthetic admin path. Cleanup removed trial backups,
   guests, state, exports, both DNS records and the Worker.
 - A [separate integration run](https://github.com/Skarian/homelab/actions/runs/51150040476)
   on the same commit recovered the native workspace, restarted Proxmox and
   verified offline file reading and cached inference on the web VM before teardown.
-  The live run used temporary enrollment credentials and shared provider accounts.
-  Factory ran only in the disposable integration fixture.
+  Factory ran only in this fixture. Access to a real model provider remains open.
 - [Temporary isolation](https://github.com/Skarian/homelab/actions/runs/49579220273/job/152665651923)
   passed on `edf31b6`. Guest connections to node SSH, Proxmox and the probe
   timed out only while the bridge filter was active. Node-initiated SSH worked.
