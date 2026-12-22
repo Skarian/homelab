@@ -1,16 +1,10 @@
 #!/usr/bin/env bash
-# proxmox/dev/up.sh
 set -euo pipefail
 
 DEV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_FILE="$DEV_DIR/compose.yml"
 ENV_FILE="$DEV_DIR/.env"
 
-# Resolve password with precedence:
-# 1) environment variable PVE_ROOT_PASSWORD
-# 2) 1Password item (default: Homelab vault, "PVE Root" item, "password" field)
-# 3) proxmox/dev/.env (PVE_ROOT_PASSWORD=...)
-# 4) default 123
 PVE_ROOT_PASSWORD="${PVE_ROOT_PASSWORD:-}"
 OP_VAULT="${OP_VAULT:-Homelab}"
 OP_PVE_ROOT_ITEM="${OP_PVE_ROOT_ITEM:-PVE Root}"

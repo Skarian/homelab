@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Privileged development containers can see the host's block devices.
 set -euo pipefail
 [[ $(systemd-detect-virt --container) == none ]] || exit 0
 while read -r disk type ro removable; do

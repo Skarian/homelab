@@ -1,6 +1,3 @@
-// Deployed from main by .github/workflows/deploy.yml, which supplies HOSTS from
-// hosts.json and RECOVERY_SSH_KEY. Secrets: USB_TOKEN_SHA256, DEPLOY_TOKEN,
-// TAILSCALE_CLIENT_ID, TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN (Actions write on this repo).
 {
   "name": "homelab-enroll",
   "main": "src/index.js",

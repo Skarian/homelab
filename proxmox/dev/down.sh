@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# proxmox/dev/down.sh
 set -euo pipefail
 
 DEV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

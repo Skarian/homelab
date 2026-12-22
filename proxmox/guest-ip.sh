@@ -1,5 +1,4 @@
 #!/bin/bash
-# Ask the guest which IPv4 address it uses to reach this host, excluding Docker bridges.
 set -euo pipefail
 id=$(pvesh get /cluster/resources --type vm --output-format json |
   python3 -c 'import json, sys

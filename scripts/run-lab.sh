@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Trusted runner only. Test resources never share the lab's enrollment store.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
@@ -65,7 +64,6 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
   tag=tag:homelab-test
   export TEST_HOST=probe-${worker#enroll-test-} ENROLL_URL=https://$worker.$DOMAIN
   export HOSTS_FILE=$work/hosts.json TF_DIR=$work/terraform
-  # Derive the same trial-only credential on both runners without a shared file.
   DEPLOY_TOKEN=$(printf '%s' "$DEPLOY_TOKEN:$trial" | sha256sum | cut -d' ' -f1)
   echo "::add-mask::$DEPLOY_TOKEN"
   generation=1
@@ -95,11 +93,11 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
 fi
 
 cp -r enroll/src "$work/"
-sed '/^\/\//d' enroll/wrangler.jsonc | jq --arg name "$worker" --arg tag "$tag" \
+jq --arg name "$worker" --arg tag "$tag" \
   --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c . "$HOSTS_FILE")" '
   .name=$name | .routes[0].pattern=(env.ENROLL_URL | sub("^https://"; "")) |
   .vars += {PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
-            TAILSCALE_TAG:$tag, GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' > "$work/wrangler.json"
+            TAILSCALE_TAG:$tag, GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' enroll/wrangler.jsonc > "$work/wrangler.json"
 jq -n --arg hash "$(printf %s "$USB_TOKEN" | sha256sum | cut -d" " -f1)" '
   {USB_TOKEN_SHA256:$hash, DEPLOY_TOKEN:env.DEPLOY_TOKEN, TAILSCALE_CLIENT_ID:env.TAILSCALE_CLIENT_ID,
    TAILSCALE_CLIENT_SECRET:env.TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN:env.DISPATCH_TOKEN} |

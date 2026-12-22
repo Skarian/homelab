@@ -1,5 +1,4 @@
 ---
-# Repeatable host configuration. API tokens are per run (scripts/pve-token.sh).
 - name: Configure Proxmox hosts for Terraform
   hosts: proxmox
   gather_facts: false
@@ -27,7 +26,6 @@
       register: template_prepare
       changed_when: "'Created template 9001' in template_prepare.stdout"
 
-    # Purpose: create a least-privilege role for Terraform and bind it to a group/user.
     - name: Check existing roles
       ansible.builtin.command: pveum role list --output-format json
       register: role_list

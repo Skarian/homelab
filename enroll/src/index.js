@@ -6,7 +6,7 @@ const bearer = request => request.headers.get('Authorization')?.match(/^Bearer (
 const sha256 = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))]
   .map(byte => byte.toString(16).padStart(2, '0')).join('')
 const secret = () => [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('')
-const str = JSON.stringify // JSON strings are valid TOML basic strings
+const str = JSON.stringify
 
 export default {
   fetch: (request, env) => env.STORE.get(env.STORE.idFromName('enrollment')).fetch(request),
@@ -29,12 +29,10 @@ export class Store extends DurableObject {
     }[`${request.method} ${route}`]
     if (!handler) return text('not found', 404)
     const response = await handler.call(this, request, arg)
-    // Never log raw URLs (first-boot carries a nonce), headers or response bodies.
     if (route !== 'hosts' || !response.ok) console.log(request.method, route, response.status)
     return response
   }
 
-  // Sync KV calls between awaits are atomic: no other request runs in between.
   async answer(request) {
     const token = await sha256(bearer(request))
     const { dmi, network_interfaces = [] } = await request.json()
@@ -111,7 +109,6 @@ ordering = "network-online"
       .replaceAll('__NAME__', record.name).replaceAll('__NONCE__', nonce))
   }
 
-  // The host proves its install generation with the nonce from its answer.
   async enroll(request, step) {
     const nonceHash = await sha256(bearer(request))
     const body = await request.json()
@@ -140,7 +137,6 @@ ordering = "network-online"
       Object.assign(record, { host_keys: body.host_keys, ca: body.ca, disks: body.disks, state: record.state === 'answered' ? 'registered' : record.state })
       this.kv.put(`host:${name}`, record)
       console.log(name, 'registered')
-      // Retries reuse the issued single-use key; a host only gets one.
       const authkey = record.authkey ?? await this.tailscaleKey()
       const latest = this.kv.get(`host:${name}`)
       delete latest.retry
@@ -269,7 +265,6 @@ ordering = "network-online"
     })
   }
 
-  // A verified deployment records its commit and retires the install generation's nonce.
   async verified(request, name) {
     const { commit, backups } = await request.json()
     const record = this.kv.get(`host:${name}`)
@@ -287,7 +282,6 @@ ordering = "network-online"
     return Response.json(Object.fromEntries(this.kv.list()))
   }
 
-  // Restored records stay closed to installs until a person confirms them against Git.
   async import(request) {
     const entries = Object.entries(await request.json())
     this.ctx.storage.transactionSync(() => {

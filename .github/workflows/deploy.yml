@@ -1,7 +1,5 @@
 name: Deploy
 
-# Merging to main, or a verified enrollment, deploys the declared lab. Only one
-# deployment runs at a time and an active one is never cancelled.
 on:
   push:
     branches: [main]
@@ -21,8 +19,8 @@ on:
 
 permissions:
   contents: read
-  actions: write # The temporary Worker dispatches the test deployment.
-  id-token: write # Tailscale workload identity federation
+  actions: write
+  id-token: write
 
 concurrency:
   group: ${{ inputs.live_test && 'host-trial' || inputs.trial && 'trial-deploy' || 'deploy' }}
@@ -48,11 +46,11 @@ jobs:
       TF_IN_AUTOMATION: "true"
       WRANGLER_SEND_METRICS: "false"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
-      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         if: ${{ !inputs.live_test }}
         with:
           terraform_version: 1.14.0
@@ -71,7 +69,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 ovmf acl
 
-      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         if: ${{ !inputs.live_test }}
         with:
           oauth-client-id: ${{ vars.TAILSCALE_FEDERATED_CLIENT_ID }}
@@ -79,7 +77,7 @@ jobs:
           tags: tag:ci
 
       - name: Read deployment credentials
-        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c # v4
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
           export-env: true
         env:
@@ -95,7 +93,7 @@ jobs:
 
       - name: Read physical lab credentials
         if: ${{ !inputs.live_test && !inputs.trial }}
-        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c # v4
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
           export-env: true
         env:

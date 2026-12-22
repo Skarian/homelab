@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Also runnable on a fresh runner after cancellation. Never derive targets from lab inventory.
 set -eu
 [[ $1 =~ ^[0-9]+-[0-9]+$ ]] || exit 2
 worker=enroll-test-$1

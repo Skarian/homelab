@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Build the Debian guest template (VM 9001) with the guest agent on a Proxmox host.
 set -euo pipefail
 storage=$1
 config=$(qm config 9001 2>/dev/null || true)
 if [[ -n $config ]]; then
-  grep -qx 'name: debian-agent-template' <<< "$config" # refuse an unrelated VM using this ID
+  grep -qx 'name: debian-agent-template' <<< "$config"
   if grep -qx 'template: 1' <<< "$config"; then exit 0; fi
 else
 base=https://cloud.debian.org/images/cloud/bookworm/latest
@@ -32,9 +31,6 @@ until qm guest cmd 9001 ping >/dev/null 2>&1; do
   qm status 9001 | grep -q running
   sleep 2
 done
-# Debian 12's cloud-init removes machine-id with --machine-id. Keep an empty
-# file so systemd can initialize it while the root filesystem is read-only.
-# Host keys are removed so each clone's keys exist only after it generates its own.
 qm guest exec 9001 -- sh -c 'cloud-init status --wait && cloud-init clean --logs && truncate -s 0 /etc/machine-id && ln -sf /etc/machine-id /var/lib/dbus/machine-id && rm -f /etc/ssh/ssh_host_*' |
   python3 -c 'import json,sys; result=json.load(sys.stdin); print(result); sys.exit(result["exitcode"])'
 qm shutdown 9001

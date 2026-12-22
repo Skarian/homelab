@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Boot the real installer under Secure Boot. Choose one smallest internal disk,
-# discover the first machine automatically, and refuse a second without a reservation.
 set -euo pipefail
 cd "$(dirname "$0")"
 work=${RUNNER_TEMP:-/tmp}/homelab-iso
@@ -19,7 +17,7 @@ tail -f "$work/worker.log" | grep --line-buffered -v '^\s*$' &
 
 (umask 077; USB_TOKEN=$usb_token ./build-iso.sh "$work/enroll.iso" http://10.0.2.2:8787/answer)
 
-boot() { # name ssh-port mac [new lease for the existing disk]
+boot() {
   local vm=$work/$1 lease=${4:-10.0.2.15}
   if [[ $# == 3 ]]; then
     mkdir -p "$vm"
@@ -68,11 +66,11 @@ until api hosts | jq -e '[.hosts[] | select(.host_keys)] | length == 1' >/dev/nu
 api export > "$work/records.json"
 echo '::endgroup::'
 
-known_hosts() { # name port
+known_hosts() {
   jq -r --arg n "$1" --arg p "$2" '.["host:" + $n].host_keys | split("\n")[] | select(. != "")
     | "[127.0.0.1]:\($p) " + (split(" ")[0:2] | join(" "))' "$work/records.json"
 }
-on() { # port known_hosts command...
+on() {
   ssh -i "$work/recovery" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$2" \
     -p "$1" root@127.0.0.1 "${@:3}"
 }
@@ -83,7 +81,7 @@ ssh-keygen -q -t ed25519 -N '' -f "$work/impostor"
 printf '[127.0.0.1]:2221 %s\n' "$(cat "$work/impostor.pub")" > "$vm/wrong_known_hosts"
 if on 2221 "$vm/wrong_known_hosts" true 2> "$vm/ssh.err"; then echo 'SSH accepted an impostor key'; exit 1; fi
 grep 'Host key verification failed' "$vm/ssh.err"
-# shellcheck disable=SC2016 # Expand these commands on the guest.
+# shellcheck disable=SC2016
 selected=$(on 2221 "$vm/known_hosts" 'lsblk -dno SERIAL "/dev/$(lsblk -dno PKNAME "$(pvs --noheadings -o pv_name | tr -d " ")")"')
 case $selected in TIE-NVME) chosen=tie-nvme;; TIE-SATA) chosen=tie-sata;; *) echo "Wrong disk: $selected"; exit 1;; esac
 for disk in large tie-nvme tie-sata usb-data; do
@@ -93,7 +91,7 @@ for disk in large tie-nvme tie-sata usb-data; do
     test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
   fi
 done
-# shellcheck disable=SC2016 # Read the guest's Secure Boot variable.
+# shellcheck disable=SC2016
 on 2221 "$vm/known_hosts" 'test "$(od -An -j4 -N1 -tu1 /sys/firmware/efi/efivars/SecureBoot-* | tr -d " ")" = 1'
 echo "PASS: $selected selected; other disks preserved; Secure Boot enabled"
 echo 'Waiting for DHCP setup before interrupting enrollment'
@@ -102,7 +100,6 @@ until on 2221 "$vm/known_hosts" test -f /var/lib/homelab-enroll/network-ready; d
   sleep 5
 done
 on 2221 "$vm/known_hosts" 'grep "^iface vmbr0 inet dhcp" /etc/network/interfaces'
-# The host received its fake Tailscale key; the reusable USB credential stayed off disk.
 check_key() {
   until on 2221 "$vm/known_hosts" test -s /var/lib/homelab-enroll/authkey; do sleep 1; done
   test "$(on 2221 "$vm/known_hosts" cat /var/lib/homelab-enroll/authkey)" = \
@@ -110,11 +107,9 @@ check_key() {
 }
 check_key
 on 2221 "$vm/known_hosts" "! grep -rqsF $usb_token /etc /root /usr/local /var/lib /var/log"
-# The LAN recovery key works without Tailscale, but an unrelated key must fail.
 if ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$work/impostor" -o UserKnownHostsFile="$vm/known_hosts" \
   -p 2221 root@127.0.0.1 true 2> "$vm/ssh.err"; then exit 1; fi
 grep 'Permission denied' "$vm/ssh.err"
-# Lose the local key response and disconnect only this VM from the test Worker.
 on 2221 "$vm/known_hosts" 'set -e
   systemctl stop homelab-enroll
   rm /var/lib/homelab-enroll/authkey
@@ -131,7 +126,6 @@ on 2221 "$vm/known_hosts" 'set -e
   test "$(grep -c "^dir: data-" /etc/pve/storage.cfg)" = 1
   cd /mnt/pve/data-*
   echo persistent > marker'
-# Leave both USB drives attached. SSH must still trust the original host key.
 on 2221 "$vm/known_hosts" poweroff || true
 wait "$(cat "$vm/pid")"
 boot enroll-test 2221 52:54:00:00:00:11 10.0.2.45
@@ -155,7 +149,6 @@ for disk in large tie-nvme tie-sata usb-data; do
   [[ $disk == "$chosen" ]] || test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
 done
 echo 'PASS: blank disks added once, existing data preserved across device reordering'
-# Run only the selector against the new disk layout, without starting an install.
 target=$(sed 's|^answer=.*|answer=\x27filter.DEVNAME = "__OS_DISK__"\x27|' src/select-disk.sh |
   on 2221 "$vm/known_hosts" sh -s | cut -d'"' -f2)
 test "$(on 2221 "$vm/known_hosts" lsblk -dno SERIAL "$target")" = "$selected"

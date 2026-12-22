@@ -1,10 +1,9 @@
 #!/bin/sh
-# Installer-only wrapper: resolve the Worker's disk placeholder before any writes.
 set -eu
 answer=$(/usr/bin/proxmox-fetch-answer.real "$@")
 case "$answer" in
   *'filter.DEVNAME = "__OS_DISK__"'*) ;;
-  *) printf '%s\n' "$answer"; exit 0;; # Preserve other fetcher commands (e.g. vlan-id).
+  *) printf '%s\n' "$answer"; exit 0;;
 esac
 
 candidates=$(for device in /sys/block/*; do

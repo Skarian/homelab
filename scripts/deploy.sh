@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Bring the lab to the state declared in this checkout. CI, deployments from main, and
-# recovery laptops run the same command (pause GitHub deployments before a laptop run).
-#
-# HOMELAB_SSH_CONFIG  ssh config for the Proxmox node(s), with verified host keys
-# HOMELAB_INVENTORY   Ansible inventory whose `proxmox` group lists those nodes
-# HOMELAB_NODE        ssh alias of the node behind the API endpoint
-# PVE_CA_FILE         CA that issued the node's API certificate
-# TF_VAR_pve_endpoint API URL whose hostname is in that certificate
-# HOMELAB_WORKDIR     private scratch directory
-# Extra arguments go to the application playbook.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$HOMELAB_WORKDIR
@@ -44,13 +34,11 @@ if [[ ${TRIAL_PASS:-} == resume ]]; then
   jq -e 'all((.resource_changes // [])[] | select(.type == "proxmox_virtual_environment_vm");
     .change.actions == ["no-op"])' "$work/plan.json"
 fi
-# Terraform can detach a nested disk in an update without deleting the VM.
 jq -e '
   def data: [.disk[]? | select(.interface == "virtio1") | {datastore_id,size,serial}];
   all((.resource_changes // [])[] | select(.type == "proxmox_virtual_environment_vm")
     | .change | select(.actions == ["update"]); (.before | data) == (.after | data))
   or error("Changing a data disk requires an explicit migration to a fresh VM")' "$work/plan.json"
-# Deleting or replacing a resource can destroy data, so it must be allowed explicitly.
 jq -e --arg allowed "${ALLOW_DELETE:-}" '
   [(.resource_changes // [])[] | select(.change.actions | index("delete")) | .address]
   - ($allowed | split(" ")) | if length > 0 then error("plan deletes \(.)") else true end' "$work/plan.json"
@@ -65,15 +53,12 @@ fi
 : > "$work/guest-ssh-config"
 terraform output -json guests | jq -r 'to_entries[] | [.key,.value.id,.value.ip,.value.app] | @tsv' > "$work/guests.tsv"
 while read -r name id ip _ <&3; do
-  # The verified node supplies the guest's new host key and installs an expiring run key.
   progress "Waiting for guest $name (VM $id) to report its SSH host key"
   until key=$(node qm guest exec "$id" -- cat /etc/ssh/ssh_host_ed25519_key.pub |
     jq -er 'select(.exitcode == 0)."out-data"'); do sleep 2; done
   progress "Installing temporary access for $name on $HOMELAB_NODE"
   echo "$name $key" >> "$work/guest_known_hosts"
   [[ -f $work/run-key ]] || ssh-keygen -q -t ed25519 -N '' -C homelab-run -f "$work/run-key"
-  # The template has no host keys. Preserve this clone's generated keys if a
-  # Proxmox rename causes cloud-init to run its per-instance SSH module again.
   echo "expiry-time=\"$(date -u -d '+6 hours' +%Y%m%d%H%M)\" $(cat "$work/run-key.pub")" |
     node qm guest exec "$id" --pass-stdin 1 -- sh -ec "'echo ssh_deletekeys: false > /etc/cloud/cloud.cfg.d/99-homelab-ssh.cfg
       install -d -o debian -g debian -m 700 /home/debian/.ssh
@@ -113,7 +98,6 @@ while [[ $(systemctl show -p ActiveState --value homelab-backup.service) == acti
 if [[ -f homelab-probe/data.sqlite3 ]]; then
   systemctl start homelab-backup.service
 fi
-# Preserve the old copy, but never let it satisfy the next restore's creates check.
 mv -T homelab-probe "homelab-probe.retired-$(date +%s)"
 STOP
   elif [[ $app == probe ]]; then

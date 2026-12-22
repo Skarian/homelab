@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Only the explicitly declared second disk in a fresh Debian guest.
 set -euo pipefail
 disk=/dev/disk/by-id/virtio-homelab-data
 udevadm settle
@@ -17,7 +16,6 @@ fi
 mkdir -p /srv
 [[ -z $(find /srv -mindepth 1 -print -quit) ]] || { echo 'Refusing to hide existing /srv data' >&2; exit 1; }
 if ! grep -qE '^[^#[:space:]]+[[:space:]]+/srv[[:space:]]' /etc/fstab; then
-  # A retry after formatting may already have the filesystem.
   if [[ $(lsblk -dnro FSTYPE,LABEL "$disk") != "ext4 homelab-data" ]]; then
     size=$(blockdev --getsize64 "$disk")
     (( size > 0 ))

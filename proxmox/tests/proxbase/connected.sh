@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# One phase of the connected Proxbase test per workflow step; phases share $workdir.
 set -euo pipefail
 repo=$PWD
 fixture=$repo/proxmox/tests/proxbase
@@ -8,8 +7,6 @@ node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 tokens_gone() { node pveum user token list terraform@pve --output-format json | jq -e 'length == 0'; }
 check_app() { node python3 - '"$(homelab-ip probe)"' "$@" < "$fixture/check-app.py"; }
 
-# Trust comes from the fixture: Proxbase pins each node's host key when it installs it
-# and exports the cluster CA over that verified connection.
 connect() {
 workdir=$RUNNER_TEMP/homelab-$1
 export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=$1-pve
@@ -25,7 +22,7 @@ TF_VAR_pve_endpoint=$(jq -r .endpoint "$workdir/proxbase.json")
 connect trial
 
 setup_node() {
-proxbase ssh "$1" pve1 -- true # writes Proxbase's pinned known_hosts
+proxbase ssh "$1" pve1 -- true
 jq -r '"Host \(env.HOMELAB_NODE)\n  HostName 127.0.0.1\n  Port \(.nodes[0].sshPort)\n  User root\n  IdentityFile \(.sshKey)"' \
   "$workdir/proxbase.json" > "$HOMELAB_SSH_CONFIG"
 cat >> "$HOMELAB_SSH_CONFIG" <<EOF
@@ -37,7 +34,7 @@ EOF
 cp "$(jq -r .caCert "$workdir/proxbase.json")" "$PVE_CA_FILE"
 printf '[proxmox]\npve1 ansible_host=%s ansible_user=root\n' "$HOMELAB_NODE" > "$HOMELAB_INVENTORY"
 mkdir "$TF_DIR"
-cp "$repo"/terraform/{main,provider,versions}.tf "$TF_DIR/" # disposable local state
+cp "$repo"/terraform/{main,provider,versions}.tf "$TF_DIR/"
 }
 
 deploy() {
@@ -50,11 +47,9 @@ echo "[127.0.0.1]:$port $(cut -d' ' -f1,2 "$workdir/impostor.pub")" > "$workdir/
 grep 'Host key verification failed' "$workdir/ssh.err"
 echo '::endgroup::'
 
-# A newly enrolled host can have no guests and no resource_changes in its plan.
 TF_VAR_guests='{}' "$repo/scripts/deploy.sh"
 terraform -chdir="$TF_DIR" output -json guests | jq -e '. == {}'
 
-# Record the guest's serial console; the workflow prints it only if a step fails.
 proxbase cp "$fixture/serial-console.py" trial:pve1:/tmp/serial-console.py
 proxbase ssh trial pve1 -- python3 /tmp/serial-console.py > "$workdir/guest-console.log" 2>&1 &
 console_pid=$!
@@ -78,7 +73,6 @@ echo '::endgroup::'
 }
 
 update() {
-# A second deployment must leave host configuration and infrastructure unchanged.
 "$repo/scripts/deploy.sh" -e app_version=v2 | tee "$workdir/update.log"
 grep -E '^pve1 +: .* changed=0 ' "$workdir/update.log"
 grep 'No changes. Your infrastructure matches the configuration.' "$workdir/update.log"
@@ -87,8 +81,6 @@ tokens_gone
 }
 
 backup_config() {
-# Back up through an SFTP remote on the node (Google Drive in the lab), replace the
-# guest, and let the next deployment restore its data into the fresh guest.
 node_ip=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
 ssh-keygen -q -t ed25519 -N '' -f "$workdir/backup-key"
 node 'mkdir -p /var/lib/homelab-backups && cat >> /root/.ssh/authorized_keys' < "$workdir/backup-key.pub"
@@ -120,7 +112,6 @@ guest "sudo systemctl start homelab-backup.service || { sudo journalctl -u homel
   pve_token "$HOMELAB_NODE"
   SSL_CERT_FILE=$workdir/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
 )
-# A failed restore must stop deployment before an empty application can start.
 for invalid in backup_password=wrong backup_repository=rclone:node:/var/lib/homelab-backups/{missing,empty}; do
   reject_restore -e "$invalid"
 done
@@ -135,7 +126,6 @@ isolation() {
   local id host peer boot_id restarted name vm ip
   read -r id peer < <(terraform -chdir="$TF_DIR" output -json guests | jq -r '[.web.id,.probe.ip] | @tsv')
   host=$(node ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
-  # Compare the same listening services before and after filtering, even as guest root.
   connections() {
     on_web sudo python3 - "$host" "$peer" "$1" <<'PY'
 import errno, socket, sys
@@ -152,7 +142,6 @@ assert urlopen(f'http://{peer}:8080/', timeout=5).status == 200
 PY
   }
   connections open
-  # Disposable cluster only. Preserve the test node's access policy and the VM MAC.
   node bash -se -- "$id" "$host" "$peer" <<'NODE'
 id=$1
 pvesh set /cluster/firewall/options --enable 1 --policy_in ACCEPT
@@ -184,7 +173,6 @@ NODE
     node qm status "$vm" | grep -Fx 'status: running'
     until node qm guest exec "$vm" -- bash -c "'systemctl is-active --quiet ssh && : </dev/tcp/127.0.0.1/8080'" |
       jq -e '.exitcode == 0' >/dev/null; do sleep 2; done
-    # Proxbase resets its DHCP pool on start. Keep SSH pins and refresh only the addresses.
     ip=$(node homelab-ip "$name")
     echo "$name now reaches the host from $ip"
     sed -i "/^Host $name$/,+1 s/HostName .*/HostName $ip/" "$workdir/guest-ssh-config"
@@ -246,7 +234,6 @@ replacement_key=$(web_key)
 [[ -n $original_key && -n $replacement_key && $replacement_key != "$original_key" ]]
 on_web hostname
 bash "$repo/scripts/compose-data.sh" restore web
-# Remove the alias before the host restart to exercise cloud-init on a renamed VM.
 stack=$(jq -c 'del(.web.alias)' <<<"$stack")
 TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
 node qm config "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)" | grep -Fx 'name: web'

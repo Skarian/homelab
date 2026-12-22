@@ -1,6 +1,5 @@
 name: Proxmox integration
 
-# Public PR checks: a disposable Proxmox node on the runner, no repository secrets.
 on:
   pull_request:
     paths:
@@ -27,7 +26,7 @@ jobs:
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -36,22 +35,22 @@ jobs:
         run: bash proxmox/tests/deploy-hosts.sh
 
       - name: Cache Proxmox installation images
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/proxbase
           key: proxbase-${{ runner.os }}-${{ runner.arch }}-0.4.2-9.2-1-${{ hashFiles('proxmox/tests/proxbase/cluster.yml') }}
           restore-keys: proxbase-${{ runner.os }}-${{ runner.arch }}-0.4.2-9.2-1
 
       - name: Create disposable Proxmox node
-        uses: virtbase/proxbase@91b71286ff62482057c290d259747dabc584aabf # v0.4.2
+        uses: virtbase/proxbase@91b71286ff62482057c290d259747dabc584aabf
         with:
           version: v0.4.2
           name: trial
           config: proxmox/tests/proxbase/cluster.yml
           pve-version: "9.2-1"
-          cache: false # The cache above also keys on the node's disk configuration.
+          cache: false
 
-      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: 1.14.0
           terraform_wrapper: false
