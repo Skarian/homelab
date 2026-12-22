@@ -184,11 +184,15 @@ NODE
   until restarted=$(node cat /proc/sys/kernel/random/boot_id); do sleep 2; done
   test "$restarted" != "$boot_id"
   node 'systemctl is-system-running --wait; systemctl is-active pve-guests.service'
+  local ready_by=$((SECONDS+300))
   while read -r name vm _ <&3; do
     echo "Waiting for SSH and port 8080 on $name (VM $vm)"
     node qm status "$vm" | grep -Fx 'status: running'
     until node qm guest exec "$vm" -- bash -c "'systemctl is-active --quiet ssh && : </dev/tcp/127.0.0.1/8080'" |
-      jq -e '.exitcode == 0' >/dev/null; do sleep 2; done
+      jq -e '.exitcode == 0' >/dev/null; do
+      (( SECONDS < ready_by )) || { echo "$name did not become ready after host restart" >&2; return 1; }
+      sleep 2
+    done
     ip=$(node homelab-ip "$name")
     echo "$name now reaches the host from $ip"
     sed -i "/^Host $name$/,+1 s/HostName .*/HostName $ip/" "$workdir/guest-ssh-config"
@@ -203,6 +207,25 @@ NODE
   check_files
   connections filtered || { node pve-firewall status; return 1; }
   echo 'PASS: host restart preserved guest data, SSH in and probe HTTP out, management and peer SSH timed out'
+}
+
+native() {
+  if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/{app.yml,native}; then return; fi
+  TF_VAR_guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests") "$repo/scripts/deploy.sh"
+  ssh -F "$workdir/guest-ssh-config" factory 'sudo -Hu factory bash -se' <<'NATIVE'
+mountpoint /srv
+if command -v docker; then exit 1; fi
+cd ~
+test "$PWD" = /srv/factory
+test -w .
+for file in /usr/local/bin/pi /opt/pi-*/bin/{node,pi}; do
+  test -x "$file"
+  test ! -w "$file"
+done
+pi --version
+NATIVE
+  ALLOW_DELETE='proxmox_virtual_environment_vm.debian["factory"]' "$repo/scripts/deploy.sh"
+  tokens_gone
 }
 
 workloads() {
@@ -268,7 +291,7 @@ TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
 node qm config "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)" | grep -Fx 'name: web'
 check_files
 echo 'PASS: replacement web VM served the restored file and probe retained its record'
-if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory; then
+if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/release; then
   isolation
   return
 fi
@@ -373,6 +396,6 @@ tokens_gone
 }
 
 case "${1:-}" in
-  deploy|update|restore|workloads|move|destroy) "$1" ;;
-  *) echo "Usage: $0 deploy|update|restore|workloads|move|destroy" >&2; exit 2 ;;
+  deploy|update|restore|native|workloads|move|destroy) "$1" ;;
+  *) echo "Usage: $0 deploy|update|restore|native|workloads|move|destroy" >&2; exit 2 ;;
 esac
