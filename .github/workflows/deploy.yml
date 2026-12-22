@@ -31,7 +31,7 @@ permissions:
 
 concurrency:
   group: ${{ inputs.live_test && 'host-trial' || inputs.trial && 'trial-deploy' || 'deploy' }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   compose-backup:

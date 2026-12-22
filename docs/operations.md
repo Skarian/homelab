@@ -213,12 +213,12 @@ The sample `probe` uses its own playbook and Drive backup. Other apps use
 The web example serves files from `/srv/homelab/web` on guest loopback.
 Copy any existing named volume there before upgrading this example.
 
-For a cold backup, deploy without `app` to stop the stack. On the same runner,
-set `RESTIC_REPOSITORY` and `RESTIC_PASSWORD` for an initialized repository.
-Run `bash scripts/compose-data.sh backup web`. On a fresh plain VM with the
-same name, run `bash scripts/compose-data.sh restore web` before adding `app`
-back. This covers only `/srv/homelab` and requires temporary runner space for
-one archive. Compose backups are manual. Only the probe has scheduled Drive backups.
+In Deploy, choose `compose_backup=initialize` once for a new Drive repository.
+Enabled labs back up `/srv/homelab` daily at 04:17 UTC or with `compose_backup=backup`.
+Running containers stop during capture. Allow runner space for one archive.
+Snapshots are retained until manually removed. To restore before adding `app`,
+use a fresh guest with the same ID, the runner SSH config, rclone and Restic credentials,
+and `RESTIC_REPOSITORY=rclone:gdrive:homelab/compose HOMELAB_NODE=<source-node> bash scripts/compose-data.sh restore web`.
 
 ## Moving the probe
 

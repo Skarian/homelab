@@ -14,9 +14,10 @@ project=/opt/homelab/compose.yml
 test -d /srv/homelab
 if [[ -f $project ]]; then
   running=$(docker ps -q --filter label=com.docker.compose.project=homelab)
-  [[ -n $running ]] || exit 1
-  trap 'docker start $running >/dev/null || exit 1' EXIT
-  docker stop $running >&2
+  if [[ -n $running ]]; then
+    trap 'docker start $running >/dev/null || exit 1' EXIT
+    docker stop $running >&2
+  fi
 fi
 tar -C /srv/homelab -cf - .
 BACKUP

@@ -3,7 +3,7 @@ set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{scripts,enroll/node_modules/.bin}
-cp scripts/{deploy-lab,progress,wait-dns}.sh "$tmp/scripts/"
+cp scripts/{deploy-lab,progress,wait-dns,backup-compose,guest-ssh}.sh "$tmp/scripts/"
 cd "$tmp"
 export tmp HOMELAB_WORKDIR=$tmp GITHUB_STEP_SUMMARY=$tmp/summary ENROLL_URL=https://example.invalid DEPLOY_TOKEN=fake
 export CLOUDFLARE_API_TOKEN=fake CLOUDFLARE_ZONE_ID=fake
@@ -109,3 +109,27 @@ for bad in second 'bad.name' 'bad-' ''; do
   jq -n --arg a "$bad" '{second:{generation:1,alias:$a}}' > hosts.json
   if bash scripts/deploy-lab.sh; then exit 1; fi
 done
+
+mkdir -p apps/web
+touch apps/web/compose.yml
+echo '{"first":{"generation":1,"guests":{"web":{"app":"web"}}},"second":{"generation":2,"guests":{"web":{"app":"web"}}}}' > hosts.json
+curl() { jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",verified_commit:"ok"})}' hosts.json; }
+restic() { [[ $* == 'cat config' ]]; }
+export -f restic
+export PATH="$tmp:$PATH" DOMAIN=example.invalid RCLONE_DRIVE_CONFIG=fake
+unset -f ssh
+cat > ssh <<'EOF'
+#!/bin/bash
+case "$*" in
+  *"first homelab-ip"*) exit 1 ;;
+  *"second homelab-ip web --with-id") echo "web 101 127.0.0.1" ;;
+  *--pass-stdin*) cat >/dev/null; echo '{"exitcode":0}' ;;
+  *"guest exec"*) echo '{"exitcode":0,"out-data":"key"}' ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x ssh
+echo 'echo "$HOMELAB_NODE $*" >> backed-up' > scripts/compose-data.sh
+if bash scripts/backup-compose.sh >backup.log 2>&1; then exit 1; fi
+grep -Fx 'Backup failed for first.web' backup.log
+grep -Fx 'second backup web' backed-up
