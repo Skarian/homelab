@@ -538,11 +538,13 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   and the [independent deployment](https://github.com/Skarian/homelab/actions/runs/49472586791)
   passed on `21eb55b`. The page reports the last check, not ongoing host health.
 - Independent dispatch and in-place updates passed (see [build status](#build-status)).
-  Verify the production dispatch credential separately. A broken update must
-  leave the last good commit visible.
+  On `b2c84b0` the [vault dispatch credential](https://github.com/Skarian/homelab/actions/runs/51123502417)
+  started the [disposable enrollment test](https://github.com/Skarian/homelab/actions/runs/51123536746).
+  The Worker test checks that a failed update keeps the last good commit visible.
 - The ISO test checks SSH, node name resolution and Proxmox HTTPS after a
-  DHCP lease change. On `d552b68` the [replacement host](https://github.com/Skarian/homelab/actions/runs/49659288891/job/152953175173)
-  accepted a fresh SSH connection through QEMU port forwarding with Tailscale stopped.
+  DHCP lease change. On `78658de` the [replacement host](https://github.com/Skarian/homelab/actions/runs/51117311837)
+  recovered from Drive in 15 min 39 s. With Tailscale stopped, fresh SSH and
+  CA-verified Proxmox HTTPS passed through QEMU port forwarding.
   Personal SSH and denial for a second Tailscale identity remain open.
 
 ### 2. Prove recovery without the original runner
@@ -551,7 +553,11 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   passed on `c1fa4bf`. After apply, the first runner stopped. The next found
   exactly one matching VM, a no-change plan and a successful Drive restore.
   [Host cleanup](https://github.com/Skarian/homelab/actions/runs/49478052573)
-  passed. An abrupt interruption during a state write remains untested.
+  passed.
+- On `d3c8bd6` a [signed R2 upload](https://github.com/Skarian/homelab/actions/runs/51125699255)
+  stopped after 65,536 bytes. The prior state was identical, a fresh Terraform
+  plan found no changes and the complete upload succeeded. This interrupted
+  the HTTP request. Killing Terraform mid-write remains untested.
 - [Whole-host recovery](https://github.com/Skarian/homelab/actions/runs/49489525145)
   passed on `e125c42` in 735 seconds after refreshing KVM permissions for each boot.
   R2 restored enrollment closed, replay was refused, and the [replacement](https://github.com/Skarian/homelab/actions/runs/49492764125)
