@@ -87,12 +87,11 @@
             restic restore latest --host probe --target "$stage" --include /var/backups/probe.sqlite3 --include /var/lib/homelab-probe/files
             db=$stage/var/backups/probe.sqlite3
             python3 -c 'import sqlite3, sys; sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True).execute("SELECT id, value FROM records LIMIT 1")' "$db"
-            cd /var/lib/homelab-probe
-            if [ -d "$stage/var/lib/homelab-probe/files" ]; then
-              mv -T "$stage/var/lib/homelab-probe/files" files
-            fi
-            install -o debian -g debian -m 0644 "$db" data.new
-            mv data.new data.sqlite3
+            data=$stage/var/lib/homelab-probe
+            install -d -o debian -g debian -m 0755 "$data" "$data/files"
+            install -o debian -g debian -m 0644 "$db" "$data/data.sqlite3"
+            rmdir /var/lib/homelab-probe/files
+            mv -T "$data" /var/lib/homelab-probe
           args:
             creates: /var/lib/homelab-probe/data.sqlite3
 
