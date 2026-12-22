@@ -31,7 +31,7 @@ PY
 trap 'failed "$?"' EXIT
 if [ ! -s authkey ]; then
   stage register
-  test -s /etc/pve/pve-root-ca.pem
+  timeout 30 sh -c 'until test -s /etc/pve/pve-root-ca.pem; do sleep 1; done'
   lsblk -J -d -o NAME,SERIAL,MODEL,SIZE,TRAN | python3 -c '
 import glob, json, sys
 keys = "".join(open(f).read() for f in sorted(glob.glob("/etc/ssh/ssh_host_*_key.pub")))

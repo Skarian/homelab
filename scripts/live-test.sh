@@ -38,8 +38,8 @@ boot_test_host() {
     fi
     failure=$(jq -r '.retry | select(.) | "\(.phase)-\(.code)"' "$work/enrollment.log")
     if [[ -n $failure && $failure != "$saved" ]]; then
-      cp "$work/enrollment.log" "$work/$failure.json"
-      if evidence "$work/$failure.json"; then saved=$failure; fi
+      cp "$work/enrollment.log" "$work/gen-$1-$failure.json"
+      if evidence "$work/gen-$1-$failure.json"; then saved=$failure; fi
     fi
     if jq -e '.retry.detail // "" | test("401 Unauthorized|does not have a Release file|is not signed")' "$work/enrollment.log" >/dev/null; then
       log_event "Package repository rejected the installer. See private enrollment diagnostics."
