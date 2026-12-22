@@ -17,7 +17,7 @@ ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTOR
 progress "Issuing a temporary API token on $HOMELAB_NODE"
 pve_token "$HOMELAB_NODE"
 progress "Initializing Terraform state for $HOMELAB_NODE"
-terraform init -input=false -no-color
+terraform init -input=false -no-color -lockfile=readonly
 progress "Planning guest changes on $HOMELAB_NODE"
 terraform plan -input=false -no-color -out="$work/plan"
 terraform show -json "$work/plan" > "$work/plan.json"
@@ -35,10 +35,13 @@ if [[ ${TRIAL_PASS:-} == resume ]]; then
     .change.actions == ["no-op"])' "$work/plan.json"
 fi
 jq -e '
-  def data: [.disk[]? | select(.interface == "virtio1") | {datastore_id,size,serial}];
+  def disks: [.disk[] | {interface,datastore_id,serial}] | sort_by(.interface);
   all((.resource_changes // [])[] | select(.type == "proxmox_virtual_environment_vm")
-    | .change | select(.actions == ["update"]); (.before | data) == (.after | data))
-  or error("Changing a data disk requires an explicit migration to a fresh VM")' "$work/plan.json"
+    | .change | select(.actions == ["update"]); .after as $new |
+      (.before | disks) == ($new | disks) and
+      all(.before.disk[]; . as $old | any($new.disk[];
+        .interface == $old.interface and .size >= $old.size)))
+  or error("Only disk growth is supported in place")' "$work/plan.json"
 jq -e --arg allowed "${ALLOW_DELETE:-}" '
   [(.resource_changes // [])[] | select(.change.actions | index("delete")) | .address]
   - ($allowed | split(" ")) | if length > 0 then error("plan deletes \(.)") else true end' "$work/plan.json"
@@ -51,7 +54,7 @@ fi
 
 : > "$work/guest_known_hosts"
 : > "$work/guest-ssh-config"
-terraform output -json guests | jq -r 'to_entries[] | [.key,.value.id,.value.ip,.value.app] | @tsv' > "$work/guests.tsv"
+terraform output -json guests | jq -r 'to_entries[] | [.key,.value.id,.value.ip,.value.data_disk_gb,.value.app] | @tsv' > "$work/guests.tsv"
 while read -r name id ip _ <&3; do
   progress "Waiting for guest $name (VM $id) to report its SSH host key"
   until key=$(node qm guest exec "$id" -- cat /etc/ssh/ssh_host_ed25519_key.pub |
@@ -78,13 +81,11 @@ done 3< "$work/guests.tsv"
 cat "$HOMELAB_SSH_CONFIG" >> "$work/guest-ssh-config"
 export ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config"
 failed=()
-while read -r name _ _ app <&3; do
+while read -r name _ _ data_disk_gb app <&3; do
   printf '[app]\n%s\n' "$name" > "$work/apps.ini"
-  if jq -e --arg key "$name" '.variables.guests.value[$key].data_disk != null' "$work/plan.json" >/dev/null; then
-    progress "Checking application disk on $name"
-    ssh -F "$work/guest-ssh-config" "$name" 'sudo bash -se' < "$repo/scripts/guest-data.sh" ||
-      { failed+=("$name"); continue; }
-  fi
+  progress "Checking guest storage on $name"
+  ssh -F "$work/guest-ssh-config" "$name" "sudo bash -se -- $data_disk_gb" < "$repo/scripts/guest-storage.sh" ||
+    { failed+=("$name"); continue; }
   progress "Configuring ${app:-standalone VM} on $name"
   if [[ $app == probe-stopped ]]; then
     progress "Stopping the probe and taking its final backup on $HOMELAB_NODE"

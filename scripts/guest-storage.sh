@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cloud-init single --name growpart --frequency always
+cloud-init single --name resizefs --frequency always
+(( $1 > 0 )) || exit 0
 disk=/dev/disk/by-id/virtio-homelab-data
 udevadm settle
 [[ -b $disk && $(lsblk -nro TYPE "$disk") == disk ]] || { echo "Expected a dedicated disk at $disk" >&2; exit 1; }
@@ -8,9 +11,11 @@ verify_mount() {
   actual=$(findmnt -nro MAJ:MIN -M /srv)
   [[ -n $expected && $actual == "$expected" ]] ||
     { echo "/srv mounted on $actual, expected $expected" >&2; exit 1; }
+  (( $(blockdev --getsize64 "$disk") == $1 * 1024**3 ))
+  resize2fs "$disk"
 }
 if mountpoint -q /srv; then
-  verify_mount
+  verify_mount "$1"
   exit
 fi
 mkdir -p /srv
@@ -27,4 +32,4 @@ if ! grep -qE '^[^#[:space:]]+[[:space:]]+/srv[[:space:]]' /etc/fstab; then
   systemctl daemon-reload
 fi
 mount /srv
-verify_mount
+verify_mount "$1"

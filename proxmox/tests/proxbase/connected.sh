@@ -34,7 +34,7 @@ EOF
 cp "$(jq -r .caCert "$workdir/proxbase.json")" "$PVE_CA_FILE"
 printf '[proxmox]\npve1 ansible_host=%s ansible_user=root\n' "$HOMELAB_NODE" > "$HOMELAB_INVENTORY"
 mkdir "$TF_DIR"
-cp "$repo"/terraform/{main,provider,versions}.tf "$TF_DIR/"
+cp "$repo"/terraform/{main.tf,provider.tf,versions.tf,.terraform.lock.hcl} "$TF_DIR/"
 }
 
 deploy() {
@@ -182,6 +182,7 @@ NODE
     fi
   done 3< "$workdir/guests.tsv"
   on_web 'sudo cloud-init status --wait && hostname && mountpoint /srv'
+  check_disk_sizes
   test "$(web_key)" = "$replacement_key"
   check_files
   connections filtered || { node pve-firewall status; return 1; }
@@ -191,6 +192,9 @@ NODE
 workloads() {
 on_web() { ssh -F "$workdir/guest-ssh-config" web "$@"; }
 web_key() { on_web cat /etc/ssh/ssh_host_ed25519_key.pub | awk '/^ssh-ed25519 / {print $2}'; }
+check_disk_sizes() {
+  on_web 'df -B1 --output=size / /srv' | awk 'NR==2 {root=$1} NR==3 {data=$1} END {exit !(root>20*1024^3 && data>1024^3)}'
+}
 check_files() {
   on_web "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://localhost:8080\").read().decode())'" | grep -Fx "$GITHUB_RUN_ID"
   check_app v2 "persistent-record-$GITHUB_RUN_ID" read
@@ -209,15 +213,18 @@ stack=$(jq -c '.web.app="web"' <<<"$plain")
 TF_VAR_guests="$stack" TRIAL_PASS=resume "$repo/scripts/deploy.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" = "$boot"
 on_web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $GITHUB_RUN_ID > /www/index.html'"
-plain=$(jq -c '.web.alias="athens"' <<<"$plain")
+plain=$(jq -c '.web.alias="athens" | .web.os_disk_gb=22 | .web.data_disk.size_gb=2' <<<"$plain")
 stack=$(jq -c '.web.app="web"' <<<"$plain")
 TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
 node qm config "$web_id" | grep -Fx 'name: athens'
+check_disk_sizes
 check_files
-if TF_VAR_guests=$(jq -c 'del(.web.data_disk)' <<<"$stack") "$repo/scripts/deploy.sh" > "$workdir/detach.log" 2>&1; then exit 1; fi
-grep 'Changing a data disk' "$workdir/detach.log"
-echo 'PASS: rename kept the VM and its data, and disk detachment was refused'
-TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
+for change in 'del(.web.data_disk)' '.web.data_disk.size_gb=1' '.web.os_disk_gb=20'; do
+  if TF_VAR_guests=$(jq -c "$change" <<<"$stack") "$repo/scripts/deploy.sh" > "$workdir/disk.log" 2>&1; then exit 1; fi
+  grep 'Only disk growth' "$workdir/disk.log" || { tail -30 "$workdir/disk.log"; exit 1; }
+done
+echo 'PASS: rename and growth preserved data, shrink and detach were refused'
+TF_VAR_guests="$plain" TRIAL_PASS=resume "$repo/scripts/deploy.sh"
 on_web 'test ! -e /opt/homelab/compose.yml && test -z "$(sudo docker ps -q)"'
 TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
 check_files
