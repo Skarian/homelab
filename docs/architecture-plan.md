@@ -517,8 +517,12 @@ The [native VM](https://github.com/Skarian/homelab/actions/runs/51083890931)
 ran Pi without Docker on a separate guest with its home on the data disk.
 The [access test](https://github.com/Skarian/homelab/actions/runs/51092758875)
 blocked node SSH, Proxmox HTTPS and probe SSH and HTTP after a cold boot.
-That firewall exists only in the fixture. Automated updates, native workspace
-recovery and real provider access remain open.
+On `ca886c7` the [replacement VM](https://github.com/Skarian/homelab/actions/runs/51139167170/job/157929961376)
+restored a writable file with the original digest. Restic stayed on the runner.
+The [image rollback](https://github.com/Skarian/homelab/actions/runs/51128820942/job/157915282666)
+on `fb71bcb` passed offline read and cached inference on both image IDs.
+The firewall exists only in the fixture. Automated updates, scheduled native
+backups and real provider access remain open.
 
 ## Milestones
 
@@ -577,8 +581,9 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
 - [Virtual storage trial](https://github.com/Skarian/homelab/actions/runs/49493390603/job/152365282708)
   passed on `7ab7f52`. Two blank disks registered once, the file survived
   device reordering and marked drives stayed untouched. The selector skipped
-  smaller managed storage and picked the original OS disk. This last check
-  ran the selector alone without reinstalling.
+  smaller managed storage and picked the original OS disk. The [full ISO test](https://github.com/Skarian/homelab/actions/runs/51127604423/job/157889449025)
+  on `e8ac7a2` installed onto the 16 GiB NVMe disk. The 12 GiB whole-disk
+  `homelab-data` filesystem retained its file through installation and reboot.
 - [VM and Compose trial](https://github.com/Skarian/homelab/actions/runs/49497461695/job/152379032834)
   passed on `cd6fb47`. A plain VM kept its boot ID when the healthy stack
   started. Its file survived stack removal and recreation.
