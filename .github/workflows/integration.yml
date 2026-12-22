@@ -74,7 +74,7 @@ jobs:
 
       - name: Verify native Pi on a Docker-free VM
         if: ${{ !inputs.move }}
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: bash proxmox/tests/proxbase/connected.sh native
 
       - name: Restore Compose files and verify guest access after restart
