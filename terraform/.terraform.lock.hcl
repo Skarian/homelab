@@ -6,6 +6,7 @@ provider "registry.terraform.io/bpg/proxmox" {
   constraints = "0.91.0"
   hashes = [
     "h1:THFVwiERbyE6GQa5HWxdOFYy5EM2uskUZAr4LzqJ6Ak=",
+    "h1:iU3T+orD8861Tiv5HA4mghqxb1f68a2BuvKi7tt1yjA=",
     "zh:001fda547318587c61145e64684fc760810cfa5575167d10d7790092832da21d",
     "zh:02c9b4fddc833de2c37201203333431d0fc952e2297d59ad60d4d868b04571cd",
     "zh:16a71871fed6d8341194d04a1fdaee96b9a2b4d3eae4424b1ca45b777893e60d",

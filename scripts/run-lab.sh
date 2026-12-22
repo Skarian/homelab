@@ -73,7 +73,7 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
   jq -n --arg host "$TEST_HOST" --argjson g "$generation" '{($host): {generation: $g, guests: {probe: {app: "probe"}}, initialize_backup: true}}' > "$HOSTS_FILE"
   if [[ -z ${LIVE_TEST:-} ]]; then
     mkdir "$TF_DIR"
-    cp terraform/{backend,main,provider,versions}.tf "$TF_DIR/"
+    cp terraform/*.tf terraform/.terraform.lock.hcl "$TF_DIR/"
     export TF_CLI_ARGS_init="-backend-config=key=testing/$TEST_HOST/terraform.tfstate"
     progress "Deploying $TEST_HOST from the enrollment callback"
     if [[ ${TRIAL_PASS:-} == interrupt ]]; then
@@ -94,7 +94,7 @@ fi
 
 cp -r enroll/src "$work/"
 jq --arg name "$worker" --arg tag "$tag" \
-  --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c . "$HOSTS_FILE")" '
+  --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c 'map_values({generation,network,alias})' "$HOSTS_FILE")" '
   .name=$name | .routes[0].pattern=(env.ENROLL_URL | sub("^https://"; "")) |
   .vars += {PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
             TAILSCALE_TAG:$tag, GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' enroll/wrangler.jsonc > "$work/wrangler.json"

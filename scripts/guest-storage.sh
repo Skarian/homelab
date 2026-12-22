@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
-disk=/dev/disk/by-id/virtio-homelab-data
 udevadm settle
+cloud-init single --name growpart --frequency always
+cloud-init single --name resizefs --frequency always
+(( $1 > 0 )) || exit 0
+disk=/dev/disk/by-id/virtio-homelab-data
 [[ -b $disk && $(lsblk -nro TYPE "$disk") == disk ]] || { echo "Expected a dedicated disk at $disk" >&2; exit 1; }
+size=$(blockdev --getsize64 "$disk")
+(( size == $1 * 1024**3 )) || { echo "/srv disk is $size bytes, expected $1 GiB" >&2; exit 1; }
 verify_mount() {
   expected=$(lsblk -dnro MAJ:MIN "$disk")
   actual=$(findmnt -nro MAJ:MIN -M /srv)
   [[ -n $expected && $actual == "$expected" ]] ||
     { echo "/srv mounted on $actual, expected $expected" >&2; exit 1; }
+  resize2fs "$disk"
 }
 if mountpoint -q /srv; then
   verify_mount
@@ -17,8 +23,6 @@ mkdir -p /srv
 [[ -z $(find /srv -mindepth 1 -print -quit) ]] || { echo 'Refusing to hide existing /srv data' >&2; exit 1; }
 if ! grep -qE '^[^#[:space:]]+[[:space:]]+/srv[[:space:]]' /etc/fstab; then
   if [[ $(lsblk -dnro FSTYPE,LABEL "$disk") != "ext4 homelab-data" ]]; then
-    size=$(blockdev --getsize64 "$disk")
-    (( size > 0 ))
     cmp -s -n "$size" "$disk" /dev/zero || { echo 'Refusing to format nonblank disk' >&2; exit 1; }
     mkfs.ext4 -q -L homelab-data "$disk"
   fi

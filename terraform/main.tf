@@ -8,10 +8,11 @@ variable "template_vm_id" {
 }
 variable "guests" {
   type = map(object({
-    alias     = optional(string)
-    cores     = optional(number, 2)
-    memory_mb = optional(number, 2048)
-    datastore = optional(string)
+    alias      = optional(string)
+    cores      = optional(number, 2)
+    memory_mb  = optional(number, 2048)
+    os_disk_gb = optional(number, 20)
+    datastore  = optional(string)
     data_disk = optional(object({
       datastore = string
       size_gb   = number
@@ -19,6 +20,10 @@ variable "guests" {
     app = optional(string)
   }))
   default = {}
+  validation {
+    condition     = alltrue([for vm in var.guests : vm.os_disk_gb >= 20 && floor(vm.os_disk_gb) == vm.os_disk_gb])
+    error_message = "OS disks require at least 20 whole GiB."
+  }
   validation {
     condition = alltrue([for key, vm in var.guests : vm.data_disk == null ? true : (
       key != "probe" && try(trimspace(vm.data_disk.datastore) != "" &&
@@ -99,7 +104,7 @@ resource "proxmox_virtual_environment_vm" "debian" {
   disk {
     datastore_id = coalesce(each.value.datastore, var.vm_datastore_id)
     interface    = "scsi0"
-    size         = 20
+    size         = each.value.os_disk_gb
     discard      = "on"
   }
 
@@ -136,9 +141,10 @@ resource "proxmox_virtual_environment_vm" "debian" {
 
 output "guests" {
   value = { for name, vm in proxmox_virtual_environment_vm.debian : name => {
-    id   = vm.vm_id
-    name = vm.name
-    app  = var.guests[name].app
-    ip   = [for ip in flatten(vm.ipv4_addresses) : ip if ip != "127.0.0.1"][0]
+    id           = vm.vm_id
+    name         = vm.name
+    app          = var.guests[name].app
+    data_disk_gb = try(var.guests[name].data_disk.size_gb, 0)
+    ip           = [for ip in flatten(vm.ipv4_addresses) : ip if ip != "127.0.0.1"][0]
   } }
 }
