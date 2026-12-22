@@ -96,6 +96,7 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
   export USB_TOKEN DISPATCH_TOKEN=$GH_TOKEN TRIAL=$trial
 fi
 
+jq -se -f config/validate-hosts.jq "$HOSTS_FILE" >/dev/null
 cp -r enroll/src "$work/"
 jq --arg name "$worker" --arg tag "$tag" \
   --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c 'map_values({generation,replace_generation,network,alias})' "$HOSTS_FILE")" '
