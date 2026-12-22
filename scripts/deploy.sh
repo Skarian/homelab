@@ -21,9 +21,13 @@ terraform init -input=false -no-color -lockfile=readonly
 progress "Planning guest changes on $HOMELAB_NODE"
 terraform plan -input=false -no-color -out="$work/plan"
 terraform show -json "$work/plan" > "$work/plan.json"
-jq -r '.variables.guests.value[].app | select(. and . != "probe" and . != "probe-stopped")' "$work/plan.json" |
-  while read -r stack; do
-    [[ -f $repo/apps/$stack/compose.yml ]] || { echo "Missing apps/$stack/compose.yml"; exit 1; }
+jq -r '.variables.guests.value[].app | select(. and . != "probe-stopped")' "$work/plan.json" |
+  while read -r app; do
+    dir=$repo/apps/$app
+    if [[ -f $dir/app.yml && -f $dir/compose.yml ]] || [[ ! -f $dir/app.yml && ! -f $dir/compose.yml ]]; then
+      echo "Expected exactly one of app.yml or compose.yml in apps/$app" >&2
+      exit 1
+    fi
   done
 if [[ ${TRIAL_PASS:-} == resume ]]; then
   progress "Checking that Terraform state and Proxmox agree before resuming"
@@ -83,27 +87,22 @@ export ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config"
 failed=()
 while read -r name _ _ data_disk_gb app <&3; do
   printf '[app]\n%s\n' "$name" > "$work/apps.ini"
-  progress "Checking guest storage on $name"
-  ssh -F "$work/guest-ssh-config" "$name" "sudo bash -se -- $data_disk_gb" < "$repo/scripts/guest-storage.sh" ||
+  native=
+  if [[ $app == probe-stopped ]]; then native=probe
+  elif [[ -n $app && -f $repo/apps/$app/app.yml ]]; then native=$app
+  fi
+  progress "Preparing $name for ${app:-stack removal}"
+  ssh -F "$work/guest-ssh-config" "$name" "sudo bash -se -- $data_disk_gb $native" < "$repo/scripts/prepare-guest.sh" ||
     { failed+=("$name"); continue; }
-  progress "Configuring ${app:-standalone VM} on $name"
+  progress "Configuring ${app:-stopped stack} on $name"
   if [[ $app == probe-stopped ]]; then
     progress "Stopping the probe and taking its final backup on $HOMELAB_NODE"
-    ssh -F "$work/guest-ssh-config" probe 'sudo bash -se' <<'STOP'
-for unit in homelab-probe.service homelab-backup.timer; do
-  if [[ -f /etc/systemd/system/$unit ]]; then systemctl disable --now "$unit"; fi
-done
-cd /var/lib
-[[ -d homelab-probe ]] || exit 0
-while [[ $(systemctl show -p ActiveState --value homelab-backup.service) == activating ]]; do sleep 1; done
-if [[ -f homelab-probe/data.sqlite3 ]]; then
-  systemctl start homelab-backup.service
-fi
-mv -T homelab-probe "homelab-probe.retired-$(date +%s)"
-STOP
-  elif [[ $app == probe ]]; then
-    ansible-playbook -i "$work/apps.ini" "$repo/apps/probe/app.yml" "$@" &&
-      node 'curl -fsS "http://$(homelab-ip probe):8080/" >/dev/null'
+    ssh -F "$work/guest-ssh-config" "$name" 'sudo bash -se' < "$repo/apps/probe/stop.sh"
+  elif [[ -n $native ]]; then
+    args=()
+    if [[ $app == probe ]]; then args=("$@"); fi
+    ansible-playbook -i "$work/apps.ini" "$repo/apps/$app/app.yml" "${args[@]}" &&
+      { [[ $app != probe ]] || node 'curl -fsS "http://$(homelab-ip probe):8080/" >/dev/null'; }
   else
     ansible-playbook -i "$work/apps.ini" "$repo/apps/compose.yml" -e "stack=$app"
   fi || failed+=("$name")

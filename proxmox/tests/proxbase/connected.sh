@@ -56,6 +56,10 @@ console_pid=$!
 "$repo/scripts/deploy.sh" -e app_version=v1
 kill "$console_pid" 2>/dev/null || true
 check_app v1 "persistent-record-$GITHUB_RUN_ID" write
+guest 'systemctl is-enabled homelab-probe && ! command -v docker'
+if guest 'sudo bash -se -- 0' < "$repo/scripts/prepare-guest.sh" 2>"$workdir/switch.log"; then exit 1; fi
+grep 'Retire the native application' "$workdir/switch.log"
+guest 'systemctl is-active homelab-probe'
 tokens_gone
 
 echo '::group::Reject an API certificate from an untrusted CA or for another name'
@@ -211,6 +215,9 @@ original_key=$(web_key)
 on_web 'test "$(nproc)" = 1 && ! command -v docker'
 stack=$(jq -c '.web.app="web"' <<<"$plain")
 TF_VAR_guests="$stack" TRIAL_PASS=resume "$repo/scripts/deploy.sh"
+if on_web 'sudo bash -se -- 1 native' < "$repo/scripts/prepare-guest.sh" 2>"$workdir/switch.log"; then exit 1; fi
+grep 'Use a fresh VM' "$workdir/switch.log"
+on_web 'test ! -e /etc/homelab-native'
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" = "$boot"
 on_web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $GITHUB_RUN_ID > /www/index.html'"
 plain=$(jq -c '.web.alias="athens" | .web.os_disk_gb=22 | .web.data_disk.size_gb=2' <<<"$plain")

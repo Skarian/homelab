@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
+native=/etc/homelab-native
+if [[ -e $native ]]; then
+  grep -Fxq -- "${2:-}" "$native" || { echo 'Retire the native application before replacing this VM' >&2; exit 1; }
+elif [[ -n ${2:-} ]]; then
+  [[ ! -e /opt/homelab/compose.yml ]] && ! command -v docker ||
+    { echo 'Use a fresh VM for a native application' >&2; exit 1; }
+  echo "$2" > "$native"
+fi
 udevadm settle
 cloud-init single --name growpart --frequency always
 cloud-init single --name resizefs --frequency always
