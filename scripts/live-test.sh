@@ -24,7 +24,8 @@ boot_test_host() {
     -drive if=pflash,format=raw,file="$work/vars.fd" -drive if=virtio,format=raw,file="$work/os-$1.raw" \
     -device qemu-xhci -drive if=none,id=usb,format=raw,readonly=on,file="$work/test.iso" \
     -device usb-storage,drive=usb \
-    -netdev user,id=net,hostfwd=tcp:127.0.0.1:2221-:22 -device virtio-net-pci,netdev=net,mac=52:54:00:12:34:5$1,romfile= &
+    -netdev user,id=net,hostfwd=tcp:127.0.0.1:2221-:22,hostfwd=tcp:127.0.0.1:18006-:8006 \
+    -device virtio-net-pci,netdev=net,mac=52:54:00:12:34:5$1,romfile= &
   vm_pid=$!
   while kill -0 "$vm_pid" 2>/dev/null; do
     trial_api hosts |
@@ -38,6 +39,9 @@ boot_test_host() {
     fi
     failure=$(jq -r '.retry | select(.) | "\(.phase)-\(.code)"' "$work/enrollment.log")
     if [[ -n $failure && $failure != "$saved" ]]; then
+      if jq -e '.retry.detail // "" | test("Could not get lock|Unable to acquire the dpkg frontend lock")' "$work/enrollment.log" >/dev/null; then
+        log_event "Generation $1 installer reported a package manager lock"
+      fi
       cp "$work/enrollment.log" "$work/gen-$1-$failure.json"
       if evidence "$work/gen-$1-$failure.json"; then saved=$failure; fi
     fi
@@ -98,16 +102,22 @@ replace_test_host() {
   expect_refusal 403 'replacement requires new network cards'
   boot_test_host 2
   expect_refusal 403 'retired network card'
-  trial_api hosts | jq -e --arg h "$TEST_HOST" '.hosts[$h] | .macs == ["52:54:00:12:34:52"] and .retired_macs == ["52:54:00:12:34:51"]'
+  trial_api hosts | jq -e --arg h "$TEST_HOST" '.hosts[$h]' > "$work/replacement.json"
+  jq -e '.macs == ["52:54:00:12:34:52"] and .retired_macs == ["52:54:00:12:34:51"]' "$work/replacement.json"
   progress "Full recovery took $((SECONDS-start)) seconds. Verified Drive record $TEST_HOST"
 
   progress "Checking local recovery SSH with Tailscale stopped on $TEST_HOST"
-  trial_api hosts | jq -r --arg h "$TEST_HOST" '.hosts[$h].host_keys | split("\n")[] |
-    select(. != "") | "[127.0.0.1]:2221 " + .' > "$work/known_hosts"
+  jq -r '.host_keys | split("\n")[] |
+    select(. != "") | "[127.0.0.1]:2221 " + .' "$work/replacement.json" > "$work/known_hosts"
   local lan=(ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -i "$work/recovery"
     -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$work/known_hosts" -p 2221 root@127.0.0.1)
   "${lan[@]}" 'systemctl is-active --quiet tailscaled && systemctl stop tailscaled'
   "${lan[@]}" 'test "$(systemctl is-active tailscaled)" = inactive && hostname -s' | grep -Fx "$TEST_HOST"
+  progress "Checking local Proxmox HTTPS with Tailscale stopped on $TEST_HOST"
+  jq -er .ca "$work/replacement.json" > "$work/pve-ca.pem"
+  curl -fsS --max-time 15 --noproxy '*' --cacert "$work/pve-ca.pem" \
+    --connect-to "$TEST_HOST.$DOMAIN:8006:127.0.0.1:18006" "https://$TEST_HOST.$DOMAIN:8006/api2/json/access/domains" |
+    jq -e 'any(.data[]; .realm == "pam")'
 }
 
 verify_test_guest() {
