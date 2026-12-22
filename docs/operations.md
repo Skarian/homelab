@@ -74,7 +74,7 @@ then overwrites the database record and file. It saves verified enrollment to R2
 stops the virtual Proxmox host and discards its disk. It clears the trial
 Worker records, restores them closed and checks that replaying the original
 install request is refused after reopening. The trial then publishes generation
-2 and boots the same installer on a blank disk with the same virtual NIC.
+2 and boots the same installer on a blank disk with a new virtual NIC.
 The replacement must read the trial ID from SQLite and a file restored from
 Drive. The two later edits must be gone. The hosting job reports recovery time.
 The host waits for both a successful run and a verified enrollment record.
@@ -325,9 +325,10 @@ can report only for that host and install generation.
   `/import`, compare its generations with `hosts.json`, then POST `/open`.
   Records now use `host:<name>` and include discovered `macs`; old serial-keyed trial
   exports must be reconciled before opening enrollment, never treated as an empty lab.
-- **All NICs replaced:** explicitly reset that machine's binding in an export/import,
-  removing its host record and any nonce mappings to its name before opening enrollment.
-  A moved USB Ethernet adapter carries its MAC identity with it; it is not a new identity.
+- **All NICs replaced** — power off the old host. Keep its node ID, set
+  `replace_generation` to its current generation and increase `generation` by one.
+  The first unknown machine with the USB token claims the sole pending name.
+  Remove `replace_generation` after enrollment. The old NICs stay retired.
 - **Terraform state:** use the pinned Terraform CLI with `AWS_ACCESS_KEY_ID` and
   `AWS_SECRET_ACCESS_KEY` from the Terraform vault item. Set `AWS_ENDPOINT_URL_S3` to
   `https://<account-id>.r2.cloudflarestorage.com`. For example, run
