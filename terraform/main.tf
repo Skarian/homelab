@@ -4,7 +4,7 @@ variable "node_name" {
 }
 variable "template_vm_id" {
   type    = number
-  default = 9001 # proxmox/prepare-template.sh
+  default = 9001
 }
 variable "guests" {
   type = map(object({
@@ -88,7 +88,6 @@ resource "proxmox_virtual_environment_vm" "debian" {
     dedicated = each.value.memory_mb
   }
 
-  # Helps avoid Debian 12 cloud-image weirdness; provider explicitly calls this out.
   serial_device {
     device = "socket"
   }
@@ -129,7 +128,6 @@ resource "proxmox_virtual_environment_vm" "debian" {
       }
     }
 
-    # Deployments add an expiring per-run SSH key through the guest agent.
     user_account {
       username = "debian"
     }

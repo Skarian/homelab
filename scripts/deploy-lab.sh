@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Deploy the real lab: build verified access from enrollment records, point DNS at each
-# host's Tailscale address, run deploy.sh, record the verified commit per host, and save
-# private recovery exports. Needs Tailscale access to tag:homelab and these variables:
-# ENROLL_URL DEPLOY_TOKEN CLOUDFLARE_API_TOKEN CLOUDFLARE_ZONE_ID
-# AWS_ENDPOINT_URL_S3 AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY RESTIC_PASSWORD RCLONE_DRIVE_CONFIG
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 export HOMELAB_WORKDIR=${HOMELAB_WORKDIR:-$(mktemp -d)}
@@ -27,7 +22,6 @@ publish_address() {
   progress "Checking DNS for $fqdn"
   bash "$repo/scripts/wait-dns.sh" "$fqdn" "$address" "$(jq .ttl <<<"$record")"
 }
-# Rename only our own CNAME. Cloudflare refuses a conflicting destination.
 sync_alias() {
   local alias=$1 target=$node.$domain id record actual
   id=$(cloudflare "dns_records?type=CNAME&comment.exact=homelab-$node" |
@@ -45,7 +39,6 @@ sync_alias() {
   elif [[ -n $id ]]; then
     cloudflare "dns_records/$id" -X DELETE | jq -e '.success' >/dev/null
   fi
-  # Reconcile even if someone already removed the CNAME by hand.
   local wanted=${alias:-$node}
   actual=$(ssh -n -F "$work/ssh_config" "$node" "tailscale set --hostname=$wanted && tailscale status --json" |
     jq -er '.Self.DNSName | split(".")[0]')
@@ -66,7 +59,6 @@ enroll export > "$work/enroll-export.json"
 save "enroll/$(date -u +%Y%m%dT%H%M%SZ).json" "$work/enroll-export.json"
 jq -e .open "$work/records.json" > /dev/null || echo "Enrollment is closed until restored records are confirmed." >> "$report"
 desired=${HOSTS_FILE:-$repo/hosts.json}
-# Deploy the writer last, after any retiring source has confirmed its final backup.
 jq -r --slurpfile desired "$desired" '
   $desired[0] as $d | .hosts as $hosts |
   [$d | to_entries[] | select(.value.guests.probe.app == "probe") | .key] as $owners |
@@ -106,7 +98,6 @@ deploy_node() (
   printf 'Host %s\n  HostName %s\n  HostKeyAlias %s.%s\n  User root\n' "$node" "$address" "$node" "$domain" > "$work/ssh_config"
   printf '[proxmox]\n%s ansible_host=%s\n' "$node" "$node" > "$work/inventory.ini"
   publish_address "$node.$domain" "$address"
-  # Keep Terraform on the verified address if a later DNS lookup returns NXDOMAIN.
   if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
     printf '%s %s\n' "$address" "$node.$domain" | sudo tee -a /etc/hosts >/dev/null
   fi
@@ -152,7 +143,6 @@ deploy_node() (
   progress "Recording verified deployment on $node"
   enroll "verified/$node" -X POST --data "{\"commit\":\"$commit\",\"backups\":$backups}" > /dev/null
   if [[ -z ${TEST_HOST:-} ]]; then
-    # Keep errexit inside the alias update, but never block a verified move on it.
     set +e
     (
       set -e

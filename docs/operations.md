@@ -318,8 +318,8 @@ can report only for that host and install generation.
 ## Recovery
 
 - **Deploy from a laptop:** disable the Deploy workflow, wait for any running job to
-  finish, export the variables listed in `scripts/deploy-lab.sh`, join the tailnet,
-  run the script, then re-enable the workflow.
+  finish, export the [deploy job's provider settings](../.github/workflows/deploy.yml)
+  and `ENROLL_URL`, join the tailnet, run `scripts/deploy-lab.sh`, then re-enable the workflow.
 - **Enrollment records:** each deployment saves an export to R2 (`enroll/`). Durable
   Objects also keep 30 days of point-in-time recovery. To restore, POST the export to
   `/import`, compare its generations with `hosts.json`, then POST `/open`.

@@ -1,13 +1,10 @@
 #!/bin/sh
-# Proxmox first-boot hook, served for one install generation. The native hook runs once,
-# so it installs a service that retries enrollment until it succeeds, across reboots.
 set -eu
 umask 077
 mkdir -p /var/lib/homelab-enroll
 echo '__NONCE__' > /var/lib/homelab-enroll/nonce
 cat > /usr/local/sbin/homelab-enroll <<'EOF'
 #!/bin/bash
-# Register this host's SSH keys and CA, join Tailscale with the issued key, report the device.
 set -euo pipefail
 umask 077
 cd /var/lib/homelab-enroll
@@ -26,7 +23,6 @@ failed() {
 import json, sys
 phase, code = sys.argv[1:]
 report = {"phase": phase, "code": int(code)}
-# Only the public installer runs with stderr redirected. Never send enrollment credentials.
 if phase in ("download", "install"):
     report["detail"] = open("installer.err", errors="replace").read()[-4096:]
 json.dump(report, sys.stdout)
@@ -48,7 +44,6 @@ if ! command -v tailscale >/dev/null; then
   stage download
   curl -fsSL https://tailscale.com/install.sh -o install.sh 2>installer.err
   stage install
-  # Tailscale refreshes every APT source. Keep the ISO's suite and signing key.
   {
     sed -i 's|https://enterprise\.proxmox\.com/debian/|http://download.proxmox.com/debian/|;
             /^Components:/s/enterprise/no-subscription/' \
@@ -57,7 +52,6 @@ if ! command -v tailscale >/dev/null; then
   } 2>installer.err
   rm -f install.sh installer.err
 fi
-# The installer writes its DHCP lease as static. Keep the bridge and node name in sync.
 if __DHCP__ && [ ! -f network-ready ]; then
   stage network
   command -v dhclient >/dev/null || apt-get install -y isc-dhcp-client
@@ -71,7 +65,6 @@ HOOK
     s/^iface vmbr0 inet static/iface vmbr0 inet dhcp/
     /^[[:space:]]*\(address\|gateway\)[[:space:]]/d
   }' /etc/network/interfaces
-  # Keep the lease client independent of enrollment retries.
   systemd-run --property=Type=oneshot --remain-after-exit ifreload -a
   touch network-ready
 fi

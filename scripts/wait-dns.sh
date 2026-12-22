@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Allow the cached address or missing name to expire before counting the new TTL.
 set -euo pipefail
 name=$1 expected=${2:-} ttl=${3:-60}
 ready() {

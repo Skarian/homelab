@@ -18,7 +18,6 @@
         - /var/lib/homelab-probe
         - /var/lib/homelab-probe/files
 
-    # Backups go to a restic repository behind an rclone remote (Google Drive in the lab).
     - name: Configure application backups
       when: backup_repository is defined
       block:
@@ -44,7 +43,7 @@
               content: "Authorization: Bearer {{ backup_token | default('') }}"
             - dest: /etc/homelab-rclone.conf
               content: "{{ rclone_config }}"
-            - dest: /etc/homelab-rclone.known_hosts # for SSH-based remotes
+            - dest: /etc/homelab-rclone.known_hosts
               content: "{{ rclone_known_hosts | default('') }}"
           no_log: true
 

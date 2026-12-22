@@ -1,6 +1,5 @@
 name: Enrollment
 
-# Public PR checks with disposable test credentials only.
 on:
   pull_request:
     paths:
@@ -21,7 +20,7 @@ jobs:
       run:
         working-directory: enroll
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - run: npm ci
@@ -33,12 +32,12 @@ jobs:
     env:
       WRANGLER_SEND_METRICS: "false"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Cache the pinned Proxmox VE ISO
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/homelab
           key: proxmox-ve-9.2-1
@@ -70,7 +69,7 @@ jobs:
 
       - name: Upload installer screens on failure
         if: failure() || cancelled()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: installer-screens
           path: ${{ runner.temp }}/homelab-iso/*/monitor.ppm

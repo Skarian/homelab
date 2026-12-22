@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Sourced only by run-lab.sh for an isolated GitHub-hosted trial.
 work=${HOMELAB_WORKDIR:?}
 trial_api() { curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
 boot_test_host() {
@@ -17,7 +16,6 @@ boot_test_host() {
   progress "Enrollment open, starting QEMU as $(id -u):$(id -g)"
   truncate -s 64G "$work/os-$1.raw"
   cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$work/vars.fd"
-  # The runner can lose its KVM grant between the original and replacement boots.
   sudo setfacl -m "u:$(id -u):rw" /dev/kvm
   getfacl -p /dev/kvm
   qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu host -smp 3 -m 5G -display none \
@@ -38,7 +36,6 @@ boot_test_host() {
       progress "$TEST_HOST | $stage"
       previous=$stage
     fi
-    # Preserve first evidence while the runner is still alive. Never print installer output.
     failure=$(jq -r '.retry | select(.) | "\(.phase)-\(.code)"' "$work/enrollment.log")
     if [[ -n $failure && $failure != "$saved" ]]; then
       cp "$work/enrollment.log" "$work/$failure.json"

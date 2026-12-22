@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Build the reusable installer image from the pinned Proxmox VE ISO. The image holds the
-# enrollment URL and USB_TOKEN (a revocable bearer credential), so keep it private.
-# Usage: USB_TOKEN=... build-iso.sh OUTPUT.iso [ANSWER_URL]
 set -euo pipefail
 : "${USB_TOKEN:?Read the USB password from 1Password before building}"
 version=9.2-1
@@ -17,14 +14,12 @@ if ! echo "$sha256  $cache/$iso" | sha256sum -c --status; then
   echo "$sha256  $cache/$iso" | sha256sum -c -
 fi
 dest=$(dirname "$out")
-# Git Bash otherwise rewrites the Linux side of Docker's bind mounts too.
 if command -v cygpath >/dev/null; then
   export MSYS2_ARG_CONV_EXCL='*'
   cache=$(cygpath -m "$cache")
   dest=$(cygpath -m "$dest")
   scripts=$(cygpath -m "$scripts")
 fi
-# A Linux scratch volume and SYS_ADMIN preserve overlay whiteouts and trusted xattrs.
 docker run --rm --cap-add SYS_ADMIN --mount type=volume,destination=/tmp \
   -e DEBIAN_FRONTEND=noninteractive -e USB_TOKEN -e URL="$url" -e ISO="$iso" -e OUT="$(basename "$out")" \
   -e OWNER="$(id -u):$(id -g)" \
@@ -41,7 +36,6 @@ docker run --rm --cap-add SYS_ADMIN --mount type=volume,destination=/tmp \
     mv /tmp/installer/usr/bin/proxmox-fetch-answer /tmp/installer/usr/bin/proxmox-fetch-answer.real
     install -m 0755 /select-disk.sh /tmp/installer/usr/bin/proxmox-fetch-answer
     mksquashfs /tmp/installer /tmp/pve-installer.squashfs -noappend -no-progress -comp zstd
-    # Keep the ISO UUID used by its existing boot configuration.
     uuid=$(xorriso -indev "/in/$ISO" -report_system_area cmd 2>/dev/null | sed -n "s/^-volume_date uuid //p" | tr -d "\047")
     xorriso -boot_image any keep -volume_date uuid "$uuid" -dev "/out/$OUT" \
       -map /tmp/pve-installer.squashfs /pve-installer.squashfs

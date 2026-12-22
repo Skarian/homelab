@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Exercise the generated service and interrupted cleanup without provider access.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)

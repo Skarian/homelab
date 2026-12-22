@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Exercise production host selection without provider access.
 set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -62,7 +61,6 @@ grep -q '/verified/second' verified
 echo '{"first":{"generation":1,"guests":{"probe":{"app":"probe"}}},"second":{"generation":1,"guests":{"probe":{"app":"probe"}}}}' > hosts.json
 if bash scripts/deploy-lab.sh; then exit 1; fi
 test "$(wc -l < plans)" = 2
-# List the destination first. The source must still run first and block it on failure.
 echo '{"second":{"generation":1,"guests":{"probe":{"app":"probe"}}},"first":{"generation":1,"guests":{"probe":{"app":"probe-stopped"}}}}' > hosts.json
 if bash scripts/deploy-lab.sh; then exit 1; fi
 test "$(wc -l < plans)" = 3
@@ -79,12 +77,10 @@ grep -F app.probe. dns
 test "$(wc -l < lookups)" = 3
 if grep -F app.probe. pinned; then exit 1; fi
 tail -1 verified | grep /verified/second
-# A stale A record must get time to expire even with no new-record wait.
 dig() { echo 'app.probe.skaria.cloud. 59 IN A 127.0.0.2'; }
 : > lookups
 bash scripts/wait-dns.sh app.probe.skaria.cloud 127.0.0.1 0
 
-# Rename a host without moving the VM, its state, or the verified identity.
 echo '{"second":{"generation":1,"alias":"delphi","guests":{"web":{"app":"web"}}}}' > hosts.json
 bash scripts/deploy-lab.sh
 grep -F 'dns_records -X POST' dns | grep -F 'delphi.skaria.cloud'

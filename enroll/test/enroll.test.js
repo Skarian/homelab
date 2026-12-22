@@ -11,7 +11,6 @@ const a = '52:54:ab:cd:ef:11', b = '52:54:ab:cd:ef:22', c = '52:54:ab:cd:ef:33'
 const answer = (mac = a, token = 'usb-test-token', dmi = {}) => call('POST', '/answer', token, {
   $schema: { version: '1.0' }, dmi, network_interfaces: mac ? [{ link: 'enp1s0', mac }] : [],
 })
-// Simulate a new Git inventory without adding a production configuration endpoint.
 const declare = hosts => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
   instance => { instance.env.HOSTS = JSON.stringify(hosts) })
 const nonceOf = answerText => answerText.match(/first-boot\/([0-9a-f]+)"/)[1]

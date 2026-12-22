@@ -12,5 +12,4 @@ variable "pve_api_token" {
 provider "proxmox" {
   endpoint  = var.pve_endpoint
   api_token = var.pve_api_token
-  # TLS is verified against SSL_CERT_FILE, which deployments extend with the node CA.
 }
