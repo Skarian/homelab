@@ -197,7 +197,7 @@ Production stays off. Keep physical installation last, after the virtual rehears
 | 2. Credentials and identity | Per-run expiring tokens; host config separate; verified SSH and TLS | Same run: impostor host key, untrusted CA, and wrong name rejected; no token left after each phase; second deploy unchanged | — |
 | 3. Installer handoff | Automatic discovery Worker, smallest-disk USB helper, first-boot service, QEMU/UEFI test | [Enrollment run](https://github.com/Skarian/homelab/actions/runs/48691494754) on `664bada`: ten Worker tests; real 9.2-1 ISO claims a name without supplied machine identifiers; second VM refused with markers intact; one tied 16 GiB disk selected and all other markers preserved; Secure Boot, SSH verification, fake-key handoff, USB-token exclusion and reboot pass | Physical firmware, disks and network adapters |
 | 4. External services | Real credentials, R2 and disposable trial | Independent dispatch, merge update, Tailscale join, CI SSH, DNS, Ansible, Terraform, R2 and cleanup | Personal SSH and physical credentials |
-| 5. Factory and data | Sample SQLite app with Restic | [SFTP guest restore](https://github.com/Skarian/homelab/actions/runs/48211863282). Live Drive restore passed on a fresh VM | Factory isolation and release remain open |
+| 5. Factory and data | Native Pi, Compose and SQLite | Disposable VM isolation and live Drive restores | Deployed network policy, native workspace recovery and provider access |
 | 6. Physical OptiPlex | Reusable USB design | Virtual only | Recovery key, dispatch, LAN, firmware, real disks and NICs |
 | 7. Stateful move | Two enrolled virtual hosts | PR placement, final backup and same SSH name | Physical network and real workload downtime |
 
@@ -512,10 +512,13 @@ passed on `3823f14`. Pi read the exact hostname offline and separately received 
 reply from local Qwen. Both checks ran before the VM firewall was enabled.
 The host restart, firewall checks and teardown then passed. The
 [next release](https://github.com/Skarian/factory/actions/runs/49894155406)
-supports caching Qwen before reboot. The next test runs Pi behind the firewall
-and repeats the checks with the previous image on the same VM.
-Autonomous tool selection, automated updates, a dedicated agent VM, persistent
-workspaces and real provider access remain open.
+supports caching Qwen before reboot. `apps/factory/native` pins the Debian bundle.
+The [native VM](https://github.com/Skarian/homelab/actions/runs/51083890931)
+ran Pi without Docker on a separate guest with its home on the data disk.
+The [access test](https://github.com/Skarian/homelab/actions/runs/51092758875)
+blocked node SSH, Proxmox HTTPS and probe SSH and HTTP after a cold boot.
+That firewall exists only in the fixture. Automated updates, native workspace
+recovery and real provider access remain open.
 
 ## Milestones
 
@@ -581,6 +584,9 @@ remaining limits. A skipped test or an unfinished cleanup stays open.
   before starting Compose and served the original marker. Both callbacks resumed
   without Terraform changes. The old NIC was refused before and after replacement.
   The production schedule stayed disabled.
+  [Another replacement](https://github.com/Skarian/homelab/actions/runs/51092521772)
+  on `8996d18` took 15 min 58 s. Both hosts registered without retries.
+  Package installation retried once on each host and succeeded.
 - [Storage placement](https://github.com/Skarian/homelab/actions/runs/49524067699/job/152470907245)
   passed on `605fc9a`. Proxmox reported the web VM's 20 GiB boot disk on
   the newly registered data drive. Stack recreation and VM recovery passed.
