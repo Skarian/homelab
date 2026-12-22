@@ -29,7 +29,7 @@ boot_test_host() {
   vm_pid=$!
   while kill -0 "$vm_pid" 2>/dev/null; do
     trial_api hosts |
-      jq --arg host "$TEST_HOST" --argjson g "$1" '.hosts[$host] | if .generation == $g then {state, phase, last_seen, retry, run} else null end' > "$work/enrollment.log"
+      jq --arg host "$TEST_HOST" --argjson g "$1" '.hosts[$host] | if .generation == $g then {state, phase, last_seen, retry, dispatch_failed, run: (.run // .deployment.run)} else null end' > "$work/enrollment.log"
     stage=$(jq -r '(.state // "waiting for USB") + (if .phase then " / " + .phase else "" end) +
       (if .retry then " (last failure: \(.retry.phase), exit \(.retry.code), attempt \(.retry.count) at \(.retry.at))"
        else "" end) + (if .last_seen then " | last contact " + .last_seen else "" end)' "$work/enrollment.log")
@@ -58,6 +58,10 @@ boot_test_host() {
       trial_api hosts |
         jq -e --arg host "$TEST_HOST" --arg commit "$commit" '.hosts[$host].verified_commit == $commit'
       return
+    fi
+    if jq -e '.dispatch_failed' "$work/enrollment.log" >/dev/null; then
+      log_event "$TEST_HOST joined but GitHub rejected the deployment request"
+      return 1
     fi
     sleep 10
   done

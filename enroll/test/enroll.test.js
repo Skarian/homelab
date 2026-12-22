@@ -184,7 +184,7 @@ test('first boot reports the failed phase without advancing enrollment or storin
   expect((await host()).retry).toBeUndefined()
 })
 
-test('a failed dispatch can retry and a repeated join keeps the same deployment', async () => {
+test.each([{ run: 123 }, { dispatch_failed: true }, {}])('join dispatches once and permits verification with result %j', async result => {
   const nonce = nonceOf(await (await answer()).text())
   await keys(nonce)
   await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), async store => {
@@ -193,20 +193,27 @@ test('a failed dispatch can retry and a repeated join keeps the same deployment'
     }), 'joined')
     let attempts = 0
     store.dispatchDeploy = async () => {
-      if (++attempts === 1) throw Error('dispatch failed')
-      return 123
+      attempts++
+      if (result.run || result.dispatch_failed) return result
+      throw Error('response lost')
     }
     try {
-      await expect(join()).rejects.toThrow('dispatch failed')
-      expect(store.kv.get('host:enroll-test').state).toBe('registered')
-      await join()
-      await join()
-      expect(attempts).toBe(2)
-      expect(store.kv.get('host:enroll-test').run).toBe(123)
+      expect((await join()).status).toBe(200)
+      const host = store.kv.get('host:enroll-test')
+      expect(host).toMatchObject({ state: 'joined', node_id: 'n1', address: '100.64.0.1' })
+      expect(host.authkey).toBeUndefined()
+      expect(host.run).toBe(result.run)
+      expect(host.dispatch_failed).toBe(result.dispatch_failed)
+      expect((await join()).status).toBe(200)
+      expect(attempts).toBe(1)
     } finally {
       delete store.dispatchDeploy
     }
   })
+  expect((await statusPage()).includes('Dispatch unconfirmed')).toBe(!result.run)
+  expect((await deploy('POST', '/verified/enroll-test', { commit: 'manual' })).status).toBe(200)
+  expect(await statusPage()).not.toContain('Dispatch unconfirmed')
+  expect((await answer()).status).toBe(409)
 })
 
 async function statusPage() {
