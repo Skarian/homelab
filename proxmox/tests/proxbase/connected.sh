@@ -257,9 +257,7 @@ on_web 'timeout 60 bash -c "until : </dev/tcp/127.0.0.1/8080; do sleep 1; done"'
 check_files
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 ALLOW_DELETE='proxmox_virtual_environment_vm.debian["web"]' "$repo/scripts/deploy.sh"
-local factory_test=false
-if [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]] || ! git diff --quiet HEAD^ HEAD -- apps/factory; then
-  factory_test=true
+if [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]] || ! git diff --quiet HEAD^ HEAD -- apps/factory/{app.yml,native}; then
   TF_VAR_guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests") "$repo/scripts/deploy.sh"
   ssh -F "$workdir/guest-ssh-config" factory 'sudo -Hu factory bash -se' <<'NATIVE'
 mountpoint /srv
@@ -267,7 +265,10 @@ if command -v docker; then exit 1; fi
 cd ~
 test "$PWD" = /srv/factory
 test -w .
-test ! -w /usr/local/bin/pi
+for file in /usr/local/bin/pi /opt/pi-*/bin/{node,pi}; do
+  test -x "$file"
+  test ! -w "$file"
+done
 pi --version
 NATIVE
   ALLOW_DELETE='proxmox_virtual_environment_vm.debian["factory"]' "$repo/scripts/deploy.sh"
@@ -283,7 +284,7 @@ TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
 node qm config "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)" | grep -Fx 'name: web'
 check_files
 echo 'PASS: replacement web VM served the restored file and probe retained its record'
-if ! $factory_test; then
+if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/release; then
   isolation
   return
 fi
