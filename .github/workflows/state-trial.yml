@@ -1,0 +1,57 @@
+name: Interrupted state upload
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  recover:
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: 1.14.0
+          terraform_wrapper: false
+      - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          AWS_ACCESS_KEY_ID: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/terraform/access-key-id
+          AWS_SECRET_ACCESS_KEY: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/terraform/secret-access-key
+      - name: Interrupt a signed R2 upload and read the previous state from a fresh directory
+        shell: bash
+        env:
+          AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: |
+          key=testing/write-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/terraform.tfstate
+          object() {
+            curl -fsS --aws-sigv4 aws:amz:auto:s3 -u "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+              "$AWS_ENDPOINT_URL_S3/homelab-state/$key" "$@"
+          }
+          trap 'object -X DELETE || exit 1' EXIT
+          mkdir original recovered
+          cp terraform/backend.tf original/
+          echo 'output "marker" { value = "saved" }' > original/main.tf
+          cp original/*.tf recovered/
+          terraform -chdir=original init -backend-config="key=$key"
+          terraform -chdir=original apply -auto-approve
+          object > before
+          jq '.serial += 1 | .outputs.marker.value = ("new" * 100000)' before > next
+          upload() {
+            object -H "x-amz-content-sha256: $(sha256sum next | cut -d' ' -f1)" -T next "$@"
+          }
+          status=0
+          sent=$(upload --limit-rate 8k --max-time 4 -o /dev/null -w '%{size_upload}') || status=$?
+          (( status == 28 && sent > 0 && sent < $(stat -c %s next) ))
+          echo "Interrupted after $sent bytes"
+          object | cmp before -
+          terraform -chdir=recovered init -backend-config="key=$key"
+          terraform -chdir=recovered plan -detailed-exitcode
+          upload
+          object | cmp next -
