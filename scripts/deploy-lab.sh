@@ -27,6 +27,32 @@ publish_address() {
   progress "Checking DNS for $fqdn"
   bash "$repo/scripts/wait-dns.sh" "$fqdn" "$address" "$(jq .ttl <<<"$record")"
 }
+# Rename only our own CNAME. Cloudflare refuses a conflicting destination.
+sync_alias() {
+  local alias=$1 target=$node.$domain id record actual
+  id=$(cloudflare "dns_records?type=CNAME&comment.exact=homelab-$node" |
+    jq -er --arg target "$target" --arg owner "homelab-$node" '
+      if .success != true or (.result | length) > 1 then error("Cannot identify host alias")
+      elif .result == [] then ""
+      elif .result[0] | .comment == $owner and .content == $target and .type == "CNAME"
+        then .result[0].id else error("Unrelated host alias") end')
+  if [[ -n $alias ]]; then
+    record=$(jq -nc --arg name "$alias.$domain" --arg target "$target" --arg owner "homelab-$node" '
+      {type:"CNAME", name:$name, content:$target, comment:$owner, proxied:false, ttl:60}')
+    cloudflare "dns_records${id:+/$id}" -X "$([[ -n $id ]] && echo PUT || echo POST)" --data "$record" |
+      jq -er '.result.id' >/dev/null
+    bash "$repo/scripts/wait-dns.sh" "$alias.$domain" "$address"
+  elif [[ -n $id ]]; then
+    cloudflare "dns_records/$id" -X DELETE | jq -e '.success' >/dev/null
+  fi
+  # Reconcile even if someone already removed the CNAME by hand.
+  local wanted=${alias:-$node}
+  actual=$(ssh -n -F "$work/ssh_config" "$node" "tailscale set --hostname=$wanted && tailscale status --json" |
+    jq -er '.Self.DNSName | split(".")[0]')
+  if [[ $actual != "$wanted" ]]; then
+    log_event "WARNING: Tailscale reports $actual for $node, expected $wanted. Check for an old device before using the short name."
+  fi
+}
 save() {
   local key="homelab-recovery/${TEST_HOST:+$TEST_HOST/}$1"
   progress "Saving R2 export $key"
@@ -47,7 +73,9 @@ jq -r --slurpfile desired "$desired" '
   [$d | to_entries[] | select(.value.guests.probe.app == "probe-stopped") | .key] as $stopped |
   [$hosts | to_entries[] | select(.value.address and .value.name == .key and
     $d[.key].generation == .value.generation) | .key] as $ready |
-  if any($d | keys[]; test("^[a-z][a-z0-9-]*$") | not) then error("Invalid host name")
+  [($d | keys[]), ($d[] | select(has("alias")) | .alias)] as $names |
+  if any($names[]; test("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?\\z") | not) then error("Invalid host name")
+  elif ($names | unique | length) != ($names | length) then error("Duplicate node ID or alias")
   elif ($owners | length) > 1 then error("Only one probe writer is allowed")
   elif ($stopped | length) > 0 and $d[$owners[0] // ""].initialize_backup
     then error("A moved probe must restore its backup")
@@ -123,6 +151,16 @@ deploy_node() (
   fi
   progress "Recording verified deployment on $node"
   enroll "verified/$node" -X POST --data "{\"commit\":\"$commit\",\"backups\":$backups}" > /dev/null
+  if [[ -z ${TEST_HOST:-} ]]; then
+    # Keep errexit inside the alias update, but never block a verified move on it.
+    set +e
+    (
+      set -e
+      alias=$(jq -r --arg n "$node" '.[$n].alias // empty' "$desired")
+      sync_alias "$alias"
+    )
+    if (( $? )); then log_event "WARNING: Friendly name update failed for $node. Use $node.$domain and retry."; fi
+  fi
 )
 
 failed=0

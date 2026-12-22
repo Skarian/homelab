@@ -224,6 +224,9 @@ test('a verified deployment records its commit and retires the generation creden
   expect((await call('GET', `/first-boot/${nonce}`)).status).toBe(404)
   const result = await (await deploy('GET', '/hosts')).json()
   expect(result.hosts['enroll-test']).toMatchObject({ state: 'verified', verified_commit: 'c1', address: '100.64.0.1' })
+  await declare({ 'enroll-test': { generation: 1, alias: 'delphi' } })
+  expect((await answer()).status).toBe(409)
+  expect(await statusPage()).toContain('delphi (enroll-test)')
   const failed = { hosts: ['enroll-test'], commit: 'c2', run: '123', stage: 'Failed at <apply>' }
   expect((await call('POST', '/progress', 'invalid', failed)).status).toBe(401)
   await deploy('POST', '/progress', failed)

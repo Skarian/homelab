@@ -118,8 +118,22 @@ Tests use `enroll-test`; real machine names are chosen in Git.
 Declare it in [`hosts.json`](../hosts.json) and merge:
 
 ```json
-{ "worker1": { "generation": 1 } }
+{ "node01": { "generation": 1, "alias": "delphi" } }
 ```
+
+Keep `node01` permanent. To rename the machine for people, edit only `alias`
+and deploy. Use a unique lowercase DNS label. This changes the Tailscale name
+(`ssh root@delphi` with MagicDNS) and the Cloudflare CNAME
+(`delphi.skaria.cloud`). Removing the alias restores the node ID on Tailscale
+and removes the managed CNAME. Allow for DNS caching. Use the permanent
+`node01.skaria.cloud` for Proxmox HTTPS, certificates and recovery records.
+The status page shows the requested alias alongside the ID.
+
+Check the Actions summary for alias warnings after verification. If Tailscale
+assigns a suffix, check for a naming conflict or a stale device. Before a
+reinstall, retire the old device in Tailscale after confirming its identity.
+To retire a host, remove its alias and deploy while the host is still reachable.
+Removing the inventory entry alone leaves its DNS and Tailscale names behind.
 
 An omitted `guests` map means no VMs. Adding another host does not move
 the application. Removed or superseded enrollment

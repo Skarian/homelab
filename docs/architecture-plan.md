@@ -458,12 +458,11 @@ Revisit stable LAN addresses for a cluster or NAS.
 
 ### Machine names
 
-A stable inventory key sets the hostname, Tailscale name, and DNS record. Automatic
-renaming is not implemented; a renamed Git key is a new declaration and cannot be
-claimed by the old bound machine. `ssh neil@worker1.skaria.cloud`
-(account illustrative); MagicDNS allows `ssh neil@worker1`, and generated client config
-can allow `ssh worker1`. DNS records are updated from authenticated enrollment results.
-Name collisions are rejected, and host verification is never disabled.
+The inventory key stays fixed for Proxmox, TLS, enrollment, DNS and Terraform
+state. Changing that key declares another machine. An optional `alias` gives
+people a mutable Tailscale name and a CNAME pointing to the permanent record.
+Deployments still use the enrolled address and pinned host keys. Test the
+alias and MagicDNS on the physical pilot.
 
 ### Factory release contract
 
