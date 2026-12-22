@@ -72,9 +72,9 @@ jobs:
       - name: Back up the application, replace its guest, and restore the data
         run: bash proxmox/tests/proxbase/connected.sh restore
 
-      - name: Verify native Pi on a Docker-free VM
+      - name: Verify native Pi and recover its workspace on a replacement VM
         if: ${{ !inputs.move }}
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: bash proxmox/tests/proxbase/connected.sh native
 
       - name: Restore Compose files and verify guest access after restart

@@ -231,7 +231,10 @@ NODE
 
 native() {
   if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/{app.yml,native} proxmox/tests/proxbase/connected.sh; then return; fi
-  TF_VAR_guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests") "$repo/scripts/deploy.sh"
+  local guests
+  guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests")
+  workspace() { ssh -F "$workdir/guest-ssh-config" factory "sudo -Hu factory sh -ec 'cd /srv/factory && $1'"; }
+  TF_VAR_guests="$guests" "$repo/scripts/deploy.sh"
   isolation factory
   ssh -F "$workdir/guest-ssh-config" factory 'test -s ~/.ssh/authorized_keys && sudo -Hu factory bash -se' <<'NATIVE'
 mountpoint /srv
@@ -247,6 +250,16 @@ for file in /usr/local/bin/pi /opt/pi-*/bin/{node,pi}; do
 done
 pi --version
 NATIVE
+  workspace 'mkdir work && head -c 4096 /dev/urandom > work/.marker && sha256sum work/.marker' > "$workdir/expected"
+  export RESTIC_REPOSITORY=$workdir/native-backup RESTIC_PASSWORD=test-only
+  restic init
+  workspace 'tar -cf - work' | restic backup --stdin --stdin-filename work.tar
+  ALLOW_DELETE='proxmox_virtual_environment_vm.debian["factory"]' "$repo/scripts/deploy.sh"
+  TF_VAR_guests="$guests" "$repo/scripts/deploy.sh"
+  isolation factory
+  restic dump latest /work.tar | workspace 'test ! -e work && tar -xf -'
+  workspace 'test -w work/.marker && sha256sum work/.marker' | cmp "$workdir/expected" -
+  echo "PASS: Factory recovered a writable workspace from runner-held Restic after VM replacement"
   ALLOW_DELETE='proxmox_virtual_environment_vm.debian["factory"]' "$repo/scripts/deploy.sh"
   tokens_gone
 }
