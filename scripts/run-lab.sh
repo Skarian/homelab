@@ -39,6 +39,9 @@ cleanup() {
     done
   fi
   if [[ -n ${TEST_HOST:-} ]]; then
+    if (( status != 0 )) && [[ -n ${LIVE_TEST:-} ]]; then
+      log_event "Inspect gdrive:$TEST_HOST/{probe,compose} and testing/$TEST_HOST/terraform.tfstate before removing failed trial data"
+    fi
     if [[ -n ${vm_pid:-} ]]; then
       kill "$vm_pid" 2>/dev/null || true
       wait "$vm_pid" || progress "QEMU exited $? (shutdown requested during cleanup)"
@@ -70,7 +73,8 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
   if [[ -z ${LIVE_TEST:-} ]]; then
     generation=$(trial_api hosts | jq -er --arg h "$TEST_HOST" '.hosts[$h].generation')
   fi
-  jq -n --arg host "$TEST_HOST" --argjson g "$generation" '{($host): {generation: $g, guests: {probe: {app: "probe"}}, initialize_backup: true}}' > "$HOSTS_FILE"
+  jq -n --arg host "$TEST_HOST" --argjson g "$generation" '{($host): {generation: $g, initialize_backup: true,
+    guests: {probe: {app: "probe"}, web: {cores: 1, memory_mb: 1024, app: (if $g == 1 then "web" else null end)}}}}' > "$HOSTS_FILE"
   if [[ -z ${LIVE_TEST:-} ]]; then
     mkdir "$TF_DIR"
     cp terraform/*.tf terraform/.terraform.lock.hcl "$TF_DIR/"

@@ -115,6 +115,7 @@ verify_test_guest() {
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$TEST_HOST.$DOMAIN:8006/
   source scripts/pve-token.sh
   guest() { ssh -F "$work/guest-ssh-config" probe "$@"; }
+  web() { ssh -F "$work/guest-ssh-config" web "$@"; }
   local record=$TEST_HOST version
   check() {
     ssh -F "$work/ssh_config" -o "HostName=app.$TEST_HOST.$DOMAIN" "$TEST_HOST" \
@@ -127,6 +128,10 @@ verify_test_guest() {
   )
   version=$(sed -n 's/^ *app_version: //p' apps/probe/app.yml)
   if [[ $1 == 1 ]]; then
+    progress "Backing up the running Compose stack to the trial Drive repository"
+    web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $record > /www/index.html'"
+    bash scripts/backup-compose.sh initialize
+    bash scripts/backup-compose.sh backup
     progress "Checking private Proxmox access over Tailscale"
     curl -fsS --cacert "$PVE_CA_FILE" "${TF_VAR_pve_endpoint%/}/api2/json/access/domains" | jq -e 'any(.data[]; .realm == "pam")'
     progress "Writing a record to $version"
@@ -146,6 +151,15 @@ verify_test_guest() {
   check "$version" read
   guest "grep -Fx $record /var/lib/homelab-probe/files/marker"
   progress "Recovered the last Drive snapshot. Lost exactly one later database update and one file edit"
+  progress "Restoring Compose files from Drive on the replacement host"
+  export RCLONE_CONFIG=$work/rclone.conf RESTIC_REPOSITORY=rclone:gdrive:$TEST_HOST/compose
+  printf '%s\n' "$RCLONE_DRIVE_CONFIG" > "$RCLONE_CONFIG"
+  bash scripts/compose-data.sh restore web
+  printf '[app]\nweb\n' > "$work/web.ini"
+  ANSIBLE_CONFIG=$PWD/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" \
+    ansible-playbook -i "$work/web.ini" apps/compose.yml -e stack=web
+  web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web wget -qO- http://127.0.0.1:8080/" | grep -Fx "$record"
+  rclone purge "gdrive:$TEST_HOST/compose"
   progress "Removing the test backup and guest"
   guest sudo rclone --config /etc/homelab-rclone.conf purge "gdrive:$TEST_HOST/probe"
   destroy_guest
