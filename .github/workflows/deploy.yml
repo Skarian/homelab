@@ -1,11 +1,18 @@
 name: Deploy
 
 on:
+  schedule:
+    - cron: '17 4 * * *'
   push:
     branches: [main]
     paths-ignore: ["**/*.md"]
   workflow_dispatch:
     inputs:
+      compose_backup:
+        description: Back up Compose files or initialize their Drive repository once
+        type: choice
+        options: [disabled, backup, initialize]
+        default: disabled
       live_test:
         description: Boot a disposable Proxmox host against real providers
         type: boolean
@@ -24,15 +31,48 @@ permissions:
 
 concurrency:
   group: ${{ inputs.live_test && 'host-trial' || inputs.trial && 'trial-deploy' || 'deploy' }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
+  compose-backup:
+    if: github.ref == 'refs/heads/main' && vars.LAB_ENABLED == 'true' && !inputs.live_test && !inputs.trial && (github.event_name == 'schedule' || inputs.compose_backup == 'backup' || inputs.compose_backup == 'initialize')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
+      DOMAIN: ${{ vars.LAB_DOMAIN || 'skaria.cloud' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y restic rclone
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ vars.TAILSCALE_FEDERATED_CLIENT_ID }}
+          audience: ${{ vars.TAILSCALE_FEDERATED_AUDIENCE }}
+          tags: tag:ci
+      - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
+          RCLONE_DRIVE_CONFIG: op://${{ env.VAULT }}/backup/rclone-config
+          RESTIC_PASSWORD: op://${{ env.VAULT }}/restic-password/password
+      - run: bash scripts/backup-compose.sh "$MODE"
+        env:
+          MODE: ${{ inputs.compose_backup }}
+
   deploy:
     strategy:
       max-parallel: 1
       matrix:
         pass: ${{ fromJSON(inputs.trial && '["interrupt","resume"]' || '["deploy"]') }}
-    if: github.ref == 'refs/heads/main' && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
+    if: github.ref == 'refs/heads/main' && github.event_name != 'schedule' && (!inputs.compose_backup || inputs.compose_backup == 'disabled') && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
     runs-on: ubuntu-24.04
     environment: production
     env:

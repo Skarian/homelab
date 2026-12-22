@@ -219,6 +219,7 @@ storage=$(node pvesh get /nodes/pve1/storage --output-format json | jq -er '.[] 
 plain=$(jq -nc --arg storage "$storage" '{probe:{app:"probe"},web:{cores:1,datastore:$storage,data_disk:{datastore:"local",size_gb:1}}}')
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 web_id=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)
+node homelab-ip web --with-id | grep "^web $web_id "
 node qm config "$web_id" | grep "^scsi0: $storage:"
 node qm config "$web_id" | grep '^virtio1: local:'
 on_web 'mountpoint /srv'
@@ -249,10 +250,12 @@ TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
 check_files
 echo 'PASS: web files survived stack removal and recreation'
 
-TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 export RESTIC_REPOSITORY=$workdir/web-backup RESTIC_PASSWORD=test-only
 restic init
 bash "$repo/scripts/compose-data.sh" backup web
+on_web 'timeout 60 bash -c "until : </dev/tcp/127.0.0.1/8080; do sleep 1; done"'
+check_files
+TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 ALLOW_DELETE='proxmox_virtual_environment_vm.debian["web"]' "$repo/scripts/deploy.sh"
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" != "$boot"

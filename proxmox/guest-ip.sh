@@ -6,6 +6,7 @@ vm, = [v for v in json.load(sys.stdin) if v["type"] == "qemu" and
        "guest-" + sys.argv[1] in (v.get("tags") or "").split(";")]
 print(vm["vmid"])' "$1")
 host=$(ip -4 -br addr show vmbr0 | awk '{print $3}' | cut -d/ -f1)
+if [[ ${2:-} == --with-id ]]; then printf '%s %s ' "$1" "$id"; fi
 qm guest exec "$id" -- ip -j -4 route get "$host" |
   python3 -c 'import ipaddress, json, sys
 route = json.loads(json.load(sys.stdin)["out-data"])[0]
