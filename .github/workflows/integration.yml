@@ -79,7 +79,7 @@ jobs:
 
       - name: Restore Compose files and verify guest access after restart
         if: ${{ !inputs.move }}
-        timeout-minutes: 35
+        timeout-minutes: 60
         run: bash proxmox/tests/proxbase/connected.sh workloads
 
       - name: Rehearse rollback and transfer to an independent host

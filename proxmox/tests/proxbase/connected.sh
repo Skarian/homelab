@@ -204,11 +204,15 @@ NODE
   until restarted=$(node cat /proc/sys/kernel/random/boot_id); do sleep 2; done
   test "$restarted" != "$boot_id"
   node 'systemctl is-system-running --wait; systemctl is-active pve-guests.service'
+  local ready_by=$((SECONDS+300))
   while read -r name vm _ <&3; do
     echo "Waiting for SSH and port 8080 on $name (VM $vm)"
     node qm status "$vm" | grep -Fx 'status: running'
     until node qm guest exec "$vm" -- bash -c "'systemctl is-active --quiet ssh && : </dev/tcp/127.0.0.1/8080'" |
-      jq -e '.exitcode == 0' >/dev/null; do sleep 2; done
+      jq -e '.exitcode == 0' >/dev/null; do
+      (( SECONDS < ready_by )) || { echo "$name did not become ready after host restart" >&2; return 1; }
+      sleep 2
+    done
     ip=$(node homelab-ip "$name")
     echo "$name now reaches the host from $ip"
     sed -i "/^Host $name$/,+1 s/HostName .*/HostName $ip/" "$workdir/guest-ssh-config"
