@@ -680,18 +680,20 @@ the harness introduced by [PR #42](https://github.com/Skarian/homelab/pull/42).
 
 ### 5. Prove Factory and rehearse the whole sequence
 
-- [Pre-pilot rehearsal](https://github.com/Skarian/homelab/actions/runs/49883865767)
-  passed on `b4038ff` with the probe and temporary credentials. The
-  [original](https://github.com/Skarian/homelab/actions/runs/49885466100) and
-  [replacement](https://github.com/Skarian/homelab/actions/runs/49890662729)
-  resumed on fresh runners with no Terraform changes. Both status checks
-  matched the deployed commits. R2 enrollment recovery rejected replay.
-  Recovery took 16 min 42 s. Drive restored the saved row and file without
-  the later edits. Fresh SSH worked with Tailscale stopped via QEMU forwarding.
-  The tunnel blocked the synthetic admin path. The trial removed its backup,
-  guest, state and exports. [Cloudflare cleanup](https://github.com/Skarian/homelab/actions/runs/49883865767/job/153759894666)
-  deleted both DNS records and the Worker. Personal SSH and the physical
-  enrollment credential remain untested.
+- [Live recovery](https://github.com/Skarian/homelab/actions/runs/51150035268)
+  took 20 min 40 s on `cb4b6c8`. The [source](https://github.com/Skarian/homelab/actions/runs/51152484075)
+  and [replacement](https://github.com/Skarian/homelab/actions/runs/51157446334)
+  resumed with clean plans and matching status records. Neither reported a retry.
+  The old NIC was refused before and after replacement. Drive restored the probe
+  row and file without later edits. Compose served its saved marker.
+  With Tailscale stopped, fresh SSH and CA-verified HTTPS passed via QEMU.
+  The tunnel blocked the synthetic admin path. Cleanup removed trial backups,
+  guests, state, exports, both DNS records and the Worker.
+- A [separate integration run](https://github.com/Skarian/homelab/actions/runs/51150040476)
+  on the same commit recovered the native workspace, restarted Proxmox and
+  verified offline file reading and cached inference on the web VM before teardown.
+  The live run used temporary enrollment credentials and shared provider accounts.
+  Factory ran only in the disposable integration fixture.
 - [Temporary isolation](https://github.com/Skarian/homelab/actions/runs/49579220273/job/152665651923)
   passed on `edf31b6`. Guest connections to node SSH, Proxmox and the probe
   timed out only while the bridge filter was active. Node-initiated SSH worked.
@@ -711,10 +713,7 @@ the harness introduced by [PR #42](https://github.com/Skarian/homelab/pull/42).
 - From the agent VM verify management access is denied and deployment secrets,
   state, other services and backup deletion are unavailable. Keep backup
   authority outside the agent. The probe's shared Drive credentials do not qualify.
-- Run one complete rehearsal with the same installer build and deployment code
-  intended for hardware. Use fresh test credentials and isolated destinations.
-  Check the status page, recovery evidence and cleanup. Record any differences
-  from production, including account permissions and network assumptions.
+- Repeat the full rehearsal if the installer or deployment changes before the pilot.
 
 ### 6. Physical pilot
 
