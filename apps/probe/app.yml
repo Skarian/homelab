@@ -82,9 +82,16 @@
           ansible.builtin.shell: |
             set -eu
             set -a; . /etc/homelab-backup.env
-            restic restore latest --host probe --target / --include /var/backups/probe.sqlite3 --include /var/lib/homelab-probe/files
+            stage=$(mktemp -d /var/lib/probe-restore.XXXXXX)
+            trap 'rm -rf "$stage"' EXIT
+            restic restore latest --host probe --target "$stage" --include /var/backups/probe.sqlite3 --include /var/lib/homelab-probe/files
+            db=$stage/var/backups/probe.sqlite3
+            python3 -c 'import sqlite3, sys; sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True).execute("SELECT id, value FROM records LIMIT 1")' "$db"
             cd /var/lib/homelab-probe
-            install -o debian -g debian -m 0644 /var/backups/probe.sqlite3 data.new
+            if [ -d "$stage/var/lib/homelab-probe/files" ]; then
+              mv -T "$stage/var/lib/homelab-probe/files" files
+            fi
+            install -o debian -g debian -m 0644 "$db" data.new
             mv data.new data.sqlite3
           args:
             creates: /var/lib/homelab-probe/data.sqlite3

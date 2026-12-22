@@ -120,6 +120,17 @@ for invalid in backup_password=wrong backup_repository=rclone:node:/var/lib/home
   reject_restore -e "$invalid"
 done
 node 'test ! -e /var/lib/homelab-backups/missing/config'
+guest 'sudo bash -se' <<'PARTIAL'
+set -a; . /etc/homelab-backup.env
+RESTIC_REPOSITORY=/tmp/files-only
+restic init
+touch /var/lib/homelab-probe/files/partial
+restic backup --host probe /var/lib/homelab-probe/files
+rm /var/lib/homelab-probe/files/partial
+python3 -c "import sqlite3; sqlite3.connect('/var/backups/probe.sqlite3').execute('CREATE TABLE records (id INTEGER PRIMARY KEY, value TEXT)')"
+PARTIAL
+reject_restore -e backup_repository=/tmp/files-only
+guest 'test ! -e /var/lib/homelab-probe/files/partial'
 "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
 guest "grep -Fx $GITHUB_RUN_ID /var/lib/homelab-probe/files/marker"
 check_app v2 "persistent-record-$GITHUB_RUN_ID" read
