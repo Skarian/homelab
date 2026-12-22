@@ -175,8 +175,9 @@ key logs in as root.
 
 Set `guests` under each host in `hosts.json`. Keep guest keys stable for
 Terraform, runner SSH, IP lookup and backups. Edit only the guest's `alias`
-to change its Proxmox display name. This does not rename the running guest OS
-or create a DNS record. Only one host can own the probe and its Drive repository.
+to change its Proxmox name. Cloud-init may update the guest hostname on reboot.
+Use the stable key in deployment scripts. VM aliases do not create DNS records.
+Only one host can own the probe and its Drive repository.
 
 ```json
 {
@@ -204,6 +205,8 @@ plain or Compose VM, optionally set `data_disk` to mount a separate disk at
 `/srv`. Pick its datastore independently. Keep that declaration unchanged.
 To migrate, stop the stack, back up, restore on a fresh VM and verify before
 deleting the original. Both disks belong to the VM and are deleted with it.
+The mount is required at boot so a missing disk cannot silently redirect writes
+to the OS disk. Restore the attachment before restarting the guest.
 The probe keeps its own backup and restore path under `/var/lib`.
 The sample `probe` uses its own playbook and Drive backup. Other apps use
 `apps/<app>/compose.yml`, one stack per VM with a health check on each service.

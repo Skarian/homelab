@@ -193,6 +193,8 @@ NODE
       node pvesh set "/nodes/pve1/qemu/$id/firewall/rules/1" --dest "$peer"
     fi
   done 3< "$workdir/guests.tsv"
+  on_web 'sudo cloud-init status --wait && hostname && mountpoint /srv'
+  test "$(on_web cat /etc/ssh/ssh_host_ed25519_key.pub)" = "$replacement_key"
   check_files
   connections filtered || { node pve-firewall status; return 1; }
   echo 'PASS: host restart preserved guest data, SSH in and probe HTTP out, management and peer SSH timed out'
@@ -238,8 +240,13 @@ bash "$repo/scripts/compose-data.sh" backup web
 ALLOW_DELETE='proxmox_virtual_environment_vm.debian["web"]' "$repo/scripts/deploy.sh"
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" != "$boot"
+replacement_key=$(on_web cat /etc/ssh/ssh_host_ed25519_key.pub)
+on_web hostname
 bash "$repo/scripts/compose-data.sh" restore web
+# Remove the alias before the host restart to exercise cloud-init on a renamed VM.
+stack=$(jq -c 'del(.web.alias)' <<<"$stack")
 TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
+node qm config "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)" | grep -Fx 'name: web'
 check_files
 echo 'PASS: replacement web VM served the restored file and probe retained its record'
 if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory; then
