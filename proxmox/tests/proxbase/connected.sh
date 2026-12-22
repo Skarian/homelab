@@ -249,10 +249,12 @@ TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
 check_files
 echo 'PASS: web files survived stack removal and recreation'
 
-TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 export RESTIC_REPOSITORY=$workdir/web-backup RESTIC_PASSWORD=test-only
 restic init
 bash "$repo/scripts/compose-data.sh" backup web
+on_web 'timeout 60 bash -c "until : </dev/tcp/127.0.0.1/8080; do sleep 1; done"'
+check_files
+TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 ALLOW_DELETE='proxmox_virtual_environment_vm.debian["web"]' "$repo/scripts/deploy.sh"
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" != "$boot"
