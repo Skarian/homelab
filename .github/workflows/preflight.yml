@@ -1,0 +1,29 @@
+name: Enrollment preflight
+on: workflow_dispatch
+permissions: {}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    env:
+      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
+    steps:
+      - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          USB_TOKEN: op://${{ env.VAULT }}/usb-token/password
+          RECOVERY_SSH_KEY: op://${{ env.VAULT }}/recovery/public-key
+          DISPATCH_TOKEN: op://${{ env.VAULT }}/github/actions-token
+      - name: Check installer credentials and dispatch the disposable ISO test
+        shell: bash
+        run: |
+          test -n "$USB_TOKEN"
+          ssh-keygen -lf - <<< "$RECOVERY_SSH_KEY" >/dev/null
+          unset USB_TOKEN RECOVERY_SSH_KEY
+          GH_TOKEN="${DISPATCH_TOKEN:?}" gh api -H 'X-GitHub-Api-Version: 2026-03-10' \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/enrollment.yml/dispatches" \
+            -f ref=main --jq '.html_url'
