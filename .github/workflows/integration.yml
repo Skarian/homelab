@@ -72,8 +72,14 @@ jobs:
       - name: Back up the application, replace its guest, and restore the data
         run: bash proxmox/tests/proxbase/connected.sh restore
 
-      - name: Deploy a Compose service and restore its files on a new VM
+      - name: Verify native Pi on a Docker-free VM
         if: ${{ !inputs.move }}
+        timeout-minutes: 15
+        run: bash proxmox/tests/proxbase/connected.sh native
+
+      - name: Restore Compose files and verify guest access after restart
+        if: ${{ !inputs.move }}
+        timeout-minutes: 35
         run: bash proxmox/tests/proxbase/connected.sh workloads
 
       - name: Rehearse rollback and transfer to an independent host

@@ -205,6 +205,25 @@ NODE
   echo 'PASS: host restart preserved guest data, SSH in and probe HTTP out, management and peer SSH timed out'
 }
 
+native() {
+  if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/{app.yml,native}; then return; fi
+  TF_VAR_guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests") "$repo/scripts/deploy.sh"
+  ssh -F "$workdir/guest-ssh-config" factory 'sudo -Hu factory bash -se' <<'NATIVE'
+mountpoint /srv
+if command -v docker; then exit 1; fi
+cd ~
+test "$PWD" = /srv/factory
+test -w .
+for file in /usr/local/bin/pi /opt/pi-*/bin/{node,pi}; do
+  test -x "$file"
+  test ! -w "$file"
+done
+pi --version
+NATIVE
+  ALLOW_DELETE='proxmox_virtual_environment_vm.debian["factory"]' "$repo/scripts/deploy.sh"
+  tokens_gone
+}
+
 workloads() {
 on_web() { ssh -F "$workdir/guest-ssh-config" web "$@"; }
 web_key() { on_web cat /etc/ssh/ssh_host_ed25519_key.pub | awk '/^ssh-ed25519 / {print $2}'; }
@@ -257,22 +276,6 @@ on_web 'timeout 60 bash -c "until : </dev/tcp/127.0.0.1/8080; do sleep 1; done"'
 check_files
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 ALLOW_DELETE='proxmox_virtual_environment_vm.debian["web"]' "$repo/scripts/deploy.sh"
-if [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]] || ! git diff --quiet HEAD^ HEAD -- apps/factory/{app.yml,native}; then
-  TF_VAR_guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests") "$repo/scripts/deploy.sh"
-  ssh -F "$workdir/guest-ssh-config" factory 'sudo -Hu factory bash -se' <<'NATIVE'
-mountpoint /srv
-if command -v docker; then exit 1; fi
-cd ~
-test "$PWD" = /srv/factory
-test -w .
-for file in /usr/local/bin/pi /opt/pi-*/bin/{node,pi}; do
-  test -x "$file"
-  test ! -w "$file"
-done
-pi --version
-NATIVE
-  ALLOW_DELETE='proxmox_virtual_environment_vm.debian["factory"]' "$repo/scripts/deploy.sh"
-fi
 TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" != "$boot"
 replacement_key=$(web_key)
@@ -389,6 +392,6 @@ tokens_gone
 }
 
 case "${1:-}" in
-  deploy|update|restore|workloads|move|destroy) "$1" ;;
-  *) echo "Usage: $0 deploy|update|restore|workloads|move|destroy" >&2; exit 2 ;;
+  deploy|update|restore|native|workloads|move|destroy) "$1" ;;
+  *) echo "Usage: $0 deploy|update|restore|native|workloads|move|destroy" >&2; exit 2 ;;
 esac
