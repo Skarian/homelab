@@ -130,8 +130,9 @@ rm /var/lib/homelab-probe/files/partial
 python3 -c "import sqlite3; sqlite3.connect('/var/backups/probe.sqlite3').execute('CREATE TABLE records (id INTEGER PRIMARY KEY, value TEXT)')"
 PARTIAL
 reject_restore -e backup_repository=/tmp/files-only
-guest 'test ! -e /var/lib/homelab-probe/files/partial'
+guest 'test ! -e /var/lib/homelab-probe/files/partial && echo local > /var/lib/homelab-probe/files/marker'
 "$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
+guest "sudo sh -c 'grep -Fx local /var/lib/probe-recovery.*/files/marker'"
 guest "grep -Fx $GITHUB_RUN_ID /var/lib/homelab-probe/files/marker"
 check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 tokens_gone

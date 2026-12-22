@@ -90,7 +90,11 @@
             data=$stage/var/lib/homelab-probe
             install -d -o debian -g debian -m 0755 "$data" "$data/files"
             install -o debian -g debian -m 0644 "$db" "$data/data.sqlite3"
-            rmdir /var/lib/homelab-probe/files
+            if ! rmdir /var/lib/homelab-probe/files 2>/dev/null; then
+              saved=$(mktemp -d /var/lib/probe-recovery.XXXXXX)
+              mv -T /var/lib/homelab-probe/files "$saved/files"
+              echo "Preserved existing files in $saved/files"
+            fi
             mv -T "$data" /var/lib/homelab-probe
           args:
             creates: /var/lib/homelab-probe/data.sqlite3
