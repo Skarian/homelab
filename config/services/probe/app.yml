@@ -143,6 +143,12 @@
         enabled: true
         daemon_reload: true
 
+    - name: Check probe HTTP access from the Proxmox host
+      delegate_to: "{{ lookup('ansible.builtin.env', 'HOMELAB_NODE') }}"
+      become: false
+      ansible.builtin.raw: curl -fsS "http://$(homelab-ip probe):8080/" >/dev/null
+      changed_when: false
+
   handlers:
     - name: Restart application
       ansible.builtin.systemd_service:

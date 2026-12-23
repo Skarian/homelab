@@ -76,8 +76,7 @@ while read -r name _ _ data_disk_gb app <&3; do
   elif [[ -n $native ]]; then
     args=()
     if [[ $app == probe ]]; then args=("$@"); fi
-    ansible-playbook -i "$work/apps.ini" "$repo/config/services/$app/app.yml" "${args[@]}" &&
-      { [[ $app != probe ]] || node 'curl -fsS "http://$(homelab-ip probe):8080/" >/dev/null'; }
+    ansible-playbook -i "$work/apps.ini" "$repo/config/services/$app/app.yml" "${args[@]}"
   else
     ansible-playbook -i "$work/apps.ini" "$repo/guests/compose.yml" -e "stack=$app"
   fi || failed+=("$name")
