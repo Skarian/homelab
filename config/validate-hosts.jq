@@ -8,5 +8,9 @@ elif any(.[]; .replace_generation != null and
   ((.replace_generation | generation | not) or .generation != .replace_generation + 1))
 then error("Replacement must advance exactly one generation")
 elif any(.[]; has("guests") and (.guests | type) != "object") then error("Expected a guest map")
+elif any(.[] | .guests // {} | to_entries[];
+  (.key == "probe") != (.value.app == "probe" or .value.app == "probe-stopped"))
+then error("Reserve the probe guest for probe or probe-stopped")
+elif any(.[]; .guests.probe.data_disk != null) then error("The probe cannot use a separate /srv disk")
 elif ([.[] | select(.guests.probe.app == "probe")] | length) > 1 then error("Only one probe writer is allowed")
 else true end
