@@ -261,6 +261,26 @@ test('a host whose callback was lost can still enroll, retries reuse its key, an
   expect(JSON.stringify(result)).not.toContain(key)
 })
 
+test('an expired key is replaced once for the same registered host before joining', async () => {
+  const nonce = nonceOf(await (await claim()).text())
+  const original = await (await keys(nonce)).text()
+  await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), store => {
+    const id = 'host:enroll-test'
+    store.kv.put(id, { ...store.kv.get(id), authkey_expires: new Date(0).toISOString() })
+  })
+  expect((await keys(nonce, 'another host')).status).toBe(409)
+  const renewed = await (await keys(nonce)).text()
+  expect(renewed).toMatch(/^tskey-test-/)
+  expect(renewed).not.toBe(original)
+  expect(await (await keys(nonce)).text()).toBe(renewed)
+  expect((await call('POST', '/enroll/joined', nonce, { node_id: 'n1' })).status).toBe(200)
+  expect((await keys(nonce)).status).toBe(409)
+  const record = (await (await deploy('GET', '/export')).json())['host:enroll-test']
+  expect(record).not.toHaveProperty('authkey')
+  expect(record).not.toHaveProperty('authkey_expires')
+  expect(await statusPage()).toContain('Tailscale device key expiry at enrollment: disabled')
+})
+
 test('first boot reports the failed phase without advancing enrollment or storing arbitrary logs', async () => {
   const nonce = nonceOf(await (await claim()).text())
   const host = async () => (await (await deploy('GET', '/hosts')).json()).hosts['enroll-test']

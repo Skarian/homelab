@@ -187,12 +187,15 @@ ordering = "network-online"
       Object.assign(record, { host_keys: body.host_keys, ca: body.ca, disks: body.disks, state: record.state === 'answered' ? 'registered' : record.state })
       this.kv.put(`host:${name}`, record)
       console.log(name, 'registered')
-      const authkey = record.authkey ?? await this.tailscaleKey()
-      const latest = this.kv.get(`host:${name}`)
-      delete latest.retry
-      latest.authkey ??= authkey
-      this.kv.put(`host:${name}`, latest)
-      return text(latest.authkey)
+      if (!record.authkey || !(Date.parse(record.authkey_expires) > Date.now())) {
+        const { key, expires } = await this.tailscaleKey()
+        if (!key || !(Date.parse(expires) > Date.now())) return text('invalid Tailscale key lifetime', 502)
+        record.authkey = key
+        record.authkey_expires = expires
+      }
+      delete record.retry
+      this.kv.put(`host:${name}`, record)
+      return text(record.authkey)
     }
     if (step === 'joined') {
       if (!record.host_keys) return text('register host keys first', 409)
@@ -202,8 +205,10 @@ ordering = "network-online"
       if (device.hostname !== record.name || !device.tags?.includes(this.env.TAILSCALE_TAG)) return text('device does not match this host', 409)
       const latest = this.kv.get(`host:${name}`)
       Object.assign(latest, { node_id: body.node_id, address: device.addresses[0], state: 'joined', last_seen: record.last_seen })
+      latest.device_key_expiry = device.keyExpiryDisabled ? 'disabled' : device.expires ?? 'unknown'
       delete latest.phase
       delete latest.authkey
+      delete latest.authkey_expires
       delete latest.retry
       this.kv.put(`host:${name}`, latest)
       console.log(name, 'joined')
@@ -232,19 +237,19 @@ ordering = "network-online"
   }
 
   async tailscaleKey() {
-    if (this.env.FAKE_TAILSCALE) return `tskey-test-${secret()}`
-    const { key } = await this.tailscale('/tailnet/-/keys', {
+    const expirySeconds = 90 * 24 * 3600
+    if (this.env.FAKE_TAILSCALE) return { key: `tskey-test-${secret()}`, expires: new Date(Date.now() + expirySeconds * 1000).toISOString() }
+    return this.tailscale('/tailnet/-/keys', {
       method: 'POST',
       body: JSON.stringify({
         capabilities: { devices: { create: { reusable: false, ephemeral: this.env.TAILSCALE_TAG === 'tag:homelab-test', preauthorized: true, tags: [this.env.TAILSCALE_TAG] } } },
-        expirySeconds: 90 * 24 * 3600,
+        expirySeconds,
       }),
     })
-    return key
   }
 
   tailscaleDevice(id, name) {
-    if (this.env.FAKE_TAILSCALE) return { hostname: name, tags: [this.env.TAILSCALE_TAG], addresses: ['100.64.0.1'] }
+    if (this.env.FAKE_TAILSCALE) return { hostname: name, tags: [this.env.TAILSCALE_TAG], addresses: ['100.64.0.1'], keyExpiryDisabled: true }
     return this.tailscale(`/device/${encodeURIComponent(id)}`)
   }
 
@@ -312,6 +317,7 @@ ordering = "network-online"
       const retry = h.retry && `${h.retry.phase} ×${h.retry.count} (exit ${h.retry.code})`
       return `<h2>${escape(alias ? `${alias} (${name})` : name)}</h2><p>${escape(h.state ?? 'Waiting for USB')} · Last contact ${escape(h.last_seen)}
         <p>Enrollment step ${escape(h.phase)} · Last retry ${escape(retry)}
+        ${h.node_id ? `<p>Tailscale device key expiry at enrollment: ${escape(h.device_key_expiry)}` : ''}
         <p>Deployment ${escape(d.stage ?? (h.state === 'joined' && !run ? 'Dispatch unconfirmed. Check Actions and run Deploy if missing.' : undefined))} · ${escape(d.at)}
         ${b ? `<p>Backup ${health} · Last success ${escape(b.lastSuccess)}` : ''}
         <p>Requested ${escape(d.commit?.slice(0, 12))} · Last verified ${escape(h.verified_commit?.slice(0, 12))}
