@@ -106,12 +106,24 @@ reject_restore() {
   guest 'test ! -e /var/lib/homelab-probe/data.sqlite3 && ! systemctl is-active --quiet homelab-probe'
 }
 
+stop_writer() {
+  echo 'Stopping the writer and taking a final backup'
+  TF_VAR_guests=$(jq -c '.probe.app="probe-stopped"' <<<"$TF_VAR_guests") "$repo/deploy/node.sh"
+}
+check_stopped() {
+  guest 'for unit in homelab-probe.service homelab-backup.timer; do
+    test "$(systemctl is-active "$unit")" = inactive && test "$(systemctl is-enabled "$unit")" = disabled || exit 1
+  done'
+}
+
 restore() {
 backup_config
 "$repo/deploy/node.sh" -e app_version=v2 -e "@$workdir/backup-vars.json" -e initialize_backup=true
 node 'cp -a /var/lib/homelab-backups/probe /var/lib/homelab-backups/empty'
 guest "echo $GITHUB_RUN_ID > /var/lib/homelab-probe/files/marker"
-guest "sudo systemctl start homelab-backup.service || { sudo journalctl -u homelab-backup --no-pager; exit 1; }"
+stop_writer
+check_stopped
+guest 'test ! -e /var/lib/homelab-probe && test -s /var/lib/homelab-probe.retired-*/data.sqlite3'
 (
   pve_token "$HOMELAB_NODE"
   SSL_CERT_FILE=$workdir/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
@@ -360,15 +372,6 @@ echo 'Preparing independent destination'
 sed 's/name: trial/name: target/; s/memory: 6G/memory: 4G/; s/dataDisks:.*/dataDisks: []/' "$fixture/cluster.yml" > "$workdir/target.yml"
 proxbase create target -f "$workdir/target.yml" --pve-version 9.2-1
 local source=$workdir/guest-ssh-config
-stop_writer() {
-  echo 'Stopping the writer and taking a final backup'
-  TF_VAR_guests=$(jq -c '.probe.app="probe-stopped"' <<<"$TF_VAR_guests") "$repo/deploy/node.sh"
-}
-check_stopped() {
-  guest 'for unit in homelab-probe.service homelab-backup.timer; do
-    test "$(systemctl is-active "$unit")" = inactive && test "$(systemctl is-enabled "$unit")" = disabled || exit 1
-  done'
-}
 guest 'cd /etc && sudo mv homelab-restic-password homelab-restic-password.held'
 if stop_writer; then echo 'Move continued despite missing backup password'; exit 1; fi
 check_stopped
