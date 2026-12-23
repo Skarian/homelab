@@ -7,8 +7,11 @@ node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 : > "$work/guest-ssh-config"
 while read -r name id ip _ <&3; do
   progress "Waiting for guest $name (VM $id) to report its SSH host key"
-  until key=$(node qm guest exec "$id" -- cat /etc/ssh/ssh_host_ed25519_key.pub |
-    jq -er 'select(.exitcode == 0)."out-data"'); do sleep 2; done
+  while :; do
+    result=$(node qm guest exec "$id" -- cat /etc/ssh/ssh_host_ed25519_key.pub)
+    if key=$(jq -er 'select(.exitcode == 0)."out-data" | select(length > 0)' <<< "$result"); then break; fi
+    sleep 2
+  done
   progress "Installing temporary access for $name on $HOMELAB_NODE"
   echo "$name $key" >> "$work/guest_known_hosts"
   [[ -f $work/run-key ]] || ssh-keygen -q -t ed25519 -N '' -C homelab-run -f "$work/run-key"

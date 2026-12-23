@@ -276,16 +276,22 @@ unset -f ssh
 cat > ssh <<'EOF'
 #!/bin/bash
 case "$*" in
-  *"first homelab-ip"*) exit 1 ;;
+  *"first homelab-ip"*) echo "web 100 127.0.0.1" ;;
   *"second homelab-ip web --with-id") echo "web 101 127.0.0.1" ;;
   *--pass-stdin*) cat >/dev/null; echo '{"exitcode":0}' ;;
-  *"guest exec"*) echo '{"exitcode":0,"out-data":"key"}' ;;
+  *"guest exec 100"*)
+    if [[ ! -e agent-down ]]; then touch agent-down; echo 'QEMU guest agent is not running' >&2; exit 1; fi
+    echo '{"exitcode":0,"out-data":"key"}' ;;
+  *"guest exec 101"*)
+    if [[ ! -e booting ]]; then touch booting; echo '{"exitcode":1}'; exit 0; fi
+    echo '{"exitcode":0,"out-data":"key"}' ;;
   *) exit 1 ;;
 esac
 EOF
 chmod +x ssh
 echo 'echo "$HOMELAB_NODE $*" >> backed-up' > backups/compose-data.sh
 if bash backups/compose.sh >backup.log 2>&1; then exit 1; fi
+grep -Fx 'QEMU guest agent is not running' backup.log
 grep -Fx 'Backup failed for first.web' backup.log
 grep -Fx 'second backup web' backed-up
 mkdir samples
