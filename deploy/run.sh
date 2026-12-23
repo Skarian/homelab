@@ -6,7 +6,7 @@ work=$(mktemp -d)
 export HOMELAB_WORKDIR=$work
 DOMAIN=${DOMAIN:-$(<config/domain)}
 export DOMAIN
-unset TEST_HOST TF_DIR seed usb_hash
+unset TEST_HOST TF_DIR seed
 wrangler() { enroll/node_modules/.bin/wrangler "$@"; }
 source deploy/progress.sh
 progress "Preparing ${GITHUB_SHA:-local}"
@@ -55,8 +55,8 @@ publish_enrollment() {
     .name=$name | .routes=[{pattern:(env.ENROLL_URL | sub("^https://"; "")), custom_domain:true}] |
     .vars += {PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
               TAILSCALE_TAG:$tag, WORKER_COMMIT:(env.GITHUB_SHA // ""), GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' enroll/wrangler.jsonc > "$work/wrangler.json"
-  INSTALL_TOTP=${seed:-} USB_TOKEN_SHA256=${usb_hash:-} jq -n '
-    {USB_TOKEN_SHA256:env.USB_TOKEN_SHA256, INSTALL_TOTP:env.INSTALL_TOTP,
+  INSTALL_TOTP=${seed:?} jq -n '
+    {INSTALL_TOTP:env.INSTALL_TOTP,
      DEPLOY_TOKEN:env.DEPLOY_TOKEN, TAILSCALE_CLIENT_ID:env.TAILSCALE_CLIENT_ID,
      TAILSCALE_CLIENT_SECRET:env.TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN:env.DISPATCH_TOKEN} |
     with_entries(select(.value != null and .value != ""))' > "$work/secrets.json"
@@ -71,7 +71,12 @@ fi
 
 export HOSTS_FILE=$PWD/hosts.json ENROLL_URL=https://enroll.$DOMAIN
 worker=homelab-enroll tag=tag:homelab
-usb_hash=$(printf %s "${USB_TOKEN:?}" | sha256sum | cut -d' ' -f1)
+[[ ${INSTALLER_OTP:-} =~ ^(otpauth://totp/[^?]*[?]secret=)?([A-Za-z2-7]{32})$ ]] || {
+  echo 'Expected a 32-character Base32 installer seed or its default TOTP URI' >&2
+  exit 1
+}
+seed=${BASH_REMATCH[2]}
+unset INSTALLER_OTP
 if [[ ${GITHUB_EVENT_NAME:-} == push ]] &&
    bash deploy/changed-services.sh "${PUSH_BASE:-}" >/dev/null &&
    previous=$(curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" | jq -er '.worker_commit') &&
@@ -80,5 +85,6 @@ if [[ ${GITHUB_EVENT_NAME:-} == push ]] &&
 else
   publish_enrollment
 fi
+unset seed
 progress "Deploying enrolled hosts"
 deploy/hosts.sh

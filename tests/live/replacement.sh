@@ -13,7 +13,7 @@ boot_test_host() {
   if [[ $1 == 1 ]]; then
     progress "Building installer for $TEST_HOST at $ENROLL_URL"
     prepare_test_installer
-    "$work/build/build-iso.sh" "$work/test.iso" "$ENROLL_URL/answer" --code
+    "$work/build/build-iso.sh" "$work/test.iso" "$ENROLL_URL/answer"
   fi
   progress "Waiting for the Worker and opening enrollment"
   until curl -sS -o /dev/null "$ENROLL_URL/hosts"; do sleep 5; done

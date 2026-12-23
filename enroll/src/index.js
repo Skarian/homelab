@@ -94,14 +94,11 @@ export class Store extends DurableObject {
     const nonce = secret()
     const nonceHash = await sha256(nonce)
     if (!this.kv.get('open')) return text('enrollment closed until records are restored', 503)
-    if (this.env.INSTALL_TOTP != null && !/^[A-Z2-7]{32}$/i.test(this.env.INSTALL_TOTP))
+    if (!/^[A-Z2-7]{32}$/i.test(this.env.INSTALL_TOTP))
       return text('invalid installer configuration', 500)
     const grant = this.kv.get('grant')
-    if (step !== 'answer') {
-      if (!this.env.INSTALL_TOTP) return text('disabled', 403)
-    } else if (this.env.INSTALL_TOTP) {
-      if (grant?.hash !== token || grant.until <= Date.now()) return text('invalid install grant', 401)
-    } else if (!this.env.USB_TOKEN_SHA256 || token !== this.env.USB_TOKEN_SHA256) return text('bad installer token', 401)
+    if (step === 'answer' && (grant?.hash !== token || grant.until <= Date.now()))
+      return text('invalid install grant', 401)
     const target = this.target(network_interfaces)
     if (target instanceof Response) return step === 'answer' ? target : text('no eligible install', 409)
     if (step !== 'answer' && this.kv.get('code')?.attempts >= maxAttempts) return locked()
@@ -113,11 +110,9 @@ export class Store extends DurableObject {
       this.kv.put('grant', { hash: nonceHash, name, generation: host.generation, macs, until: Date.now() + 10 * 60_000 })
       return Response.json({ name, generation: host.generation, token: nonce }, { headers: { 'Cache-Control': 'no-store' } })
     }
-    if (this.env.INSTALL_TOTP) {
-      if (grant.name !== name || grant.generation !== host.generation ||
-          grant.macs.length !== macs.length || !grant.macs.every(mac => macs.includes(mac))) return text('install target changed', 409)
-      this.kv.delete('grant')
-    }
+    if (grant.name !== name || grant.generation !== host.generation ||
+        grant.macs.length !== macs.length || !grant.macs.every(mac => macs.includes(mac))) return text('install target changed', 409)
+    this.kv.delete('grant')
     const retired_macs = record?.retired_macs ?? []
     if (record && !matches.length) retired_macs.push(...record.macs)
     if (record?.nonce) this.kv.delete(`nonce:${record.nonce}`)

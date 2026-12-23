@@ -23,7 +23,7 @@ cert=$work/build/src/test-ca.pem
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" -out "$cert" \
   -subj /CN=installer-test -addext subjectAltName=IP:10.0.2.2
 socat "OPENSSL-LISTEN:8788,bind=127.0.0.1,reuseaddr,fork,cert=$cert,key=$work/key.pem,verify=0" TCP:127.0.0.1:8787 &
-(umask 077; "$work/build/build-iso.sh" "$work/enroll.iso" https://10.0.2.2:8788/answer --code)
+(umask 077; "$work/build/build-iso.sh" "$work/enroll.iso" https://10.0.2.2:8788/answer)
 
 boot() {
   local vm=$work/$1 lease=${4:-10.0.2.15}

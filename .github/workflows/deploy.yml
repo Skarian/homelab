@@ -145,7 +145,7 @@ jobs:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          USB_TOKEN: op://${{ env.VAULT }}/usb-token/password
+          INSTALLER_OTP: op://${{ env.VAULT }}/installer/otp?attribute=value
           DISPATCH_TOKEN: op://${{ env.VAULT }}/github/actions-token
           RECOVERY_SSH_KEY: op://${{ env.VAULT }}/recovery/public-key
 

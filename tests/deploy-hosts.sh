@@ -214,7 +214,16 @@ done
   mkdir enroll/src
   printf '#!/bin/bash\necho deployed\n' > deploy/hosts.sh
   chmod +x deploy/hosts.sh
-  export USB_TOKEN=fake RECOVERY_SSH_KEY=fake GITHUB_EVENT_NAME=push
+  export INSTALLER_OTP=otpauth://totp/Homelab?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
+  export RECOVERY_SSH_KEY=fake GITHUB_EVENT_NAME=push
+  if INSTALLER_OTP=123456 bash deploy/run.sh > rollout 2>&1; then exit 1; fi
+  grep -F 'Expected a 32-character' rollout
+  unlink enroll/node_modules/.bin/wrangler
+  cat > enroll/node_modules/.bin/wrangler <<'SH'
+#!/bin/bash
+jq -e '.INSTALL_TOTP == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" and (has("USB_TOKEN_SHA256") | not)' "$5" >/dev/null
+SH
+  chmod +x enroll/node_modules/.bin/wrangler
   export PUSH_BASE=$(git rev-parse HEAD)
   echo newer > config/services/web/compose.yml
   git -c user.name=test -c user.email=test@example.invalid commit -qam service
@@ -231,7 +240,7 @@ done
   }
   current=$(jq -n --arg rev "$PUSH_BASE" '{worker_commit:$rev}')
   check_worker "$current" "Keeping enrollment Worker"
-  GITHUB_EVENT_NAME=workflow_dispatch check_worker "$current" "Publishing homelab-enroll"
+  INSTALLER_OTP=${INSTALLER_OTP##*=} GITHUB_EVENT_NAME=workflow_dispatch check_worker "$current" "Publishing homelab-enroll"
   PUSH_BASE=$(printf '%040d' 0) check_worker "$current" "Publishing homelab-enroll"
   unrelated=$(git -c user.name=test -c user.email=test@example.invalid commit-tree HEAD^{tree} -m unrelated)
   for reply in offline '{}' '{"worker_commit":""}' "{\"worker_commit\":\"$base\"}" "{\"worker_commit\":\"$unrelated\"}"; do

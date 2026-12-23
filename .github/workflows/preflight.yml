@@ -15,15 +15,18 @@ jobs:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          USB_TOKEN: op://${{ env.VAULT }}/usb-token/password
+          INSTALLER_OTP: op://${{ env.VAULT }}/installer/otp?attribute=value
           RECOVERY_SSH_KEY: op://${{ env.VAULT }}/recovery/public-key
           DISPATCH_TOKEN: op://${{ env.VAULT }}/github/actions-token
       - name: Check installer credentials and dispatch the disposable ISO test
         shell: bash
         run: |
-          test -n "$USB_TOKEN"
+          [[ $INSTALLER_OTP =~ ^(otpauth://totp/[^?]*[?]secret=)?([A-Za-z2-7]{32})$ ]] || {
+            echo 'Expected a 32-character Base32 installer seed or its default TOTP URI' >&2
+            exit 1
+          }
           ssh-keygen -lf - <<< "$RECOVERY_SSH_KEY" >/dev/null
-          unset USB_TOKEN RECOVERY_SSH_KEY
+          unset INSTALLER_OTP RECOVERY_SSH_KEY
           GH_TOKEN="${DISPATCH_TOKEN:?}" gh api -H 'X-GitHub-Api-Version: 2026-03-10' \
             "repos/$GITHUB_REPOSITORY/actions/workflows/enrollment.yml/dispatches" \
             -f ref=main --jq '.html_url'

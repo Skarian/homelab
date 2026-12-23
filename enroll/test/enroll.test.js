@@ -21,7 +21,7 @@ const keys = (nonce, host_keys = 'ssh-ed25519 AAAAHOST root@enroll-test\n') =>
 beforeEach(async () => {
   await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
     store => {
-      delete store.env.INSTALL_TOTP
+      store.env.INSTALL_TOTP = seed
       store.kv.delete('code')
     })
   await declare(hosts)
@@ -37,7 +37,7 @@ const authorize = (code, mac = a) =>
   call('POST', '/authorize', code, { network_interfaces: [{ mac }] })
 
 test('misconfigured installer codes refuse readiness and legacy USB access', async () => {
-  for (const secret of ['', '123456', '0'.repeat(32)]) {
+  for (const secret of [null, '', '123456', '0'.repeat(32)]) {
     await enableCodes(secret)
     expect((await ready()).status).toBe(500)
     expect((await answer()).status).toBe(500)
@@ -47,7 +47,6 @@ test('misconfigured installer codes refuse readiness and legacy USB access', asy
 })
 
 test('boot before Git reveals only readiness and cannot use up attempts', async () => {
-  await enableCodes()
   await declare({})
   expect((await ready()).status).toBe(409)
   const code = new TOTP({ secret: seed }).generate()
@@ -60,7 +59,6 @@ test('boot before Git reveals only readiness and cannot use up attempts', async 
 })
 
 test('one code previews a target without claiming it and permits one matching install', async () => {
-  await enableCodes()
   expect((await answer()).status).toBe(401)
   const code = new TOTP({ secret: seed }).generate()
   const replies = await Promise.all([authorize(code), authorize(code)])
@@ -77,7 +75,6 @@ test('one code previews a target without claiming it and permits one matching in
 })
 
 test('failed codes share a limit across machines without claiming the host', async () => {
-  await enableCodes()
   for (let i = 0; i < 4; i++) expect((await authorize('wrong')).status).toBe(401)
   expect((await authorize('wrong', b)).status).toBe(429)
   expect((await ready()).status).toBe(429)
@@ -93,7 +90,6 @@ test('failed codes share a limit across machines without claiming the host', asy
 })
 
 test('an expired or restored grant cannot install and importing older records cannot reset replay protection', async () => {
-  await enableCodes()
   const code = new TOTP({ secret: seed }).generate()
   const { token } = await (await authorize(code)).json()
   expect(await (await deploy('GET', '/export')).json()).not.toHaveProperty('grant')
@@ -106,38 +102,49 @@ test('an expired or restored grant cannot install and importing older records ca
   expect((await answer(a, token)).status).toBe(401)
 })
 
+const refusal = (...macs) => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
+  store => store.target((macs.length ? macs : [a]).map(mac => ({ mac }))))
+
+async function claim(mac = a, dmi = {}) {
+  await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), store => store.kv.delete('code'))
+  const preview = await authorize(new TOTP({ secret: seed }).generate(), mac)
+  if (!preview.ok) return preview
+  return answer(mac, (await preview.json()).token, dmi)
+}
+
 test('missing or restored records keep installs closed until a person opens enrollment', async () => {
   await deploy('POST', '/import', {})
-  expect((await answer()).status).toBe(503)
+  expect((await claim()).status).toBe(503)
   await deploy('POST', '/open')
-  expect((await answer()).status).toBe(200)
+  expect((await claim()).status).toBe(200)
   const backup = await (await deploy('GET', '/export')).json()
   await deploy('POST', '/import', backup)
-  expect((await answer()).status).toBe(503)
+  expect((await claim()).status).toBe(503)
   await deploy('POST', '/open')
-  expect((await answer()).status).toBe(409)
+  expect((await refusal()).status).toBe(409)
 })
 
-test('a USB credential, usable MAC and explicit generation are required to claim a name', async () => {
+test('an install grant, usable MAC and explicit generation are required to claim a name', async () => {
   expect((await answer(a, 'wrong')).status).toBe(401)
+  expect((await authorize('wrong', 'not-a-mac')).status).toBe(409)
   for (const mac of ['', 'not-a-mac', '00:00:00:00:00:00', 'ff:ff:ff:ff:ff:ff']) {
-    expect((await answer(mac)).status).toBe(422)
+    expect((await refusal(mac)).status).toBe(422)
   }
   await declare({ 'enroll-test': {} })
-  expect((await answer()).status).toBe(422)
+  expect((await refusal()).status).toBe(422)
   expect((await call('GET', '/hosts', 'usb-test-token')).status).toBe(401)
   expect((await (await deploy('GET', '/hosts')).json()).worker_commit).toBe('test-revision')
   expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual({})
 })
 
 test('a machine with no service tag claims the name and gets the disk-selection placeholder', async () => {
-  const response = await answer()
+  const response = await claim()
   expect(response.status).toBe(200)
   const body = await response.text()
   expect(body).toContain('filter.DEVNAME = "__OS_DISK__"')
   expect(body).toContain('fqdn = "enroll-test.lab.test"')
   expect(body).toContain('mailto = "root@lab.test"')
-  expect(body).not.toContain('usb-test-token')
+  expect(body).not.toContain(seed)
   const { hosts } = await (await deploy('GET', '/hosts')).json()
   expect(hosts['enroll-test']).toMatchObject({ name: 'enroll-test', macs: [a], dmi: {}, generation: 1 })
 })
@@ -145,100 +152,102 @@ test('a machine with no service tag claims the name and gets the disk-selection 
 test('a static network stays static even if inventory changes before first boot', async () => {
   const network = { mac: a, cidr: '192.168.1.2/24', gateway: '192.168.1.1', dns: '192.168.1.1' }
   await declare({ 'enroll-test': { generation: 1, network } })
-  const body = await (await answer()).text()
+  const body = await (await claim()).text()
   expect(body).toContain('source = "from-answer"')
   await declare(hosts)
   expect(await (await call('GET', `/first-boot/${nonceOf(body)}`)).text()).toContain('if false &&')
 })
 
 test('two new machines cannot consume the same reservation, and a retry cannot reinstall', async () => {
-  const statuses = (await Promise.all([answer(a), answer(b)])).map(r => r.status)
-  expect(statuses.sort()).toEqual([200, 403])
+  const code = new TOTP({ secret: seed }).generate()
+  const replies = await Promise.all([authorize(code, a), authorize(code, b)])
+  expect(replies.map(r => r.status).sort()).toEqual([200, 401])
+  const mac = replies[0].ok ? a : b
+  const { token } = await replies.find(r => r.ok).json()
+  expect((await answer(mac, token)).status).toBe(200)
   const { hosts } = await (await deploy('GET', '/hosts')).json()
-  expect((await answer(hosts['enroll-test'].macs[0])).status).toBe(409)
+  expect((await refusal(hosts['enroll-test'].macs[0])).status).toBe(409)
 })
 
 test('an existing or retired machine never takes a new pending name', async () => {
-  await answer(a)
+  await claim(a)
   await declare({ ...hosts, second: { generation: 1 } })
-  expect((await answer(a.toUpperCase())).status).toBe(409)
-  expect((await answer(b)).status).toBe(200)
+  expect((await refusal(a.toUpperCase())).status).toBe(409)
+  expect((await claim(b)).status).toBe(200)
   await declare({ third: { generation: 1 } })
-  expect((await answer(a)).status).toBe(403)
-  expect((await answer(c)).status).toBe(200)
+  expect((await refusal(a)).status).toBe(403)
+  expect((await claim(c)).status).toBe(200)
   const records = (await (await deploy('GET', '/hosts')).json()).hosts
   expect(records.second.macs).toEqual([b])
   expect(records.third.macs).toEqual([c])
 })
 
 test('a generation bump reinstalls only the bound machine and retires its old credential', async () => {
-  const oldNonce = nonceOf(await (await answer()).text())
+  const oldNonce = nonceOf(await (await claim()).text())
   await keys(oldNonce)
   await declare({ 'enroll-test': { generation: 2 } })
-  expect((await answer(b)).status).toBe(403)
-  expect((await answer()).status).toBe(200)
-  expect((await answer()).status).toBe(409)
+  expect((await refusal(b)).status).toBe(403)
+  expect((await claim()).status).toBe(200)
+  expect((await refusal()).status).toBe(409)
   expect((await keys(oldNonce)).status).toBe(401)
   expect((await call('GET', `/first-boot/${oldNonce}`)).status).toBe(404)
 })
 
 test('a replacement retires old NICs and credentials across ledger recovery', async () => {
-  const oldNonce = nonceOf(await (await answer(a)).text())
+  const oldNonce = nonceOf(await (await claim(a)).text())
   const replacement = { 'enroll-test': { generation: 2, replace_generation: 1 } }
   await declare({ ...replacement, second: { generation: 1 } })
-  expect((await answer(b)).status).toBe(409)
+  expect((await refusal(b)).status).toBe(409)
   await declare(replacement)
-  expect((await answer(a)).status).toBe(403)
-  expect((await answer(b)).status).toBe(200)
-  expect((await answer(c)).status).toBe(403)
+  expect((await refusal(a)).status).toBe(403)
+  expect((await claim(b)).status).toBe(200)
+  expect((await refusal(c)).status).toBe(403)
   expect((await keys(oldNonce)).status).toBe(401)
   await deploy('POST', '/import', await (await deploy('GET', '/export')).json())
   await deploy('POST', '/open')
   await declare({ ...replacement, second: { generation: 1 } })
-  expect((await answer(a)).status).toBe(403)
-  expect((await answer(b)).status).toBe(409)
-  expect((await answer(c)).status).toBe(200)
+  expect((await refusal(a)).status).toBe(403)
+  expect((await refusal(b)).status).toBe(409)
+  expect((await claim(c)).status).toBe(200)
   await declare({ 'enroll-test': { generation: 3, replace_generation: 1 } })
-  expect((await answer(b)).status).toBe(403)
+  expect((await refusal(b)).status).toBe(403)
   await declare({ 'enroll-test': { generation: 3 } })
-  const mixed = await call('POST', '/answer', 'usb-test-token', { network_interfaces: [{ mac: b }, { mac: a }] })
+  const mixed = await refusal(b, a)
   expect(mixed.status).toBe(403)
   expect(await mixed.text()).toBe('retired network card')
-  expect((await answer(b)).status).toBe(200)
+  expect((await claim(b)).status).toBe(200)
 })
 
 test('a replacement requires the recorded generation and exactly one increment', async () => {
   await declare({ 'enroll-test': { generation: 2, replace_generation: 1 } })
-  expect((await answer(a)).status).toBe(403)
+  expect((await refusal(a)).status).toBe(403)
   await declare(hosts)
-  await answer(a)
+  await claim(a)
   for (const replace_generation of [1, 2]) {
     await declare({ 'enroll-test': { generation: 3, replace_generation } })
-    expect((await answer(b)).status).toBe(403)
-    expect((await answer(a)).status).toBe(403)
+    expect((await refusal(b)).status).toBe(403)
+    expect((await refusal(a)).status).toBe(403)
   }
 })
 
 test('zero or several pending names cannot authorize an installation', async () => {
   await declare({})
-  expect((await answer()).status).toBe(403)
+  expect((await refusal()).status).toBe(403)
   await declare({ ...hosts, second: { generation: 1 } })
-  expect((await answer()).status).toBe(409)
+  expect((await refusal()).status).toBe(409)
   expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual({})
 })
 
 test('duplicate firmware identifiers stay distinct; conflicting NIC bindings are refused', async () => {
   const dmi = { system: { serial: 'To Be Filled By O.E.M.', uuid: '00000000-0000-0000-0000-000000000000' } }
-  expect((await answer(a, 'usb-test-token', dmi)).status).toBe(200)
+  expect((await claim(a, dmi)).status).toBe(200)
   await declare({ ...hosts, second: { generation: 1 } })
-  expect((await answer(b, 'usb-test-token', dmi)).status).toBe(200)
-  expect((await call('POST', '/answer', 'usb-test-token', {
-    dmi, network_interfaces: [{ link: 'eth0', mac: a }, { link: 'eth1', mac: b }],
-  })).status).toBe(409)
+  expect((await claim(b, dmi)).status).toBe(200)
+  expect((await refusal(a, b)).status).toBe(409)
 })
 
 test('a host whose callback was lost can still enroll, retries reuse its key, and impostors are refused', async () => {
-  const nonce = nonceOf(await (await answer()).text())
+  const nonce = nonceOf(await (await claim()).text())
   expect(await (await call('GET', `/first-boot/${nonce}`)).text()).toContain(nonce)
   const replies = await Promise.all([keys(nonce), keys(nonce)])
   const [key, repeated] = await Promise.all(replies.map(reply => reply.text()))
@@ -253,7 +262,7 @@ test('a host whose callback was lost can still enroll, retries reuse its key, an
 })
 
 test('first boot reports the failed phase without advancing enrollment or storing arbitrary logs', async () => {
-  const nonce = nonceOf(await (await answer()).text())
+  const nonce = nonceOf(await (await claim()).text())
   const host = async () => (await (await deploy('GET', '/hosts')).json()).hosts['enroll-test']
   expect((await host()).last_seen).toBeTruthy()
   const retry = (token, phase) => call('POST', '/enroll/retry', token, { phase, code: 1, detail: 'secret' })
@@ -270,7 +279,7 @@ test('first boot reports the failed phase without advancing enrollment or storin
 })
 
 test.each([{ run: 123 }, { dispatch_failed: true }, {}])('join dispatches once and permits verification with result %j', async result => {
-  const nonce = nonceOf(await (await answer()).text())
+  const nonce = nonceOf(await (await claim()).text())
   await keys(nonce)
   await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), async store => {
     const join = () => store.enroll(new Request('https://test/enroll/joined', {
@@ -298,7 +307,7 @@ test.each([{ run: 123 }, { dispatch_failed: true }, {}])('join dispatches once a
   expect((await statusPage()).includes('Dispatch unconfirmed')).toBe(!result.run)
   expect((await deploy('POST', '/verified/enroll-test', { commit: 'manual' })).status).toBe(200)
   expect(await statusPage()).not.toContain('Dispatch unconfirmed')
-  expect((await answer()).status).toBe(409)
+  expect((await refusal()).status).toBe(409)
 })
 
 async function statusPage() {
@@ -310,7 +319,7 @@ async function statusPage() {
 }
 
 test('daily backup reports are scoped to one installation and preserve the last success', async () => {
-  const nonce = nonceOf(await (await answer()).text())
+  const nonce = nonceOf(await (await claim()).text())
   await keys(nonce)
   await call('POST', '/enroll/joined', nonce, { node_id: 'n1' })
   await deploy('POST', '/verified/enroll-test', { commit: 'c1', backups: true })
@@ -336,13 +345,13 @@ test('daily backup reports are scoped to one installation and preserve the last 
   await stopReporting()
   expect(await statusPage()).toContain('Backup Overdue (last attempt failed)')
   await declare({ 'enroll-test': { generation: 2 } })
-  await answer()
+  await claim()
   expect((await report('success')).status).toBe(401)
   expect(await statusPage()).not.toContain('Last success')
 })
 
 test('a verified deployment records its commit and retires the generation credential', async () => {
-  const nonce = nonceOf(await (await answer()).text())
+  const nonce = nonceOf(await (await claim()).text())
   expect((await deploy('POST', '/verified/enroll-test', { commit: 'c1' })).status).toBe(409)
   await keys(nonce)
   const joins = await Promise.all(['n1', 'n2'].map(node_id => call('POST', '/enroll/joined', nonce, { node_id })))
@@ -353,7 +362,7 @@ test('a verified deployment records its commit and retires the generation creden
   const result = await (await deploy('GET', '/hosts')).json()
   expect(result.hosts['enroll-test']).toMatchObject({ state: 'verified', verified_commit: 'c1', address: '100.64.0.1' })
   await declare({ 'enroll-test': { generation: 1, alias: 'delphi' } })
-  expect((await answer()).status).toBe(409)
+  expect((await refusal()).status).toBe(409)
   expect(await statusPage()).toContain('delphi (enroll-test)')
   const failed = { hosts: ['enroll-test'], commit: 'c2', run: '123', stage: 'Failed at <apply>' }
   expect((await call('POST', '/progress', 'invalid', failed)).status).toBe(401)
