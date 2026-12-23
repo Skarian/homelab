@@ -4,21 +4,28 @@ cd "$(dirname "$0")"
 work=${RUNNER_TEMP:-/tmp}/homelab-iso
 mkdir -p "$work"
 marker=homelab-data-disk-marker
-usb_token=$(openssl rand -hex 32)
+seed=$(openssl rand 20 | base32)
+echo "::add-mask::$seed"
 api() { curl -fsS -H 'Authorization: Bearer deploy-test-token' "http://127.0.0.1:8787/$1" "${@:2}"; }
 
 ssh-keygen -q -t ed25519 -N '' -C recovery -f "$work/recovery"
 npx wrangler dev --ip 127.0.0.1 --port 8787 --var "HOSTS:$(jq -c . test/hosts.json)" \
-  --var "USB_TOKEN_SHA256:$(printf %s "$usb_token" | sha256sum | cut -d' ' -f1)" \
+  --var "INSTALL_TOTP:$seed" \
   --var DEPLOY_TOKEN:deploy-test-token --var "RECOVERY_SSH_KEY:$(cat "$work/recovery.pub")" \
   --var PUBLIC_URL:http://10.0.2.2:8787 --var FAKE_TAILSCALE:1 > "$work/worker.log" 2>&1 &
-until api open -X POST; do sleep 1; done
+until api hosts >/dev/null; do sleep 1; done
+api import -d '{}'
 tail -f "$work/worker.log" | grep --line-buffered -v '^\s*$' &
 
 mkdir -p "$work/build/src"
 cp build-iso.sh "$work/build/"
-cat test/console.sh src/select-disk.sh > "$work/build/src/select-disk.sh"
-(umask 077; USB_TOKEN=$usb_token "$work/build/build-iso.sh" "$work/enroll.iso" http://10.0.2.2:8787/answer)
+cp src/{select-disk,fetch-answer}.sh "$work/build/src/"
+sed '/^report()/r test/console.sh' src/authorize.sh > "$work/build/src/authorize.sh"
+cert=$work/build/src/test-ca.pem
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" -out "$cert" \
+  -subj /CN=installer-test -addext subjectAltName=IP:10.0.2.2
+socat "OPENSSL-LISTEN:8788,bind=127.0.0.1,reuseaddr,fork,cert=$cert,key=$work/key.pem,verify=0" TCP:127.0.0.1:8787 &
+(umask 077; "$work/build/build-iso.sh" "$work/enroll.iso" https://10.0.2.2:8788/answer --code)
 
 console_wait() {
   local serial=$1/serial expected=$2 pid
@@ -35,11 +42,8 @@ console_wait() {
   done
 }
 
-console() {
-  local vm=$work/$1 expected=cancelled
-  if [[ -n $2 ]]; then expected=accepted; fi
-  console_wait "$vm" prompt
-  echo "Sending keyboard input for $expected"
+send_keys() {
+  local vm=$work/$1
   python3 - "$vm/qmp" "$2" <<'PY'
 import json, socket, sys
 with socket.socket(socket.AF_UNIX) as monitor:
@@ -59,7 +63,6 @@ with socket.socket(socket.AF_UNIX) as monitor:
         for key in [*sys.argv[2], 'ret'] for down in (True, False)
     ])
 PY
-  console_wait "$vm" "$expected"
 }
 
 boot() {
@@ -101,29 +104,41 @@ boot() {
   echo $! > "$vm/pid"
 }
 boot enroll-test 2221 52:54:00:00:00:11
-console enroll-test ''
+console_wait "$work/enroll-test" 'Waiting for enrollment authorization'
+api open -X POST
+console_wait "$work/enroll-test" 'Installer code'
+send_keys enroll-test ''
+console_wait "$work/enroll-test" Cancelled
 kill "$(cat "$work/enroll-test/pid")"
 wait "$(cat "$work/enroll-test/pid")" || true
 api hosts | jq -e '.hosts == {}'
 for disk in "$work/enroll-test"/{large,tie-nvme,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
 echo 'PASS: cancelled before claiming a generation or overwriting disk markers'
 boot enroll-test 2221 52:54:00:00:00:11
-console enroll-test 123456
+console_wait "$work/enroll-test" 'Installer code'
+code=$(node --input-type=module -e 'import { TOTP } from "otpauth"; console.log(new TOTP({secret:process.argv[1]}).generate())' "$seed")
+send_keys enroll-test "$code"
+console_wait "$work/enroll-test" 'Type erase'
+grep -F 'Host enroll-test, generation 1' "$work/enroll-test/serial"
+grep -F '16384 MiB' "$work/enroll-test/serial"
+api hosts | jq -e '.hosts == {}'
+send_keys enroll-test erase
+console_wait "$work/enroll-test" Authorized
 echo '::group::Discover a machine with no predeclared hardware identifiers'
-until api hosts | jq -e '.hosts["enroll-test"].macs == ["52:54:00:00:00:11"]' >/dev/null; do sleep 5; done
+api hosts | jq -e '.hosts["enroll-test"].macs == ["52:54:00:00:00:11"]'
 echo 'PASS: enroll-test claimed using automatically reported NIC identity'
 echo '::endgroup::'
 
 boot unreserved 2220 52:54:00:00:00:10
-console unreserved 123456
+console_wait "$work/unreserved" 'Waiting for enrollment authorization'
 echo '::group::Refuse a second machine after the reservation is consumed'
-until grep -q 'refused new machine: 0 pending names' "$work/worker.log"; do sleep 5; done
+until grep -q 'refused new machine: 0 pending names' "$work/worker.log"; do kill -0 "$(cat "$work/unreserved/pid")"; sleep 5; done
 for disk in "$work/unreserved"/{large,tie-nvme,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
 kill "$(cat "$work/unreserved/pid")"
 echo '::endgroup::'
 
 echo '::group::Wait for enroll-test to install, boot from disk, and register'
-until api hosts | jq -e '[.hosts[] | select(.host_keys)] | length == 1' >/dev/null; do sleep 10; done
+until api hosts | jq -e '[.hosts[] | select(.host_keys)] | length == 1' >/dev/null; do kill -0 "$(cat "$work/enroll-test/pid")"; sleep 10; done
 api export > "$work/records.json"
 echo '::endgroup::'
 
@@ -167,7 +182,7 @@ check_key() {
     "$(jq -r '.["host:enroll-test"].authkey' "$work/records.json")"
 }
 check_key
-on 2221 "$vm/known_hosts" "! grep -rqsF $usb_token /etc /root /usr/local /var/lib /var/log"
+on 2221 "$vm/known_hosts" "! grep -rqsF $seed /etc /root /usr/local /var/lib /var/log"
 if ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$work/impostor" -o UserKnownHostsFile="$vm/known_hosts" \
   -p 2221 root@127.0.0.1 true 2> "$vm/ssh.err"; then exit 1; fi
 grep 'Permission denied' "$vm/ssh.err"
@@ -213,8 +228,7 @@ for disk in large tie-nvme tie-sata usb-data; do
   [[ $disk == "$chosen" ]] || test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
 done
 echo 'PASS: blank disks added once, existing data preserved across device reordering'
-target=$(sed 's|^answer=.*|answer=\x27filter.DEVNAME = "__OS_DISK__"\x27|' src/select-disk.sh |
-  on 2221 "$vm/known_hosts" sh -s | cut -d'"' -f2)
+target=/dev/$(on 2221 "$vm/known_hosts" sh -s < src/select-disk.sh)
 test "$(on 2221 "$vm/known_hosts" lsblk -dno SERIAL "$target")" = "$selected"
 if grep 'refused enroll-test' "$work/worker.log"; then exit 1; fi
 echo '::endgroup::'
