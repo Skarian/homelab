@@ -5,6 +5,8 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{deploy,guests,backups,config,enroll/node_modules/.bin}
 cp config/validate-hosts.jq "$tmp/config/"
 cp deploy/changed-services.sh deploy/order-hosts.jq deploy/{hosts,progress,wait-dns}.sh "$tmp/deploy/"
+cp deploy/run.sh "$tmp/deploy/"
+cp enroll/wrangler.jsonc "$tmp/enroll/"
 cp guests/ssh.sh "$tmp/guests/"
 cp backups/compose.sh "$tmp/backups/"
 cd "$tmp"
@@ -208,6 +210,33 @@ done
   : > plans
   GITHUB_EVENT_NAME=push bash deploy/hosts.sh
   test "$(wc -l < plans)" = 2
+
+  mkdir enroll/src
+  printf '#!/bin/bash\necho deployed\n' > deploy/hosts.sh
+  chmod +x deploy/hosts.sh
+  export USB_TOKEN=fake RECOVERY_SSH_KEY=fake GITHUB_EVENT_NAME=push
+  export PUSH_BASE=$(git rev-parse HEAD)
+  echo newer > config/services/web/compose.yml
+  git -c user.name=test -c user.email=test@example.invalid commit -qam service
+  export GITHUB_SHA=$(git rev-parse HEAD)
+  curl() {
+    [[ $reply != offline ]] || return 7
+    printf '%s\n' "$reply"
+  }
+  export -f curl
+  check_worker() {
+    reply=$1 bash deploy/run.sh > rollout
+    grep -F "$2" rollout
+    grep -Fx deployed rollout
+  }
+  current=$(jq -n --arg rev "$PUSH_BASE" '{worker_commit:$rev}')
+  check_worker "$current" "Keeping enrollment Worker"
+  GITHUB_EVENT_NAME=workflow_dispatch check_worker "$current" "Publishing homelab-enroll"
+  PUSH_BASE=$(printf '%040d' 0) check_worker "$current" "Publishing homelab-enroll"
+  unrelated=$(git -c user.name=test -c user.email=test@example.invalid commit-tree HEAD^{tree} -m unrelated)
+  for reply in offline '{}' '{"worker_commit":""}' "{\"worker_commit\":\"$base\"}" "{\"worker_commit\":\"$unrelated\"}"; do
+    check_worker "$reply" "Publishing homelab-enroll"
+  done
 )
 
 mkdir -p config/services/web
