@@ -68,6 +68,7 @@ boot_test_host() {
       return 1
     fi
     if run=$(jq -er '.run // empty' "$work/enrollment.log"); then
+      trial_api hosts | jq -er --arg host "$TEST_HOST" '.hosts[$host].device_key_expiry | "Tailscale device key expiry at enrollment: \(.)"'
       progress "Following deployment https://github.com/$GITHUB_REPOSITORY/actions/runs/$run"
       gh run watch "$run" --exit-status --compact --interval 20
       local commit

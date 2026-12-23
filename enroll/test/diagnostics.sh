@@ -34,3 +34,35 @@ grep -q 'dns_records/owned ' "$tmp/deleted"
 grep -q 'scripts/enroll-test-123-1 ' "$tmp/deleted"
 grep -q 'dns_records/app ' "$tmp/deleted"
 test "$(wc -l < "$tmp/deleted")" = 3
+
+sed -i 's/missing-test-client/tailscale/g;s|/etc/pve/pve-root-ca.pem|ca.pem|g;s|/etc/ssh/|./|g;s/__DHCP__/false/' "$tmp/service"
+echo fake > "$tmp/ca.pem"
+echo host > "$tmp/ssh_host_test_key.pub"
+lsblk() { echo '{"blockdevices":[]}'; }
+systemctl() { test "$*" = 'disable homelab-enroll.service'; }
+curl() {
+  case "$*" in
+    */enroll/keys) [[ $backend == NeedsLogin ]] || return 1; jq -e '.host_keys == "host\n"' >/dev/null; echo renewed ;;
+    */enroll/joined) jq -e '.node_id == "joined"' > confirmed ;;
+    */enroll/progress) cat >/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+tailscale() {
+  case "$1" in
+    status) printf '{"BackendState":"%s","Self":{"ID":"joined"}}' "$backend" ;;
+    up) test "$backend" = NeedsLogin && grep -Fxq renewed authkey && touch connected ;;
+    *) return 1 ;;
+  esac
+}
+export -f lsblk systemctl curl tailscale
+backend=Running bash "$tmp/service"
+test -s "$tmp/confirmed"
+test ! -e "$tmp/authkey"
+test ! -e "$tmp/connected"
+echo expired > "$tmp/authkey"
+: > "$tmp/confirmed"
+backend=NeedsLogin bash "$tmp/service"
+test -e "$tmp/connected"
+test -s "$tmp/confirmed"
+test ! -e "$tmp/authkey"
