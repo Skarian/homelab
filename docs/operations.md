@@ -6,7 +6,7 @@ How the implemented pieces are set up and used. Status and evidence live in the
 ## One-time setup
 
 The `production` environment allows only `main`. Its one secret,
-`OP_SERVICE_ACCOUNT_TOKEN`, reads only the `skaria.cloud` vault. The USB, deploy
+`OP_SERVICE_ACCOUNT_TOKEN`, reads only the `skaria.cloud` vault. The deploy
 and restic passwords have been generated and their references verified. The
 [disposable live trial](https://github.com/Skarian/homelab/actions/runs/49210793683)
 passed through guest deployment, Drive restore and cleanup. The [second trial](https://github.com/Skarian/homelab/actions/runs/49433037461)
@@ -24,7 +24,7 @@ non-secret variables in the GitHub environment.
 | Terraform | `terraform/access-key-id`, `terraform/secret-access-key` | Create a private R2 bucket named `homelab-state`. Use the S3 credentials of an R2 Object Read & Write token restricted to that bucket. |
 | Tailscale | `tailscale/client-id`, `tailscale/client-secret` | OAuth client with device read and key creation for both host tags. Federate `tag:ci` only for this repo's trusted workflow on main. Set `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE`. |
 | Google Drive | `backup/rclone-config` (full config with a `gdrive` remote), `restic-password/password` | Authorize rclone once. Keep a recovery copy of the restic password. |
-| Physical lab only | `github/actions-token`, `recovery/public-key`, `usb-token/password`, `deploy-token/password` | Repo-scoped Actions write token, public LAN recovery key and two random passwords. Keep the private key outside automation. |
+| Physical lab only | `github/actions-token`, `recovery/public-key`, `installer/otp`, `deploy-token/password` | Repo-scoped Actions write token, public LAN recovery key, installer one-time password and random deployment password. Keep the private key outside automation. |
 
 The [workflow](../.github/workflows/deploy.yml) resolves these references and
 publishes Worker secrets through Wrangler. GitHub's vault token stays in the
@@ -98,18 +98,20 @@ curl -fsS -X POST -H "Authorization: Bearer $(op read op://skaria.cloud/deploy-t
 
 ## USB image
 
-Use Linux or Git Bash with Docker Desktop in Linux container mode. On Windows,
-build in a private NTFS folder. The image inherits that folder's permissions.
+In the dedicated vault, use a Login named `installer` with a one-time password
+field named `otp`. Use a random 20-byte Base32 secret (32 characters) in
+`otpauth://totp/Homelab?secret=<seed>`. Keep the default six digits and 30 seconds.
+After rotation, run **Actions ? Deploy ? Run workflow** on `main` with default
+inputs and verify publication. Keep old password-bearing images private.
+
+Build with Docker on Linux or in Git Bash with Docker Desktop in Linux mode.
 
 ```bash
-USB_TOKEN="$(op read op://skaria.cloud/usb-token/password)" bash installer/build-iso.sh homelab-installer.iso
+bash installer/build-iso.sh homelab-installer.iso
 ```
 
-It downloads the pinned Proxmox VE 9.2-1 ISO, verifies its checksum, and embeds the
-answer URL and USB token. Write it to a USB stick with any image writer. The image is a
-bearer credential. Keep it private. To revoke it, rotate the USB password in the vault, then
-run **Actions ? Deploy ? Run workflow** on `main` with the default inputs.
-Confirm the Worker published successfully before relying on revocation.
+The build verifies the pinned Proxmox ISO and embeds the enrollment URL.
+The rotating-code secret stays off the image.
 
 ## Onboarding a host
 
@@ -148,7 +150,7 @@ creating a new repository only until the first verified deployment. An existing
 repository still stops initialization. Omit the flag for restores and moves.
 
 - Keep enrolled names in Git and add exactly one new name at a time. The next new
-  machine booted with the USB claims that name. The installer reports its NIC MACs;
+  machine confirmed at the console claims that name. The installer reports its NIC MACs;
   no service tag, motherboard UUID or disk serial is supplied by the user.
 - The Worker recognizes any recorded NIC before considering pending names. An
   existing or retired machine cannot take a new name. Missing or duplicate firmware
@@ -167,7 +169,13 @@ repository still stops initialization. Omit the flag for restores and moves.
   can use that reinstall authorization. Keep inventory keys stable; renaming a key
   declares a new machine, not an automatic rename of an enrolled host.
 
-Boot the USB and choose automated installation. The host installs, reboots from its
+Boot the USB before or after merging the declaration. Choose automated installation.
+When prompted, enter the current installer code. Check the host, generation and
+disk before typing `erase`. Enter alone cancels. Confirmation expires after ten
+minutes. After five consecutive bad codes, reopen enrollment and reboot the USB.
+If the final response is lost, check the enrollment record before retrying.
+
+The host installs, reboots from its
 disk, registers its SSH host keys and CA, joins Tailscale with a single-use key, and
 the Worker starts the deploy workflow. That workflow verifies the host, adds
 `<name>.skaria.cloud`, applies the declared configuration, and retires the install
@@ -337,7 +345,7 @@ can report only for that host and install generation.
 - **All NICs replaced** — power off the old host and retire its verified Tailscale device.
   Leave all old NICs behind, including USB adapters. Keep the same `hosts.json` key, set
   `replace_generation` to its current generation and increase `generation` by one.
-  The first unknown machine with the USB token claims the sole pending name.
+  The first confirmed machine with new network cards claims the sole pending name.
   Remove `replace_generation` after enrollment to allow future reinstalls.
   A single retired NIC blocks enrollment even alongside a new one.
 - **Terraform state:** use the pinned Terraform CLI with `AWS_ACCESS_KEY_ID` and
