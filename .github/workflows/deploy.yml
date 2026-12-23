@@ -97,12 +97,14 @@ jobs:
           terraform_version: 1.14.0
           terraform_wrapper: false
 
-      - name: Install Ansible and Worker tooling
+      - name: Install Ansible
+        if: ${{ !inputs.live_test }}
         run: |
           python3 -m venv "$RUNNER_TEMP/ansible"
-          "$RUNNER_TEMP/ansible/bin/pip" install ansible-core
+          "$RUNNER_TEMP/ansible/bin/pip" install -r deploy/requirements.txt
           echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
-          npm ci --prefix enroll
+
+      - run: npm ci --prefix enroll
 
       - name: Prepare the disposable test host
         if: inputs.live_test
