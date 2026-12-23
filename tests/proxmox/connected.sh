@@ -333,6 +333,9 @@ test "$(on_web cat /proc/sys/kernel/random/boot_id)" != "$boot"
 replacement_key=$(web_key)
 [[ -n $original_key && -n $replacement_key && $replacement_key != "$original_key" ]]
 on_web hostname
+tar -cf - --files-from /dev/null | restic backup --host other.web --stdin --stdin-filename web.tar
+if HOMELAB_NODE= bash "$repo/backups/compose-data.sh" restore web 2> "$workdir/source.log"; then exit 1; fi
+grep -F 'source node ID' "$workdir/source.log"
 bash "$repo/backups/compose-data.sh" restore web
 stack=$(jq -c 'del(.web.alias)' <<<"$stack")
 TF_VAR_guests="$stack" "$repo/deploy/node.sh"
