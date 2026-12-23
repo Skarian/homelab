@@ -142,9 +142,31 @@ deploy_node() (
   fi
 )
 
+unaffected() {
+  local previous
+  [[ ${GITHUB_EVENT_NAME:-} == push ]] || return 1
+  previous=$(jq -er --arg name "$name" '.hosts[$name] |
+    select(.state == "verified" and .deployment.stage == "Verified" and .deployment.commit == .verified_commit) |
+    .verified_commit' "$work/records.json") || return 1
+  [[ $previous =~ ^[0-9a-f]{40}$ ]] || return 1
+  git -C "$repo" merge-base --is-ancestor "$previous" HEAD || return 1
+  git -C "$repo" diff --name-only --no-renames "$previous" HEAD -- . ':(exclude)*.md' |
+    jq -Rse --arg name "$name" --slurpfile desired "$desired" '
+      [$desired[0][$name].guests[]?.app] as $apps |
+      split("\n") | map(select(length > 0)) |
+      length > 0 and all($apps[]; . != "probe" and . != "probe-stopped") and
+      all(.[]; split("/") as $path |
+        $path[0:2] == ["config","services"] and ($path | length) >= 4 and
+        ($apps | index($path[2])) == null)' >/dev/null
+}
+
 failed=0
 blocked=false
 while read -r name address role <&3; do
+  if unaffected; then
+    log_event "Skipping $name because only other services changed"
+    continue
+  fi
   if [[ $role == probe && $blocked == true ]]; then
     log_event "Skipping $name because the source did not confirm its final backup"
     continue
@@ -160,5 +182,5 @@ while read -r name address role <&3; do
   fi
   echo "- $name at ${commit:0:12} exited $status" >> "$report"
 done 3< "$work/hosts.tsv"
-if (( ! failed )); then progress "Verified all enrolled targets"; fi
+if (( ! failed )); then progress "Verified all selected targets"; fi
 exit "$failed"
