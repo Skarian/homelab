@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 guest=${2:?Usage: compose-data.sh backup|restore guest}
-identity=${HOMELAB_NODE:+$HOMELAB_NODE.}$guest
+identity=${HOMELAB_NODE:?Set HOMELAB_NODE to the source node ID}.$guest
 [[ $1 == backup || $1 == restore ]] || { echo "Unknown action: $1" >&2; exit 2; }
 remote() { ssh -F "$HOMELAB_WORKDIR/guest-ssh-config" "$guest" "$@"; }
-echo "$1 Compose files for $guest"
+echo "$1 Compose files for $identity"
 archive=$(mktemp)
 trap 'rm -f "$archive"' EXIT
 case $1 in
