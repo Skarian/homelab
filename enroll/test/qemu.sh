@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 installer_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+console_idle_seconds=300
 prepare_test_installer() (
   cd "$installer_dir"
   mkdir -p "$work/build/src"
@@ -22,8 +23,9 @@ console_wait() {
     output=$(tail -c "+${3:-1}" "$serial" | grep -aF 'iso-test:' || true)
     [[ $output != *"iso-test:$expected"* ]] || return 0
     kill -0 "$pid"
-    if grep -Eq 'iso-test:(failed|Cancelled|Invalid or used code|Connection lost|Grant expired|Enter six digits)' <<< "$output"; then
-      echo "Console failed waiting for $expected" >&2
+    if grep -Eq 'iso-test:(failed|Cancelled|Invalid or used code|Connection lost|Grant expired|Enter six digits)' <<< "$output" ||
+       (( $(date +%s) - $(stat -c %Y "$serial") >= console_idle_seconds )); then
+      echo "Console failed or stalled waiting for $expected" >&2
       echo "$output" >&2
       return 1
     fi
@@ -34,9 +36,10 @@ console_wait() {
 send_keys() {
   local vm=$work/$1 offset
   offset=$(stat -c %s "$vm/serial")
-  python3 - "$vm/qmp" "$2" <<'PY'
+  python3 - "$vm/qmp" "$2" "$console_idle_seconds" <<'PY'
 import json, socket, sys
 with socket.socket(socket.AF_UNIX) as monitor:
+    monitor.settimeout(int(sys.argv[3]))
     monitor.connect(sys.argv[1])
     stream = monitor.makefile('rb')
     def execute(command, **args):
