@@ -44,8 +44,7 @@ boot_test_host() {
   enter_code "boot-$1"
   grep -aFx "iso-test:Host $TEST_HOST, generation $1" <(tr -d '\r' < "$vm/serial")
   grep -aF '/dev/vda (65536 MiB)' "$vm/serial"
-  send_keys "boot-$1" erase
-  console_wait "$vm" Authorized
+  send_keys "boot-$1" erase Authorized
   while kill -0 "$vm_pid" 2>/dev/null; do
     trial_api hosts |
       jq --arg host "$TEST_HOST" --argjson g "$1" '.hosts[$host] | if .generation == $g then {state, phase, last_seen, retry, dispatch_failed, run: (.run // .deployment.run)} else null end' > "$work/enrollment.log"

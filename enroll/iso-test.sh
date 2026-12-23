@@ -67,8 +67,7 @@ boot enroll-test 2221 52:54:00:00:00:11
 console_wait "$work/enroll-test" 'Waiting for enrollment authorization'
 api open -X POST
 console_wait "$work/enroll-test" 'Installer code'
-send_keys enroll-test ''
-console_wait "$work/enroll-test" Cancelled
+send_keys enroll-test '' Cancelled
 kill "$(cat "$work/enroll-test/pid")"
 wait "$(cat "$work/enroll-test/pid")" || true
 api hosts | jq -e '.hosts == {}'
@@ -82,16 +81,14 @@ invalid=$(node --input-type=module -e '
   let token = "000000"
   while (otp.validate({token, window: 10}) !== null) token = String(Number(token) + 1).padStart(6, "0")
   console.log(token)' "$seed")
-send_keys enroll-test "$invalid"
-console_wait "$work/enroll-test" 'Invalid or used code'
+send_keys enroll-test "$invalid" 'Invalid or used code'
 api hosts | jq -e '.hosts == {}'
 echo 'PASS: invalid code did not claim the host'
 enter_code enroll-test
 grep -F 'Host enroll-test, generation 1' "$work/enroll-test/serial"
 grep -F '16384 MiB' "$work/enroll-test/serial"
 api hosts | jq -e '.hosts == {}'
-send_keys enroll-test erase
-console_wait "$work/enroll-test" Authorized
+send_keys enroll-test erase Authorized
 echo '::group::Discover a machine with no predeclared hardware identifiers'
 api hosts | jq -e '.hosts["enroll-test"].macs == ["52:54:00:00:00:11"]'
 echo 'PASS: enroll-test claimed using automatically reported NIC identity'

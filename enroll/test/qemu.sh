@@ -11,19 +11,20 @@ prepare_test_installer() (
 enter_code() {
   local code
   code=$(cd "$installer_dir" && SEED=${seed:?} node --input-type=module -e 'import { TOTP } from "otpauth"; console.log(new TOTP({secret:process.env.SEED}).generate())')
-  send_keys "$1" "$code"
-  console_wait "$work/$1" 'Type erase'
+  send_keys "$1" "$code" 'Type erase'
 }
 
 console_wait() {
-  local serial=$1/serial expected=$2 pid
+  local serial=$1/serial expected=$2 pid output
   pid=$(cat "$1/pid")
   echo "Waiting for $1 console: $expected"
-  until grep -aFq "iso-test:$expected" "$serial"; do
+  while true; do
+    output=$(tail -c "+${3:-1}" "$serial" | grep -aF 'iso-test:' || true)
+    [[ $output != *"iso-test:$expected"* ]] || return 0
     kill -0 "$pid"
-    if grep -aFq 'iso-test:failed' "$serial"; then
+    if grep -Eq 'iso-test:(failed|Cancelled|Invalid or used code|Connection lost|Grant expired|Enter six digits)' <<< "$output"; then
       echo "Console failed waiting for $expected" >&2
-      tail -c 512 "$serial" >&2
+      echo "$output" >&2
       return 1
     fi
     sleep 1
@@ -31,7 +32,8 @@ console_wait() {
 }
 
 send_keys() {
-  local vm=$work/$1
+  local vm=$work/$1 offset
+  offset=$(stat -c %s "$vm/serial")
   python3 - "$vm/qmp" "$2" <<'PY'
 import json, socket, sys
 with socket.socket(socket.AF_UNIX) as monitor:
@@ -50,4 +52,5 @@ with socket.socket(socket.AF_UNIX) as monitor:
         for key in [*sys.argv[2], 'ret'] for down in (True, False)
     ])
 PY
+  console_wait "$vm" "$3" "$((offset + 1))"
 }
