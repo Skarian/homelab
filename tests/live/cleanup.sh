@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 [[ $1 =~ ^[0-9]+-[0-9]+$ ]] || exit 2
+DOMAIN=${DOMAIN:-$(<config/domain)}
 worker=enroll-test-$1
 api() {
   curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/$1" "${@:2}"

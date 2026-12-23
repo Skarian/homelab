@@ -13,7 +13,7 @@ export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=$1-pve
 export HOMELAB_SSH_CONFIG=$workdir/ssh_config HOMELAB_INVENTORY=$workdir/inventory.ini
 export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
 export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local
-export TF_VAR_guests='{"probe":{"app":"probe"}}'
+export TF_VAR_guests='{"probe":{"app":"probe","cores":1}}'
 mkdir -p "$workdir"
 proxbase env "$1" --format json > "$workdir/proxbase.json"
 export TF_VAR_pve_endpoint
@@ -275,7 +275,7 @@ check_files() {
   check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 }
 storage=$(node pvesh get /nodes/pve1/storage --output-format json | jq -er '.[] | .storage | select(startswith("data-"))')
-plain=$(jq -nc --arg storage "$storage" '{probe:{app:"probe"},web:{cores:1,datastore:$storage,data_disk:{datastore:"local",size_gb:1}}}')
+plain=$(jq -c --arg storage "$storage" '.web={cores:1,datastore:$storage,data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests")
 TF_VAR_guests="$plain" "$repo/deploy/node.sh"
 web_id=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)
 node homelab-ip web --with-id | grep "^web $web_id "
@@ -362,7 +362,7 @@ proxbase create target -f "$workdir/target.yml" --pve-version 9.2-1
 local source=$workdir/guest-ssh-config
 stop_writer() {
   echo 'Stopping the writer and taking a final backup'
-  TF_VAR_guests='{"probe":{"app":"probe-stopped"}}' "$repo/deploy/node.sh"
+  TF_VAR_guests=$(jq -c '.probe.app="probe-stopped"' <<<"$TF_VAR_guests") "$repo/deploy/node.sh"
 }
 check_stopped() {
   guest 'for unit in homelab-probe.service homelab-backup.timer; do

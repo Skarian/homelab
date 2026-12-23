@@ -7,6 +7,7 @@ export HOMELAB_WORKDIR=$work HOMELAB_SSH_CONFIG=$work/ssh_config
 export RCLONE_CONFIG=$work/rclone.conf RESTIC_REPOSITORY=rclone:gdrive:${TEST_HOST:-homelab}/compose
 printf '%s\n' "$RCLONE_DRIVE_CONFIG" > "$RCLONE_CONFIG"
 if [[ ${1:-} == initialize ]]; then restic init; exit 0; fi
+DOMAIN=${DOMAIN:-$(<config/domain)}
 curl -fsS --max-time 30 -H "Authorization: Bearer $DEPLOY_TOKEN" "${ENROLL_URL:-https://enroll.$DOMAIN}/hosts" > "$work/records"
 jq -r 'to_entries[] | .key as $node | .value as $host | ($host.guests // {}) | to_entries[] |
   select(.value.app) | [$node,$host.generation,.key,.value.app] | @tsv' "${HOSTS_FILE:-hosts.json}" > "$work/apps"

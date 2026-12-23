@@ -4,7 +4,8 @@ umask 077
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 export HOMELAB_WORKDIR=$work
-export DOMAIN=${DOMAIN:-skaria.cloud}
+DOMAIN=${DOMAIN:-$(<config/domain)}
+export DOMAIN
 unset TEST_HOST TF_DIR seed usb_hash
 wrangler() { enroll/node_modules/.bin/wrangler "$@"; }
 source deploy/progress.sh

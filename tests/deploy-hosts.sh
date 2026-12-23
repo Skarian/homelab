@@ -8,6 +8,8 @@ cp deploy/{hosts,progress,wait-dns}.sh "$tmp/deploy/"
 cp guests/ssh.sh "$tmp/guests/"
 cp backups/compose.sh "$tmp/backups/"
 cd "$tmp"
+unset DOMAIN
+echo lab.test > config/domain
 jq -se -f config/validate-hosts.jq <<< '{"first":{"generation":2,"replace_generation":1}}'
 for invalid in '{}' '{"generation":0}' '{"generation":1.5}' '{"generation":3,"replace_generation":1}' '{"generation":1,"guests":[]}'; do
   if jq -se -f config/validate-hosts.jq <<< "{\"first\":$invalid}"; then exit 1; fi
@@ -39,7 +41,7 @@ curl() {
     */progress*) cat >> events ;;
   esac
 }
-dig() { echo 'skaria.cloud. 240 IN SOA ns.example.org. admin.example.org. 1 2 3 4 300'; }
+dig() { echo 'lab.test. 240 IN SOA ns.example.org. admin.example.org. 1 2 3 4 300'; }
 ssh() {
   echo "$*" >> ssh.log
   local wanted=${!#}
@@ -50,7 +52,7 @@ export -f git terraform curl getent dig sudo ssh
 ln -s /bin/true enroll/node_modules/.bin/wrangler
 cat > deploy/node.sh <<'EOF'
 #!/usr/bin/env bash
-grep -Fxq "127.0.0.1 $HOMELAB_NODE.skaria.cloud" "$tmp/pinned" || exit 1
+grep -Fxq "127.0.0.1 $HOMELAB_NODE.lab.test" "$tmp/pinned" || exit 1
 echo "$TF_CLI_ARGS_init $TF_VAR_guests" >> "$tmp/plans"
 [[ ! -v RESTIC_PASSWORD && ! -v RCLONE_DRIVE_CONFIG ]] || exit 1
 if [[ $(jq -r '.probe.app' <<< "$TF_VAR_guests") == probe ]]; then
@@ -88,24 +90,24 @@ if grep -F app.probe. dns; then exit 1; fi
 export success=true
 if existing='{"id":"manual"}' bash deploy/hosts.sh; then exit 1; fi
 if grep -F app.probe. dns; then exit 1; fi
-existing='{"id":"owned","comment":"app.probe.skaria.cloud"}' bash deploy/hosts.sh > deploy.log
+existing='{"id":"owned","comment":"app.probe.lab.test"}' bash deploy/hosts.sh > deploy.log
 grep 'remaining cache 240s' deploy.log
 grep -F 'dns_records/owned -X PUT' dns
 grep -F app.probe. dns
 test "$(wc -l < lookups)" = 3
 if grep -F app.probe. pinned; then exit 1; fi
 tail -1 verified | grep /verified/second
-dig() { echo 'app.probe.skaria.cloud. 59 IN A 127.0.0.2'; }
+dig() { echo 'app.probe.lab.test. 59 IN A 127.0.0.2'; }
 : > lookups
-bash deploy/wait-dns.sh app.probe.skaria.cloud 127.0.0.1 0
+bash deploy/wait-dns.sh app.probe.lab.test 127.0.0.1 0
 
 echo '{"second":{"generation":1,"alias":"delphi","guests":{"web":{"app":"web"}}}}' > hosts.json
 bash deploy/hosts.sh
-grep -F 'dns_records -X POST' dns | grep -F 'delphi.skaria.cloud'
-export aliases='[{"id":"ours","name":"delphi.skaria.cloud","content":"second.skaria.cloud","comment":"homelab-second","type":"CNAME"}]'
+grep -F 'dns_records -X POST' dns | grep -F 'delphi.lab.test'
+export aliases='[{"id":"ours","name":"delphi.lab.test","content":"second.lab.test","comment":"homelab-second","type":"CNAME"}]'
 sed -i s/delphi/ithaca/ hosts.json
 bash deploy/hosts.sh
-grep -F 'dns_records/ours -X PUT' dns | grep -F 'ithaca.skaria.cloud'
+grep -F 'dns_records/ours -X PUT' dns | grep -F 'ithaca.lab.test'
 grep -F 'second tailscale set --hostname=ithaca' ssh.log
 tail -1 verified | grep /verified/second
 test "$(tail -2 plans | sort -u)" = '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}'
