@@ -8,7 +8,6 @@ source "$repo/proxmox/api-token.sh"
 export ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg
 cat "${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}" "$PVE_CA_FILE" > "$work/ca-bundle.pem"
 export SSL_CERT_FILE=$work/ca-bundle.pem
-node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 
 progress "Bootstrapping Proxmox on $HOMELAB_NODE"
 ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \
@@ -31,24 +30,9 @@ jq -r '.variables.guests.value[].app | select(. and . != "probe-stopped")' "$wor
   done
 if [[ ${TRIAL_PASS:-} == resume ]]; then
   progress "Checking that Terraform state and Proxmox agree before resuming"
-  node pvesh get /cluster/resources --type vm --output-format json |
-    jq -e --argjson guests "$(terraform output -json guests)" '
-      . as $vms | all($guests | to_entries[]; . as $g |
-        [$vms[] | select(.name == ($g.value.name // $g.key)) | .vmid] == [($g.value.id | tonumber)])'
-  jq -e 'all((.resource_changes // [])[] | select(.type == "proxmox_virtual_environment_vm");
-    .change.actions == ["no-op"])' "$work/plan.json"
+  bash "$repo/tests/check-resume.sh"
 fi
-jq -e '
-  def disks: [.disk[] | {interface,datastore_id,serial}] | sort_by(.interface);
-  all((.resource_changes // [])[] | select(.type == "proxmox_virtual_environment_vm")
-    | .change | select(.actions == ["update"]); .after as $new |
-      (.before | disks) == ($new | disks) and
-      all(.before.disk[]; . as $old | any($new.disk[];
-        .interface == $old.interface and .size >= $old.size)))
-  or error("Only disk growth is supported in place")' "$work/plan.json"
-jq -e --arg allowed "${ALLOW_DELETE:-}" '
-  [(.resource_changes // [])[] | select(.change.actions | index("delete")) | .address]
-  - ($allowed | split(" ")) | if length > 0 then error("plan deletes \(.)") else true end' "$work/plan.json"
+jq -e --arg allowed "${ALLOW_DELETE:-}" -f "$repo/deploy/validate-plan.jq" "$work/plan.json"
 progress "Applying guest changes on $HOMELAB_NODE"
 terraform apply -input=false -no-color "$work/plan"
 if [[ ${TRIAL_PASS:-} == interrupt ]]; then
