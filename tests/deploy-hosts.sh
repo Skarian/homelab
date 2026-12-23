@@ -275,3 +275,9 @@ echo 'echo "$HOMELAB_NODE $*" >> backed-up' > backups/compose-data.sh
 if bash backups/compose.sh >backup.log 2>&1; then exit 1; fi
 grep -Fx 'Backup failed for first.web' backup.log
 grep -Fx 'second backup web' backed-up
+mkdir samples
+mv config/services/web samples/
+echo '{"second":{"generation":2,"guests":{"web":{"app":"web"}}}}' > hosts.json
+: > backed-up
+HOMELAB_SERVICES="$tmp/samples" bash backups/compose.sh
+grep -Fx 'second backup web' backed-up

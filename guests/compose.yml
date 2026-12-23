@@ -22,7 +22,7 @@
 
         - name: Copy the project
           ansible.builtin.copy:
-            src: "{{ playbook_dir }}/../config/services/{{ stack }}/compose.yml"
+            src: "{{ lookup('env', 'HOMELAB_SERVICES', default=playbook_dir + '/../config/services') }}/{{ stack }}/compose.yml"
             dest: /opt/homelab/
             mode: "0644"
 
