@@ -32,7 +32,7 @@ getent() {
 }
 curl() {
   case "$*" in
-    */hosts) jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",ca:"ca",state:"joined"})}' records.json.in ;;
+    */hosts) jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",ca:"ca",state:(.state // "joined")})}' records.json.in ;;
     *dns_records\?type=CNAME*) echo "${aliases:-[]}" | jq '{success:true,result:.}' ;;
     *dns_records\?*name=app.*) echo "${existing:-null}" | jq '{result:[.]}' ;;
     *dns_records\?*) echo '{"result":[]}' ;;
@@ -164,6 +164,39 @@ for bad in second 'bad.name' 'bad-' ''; do
   jq -n --arg a "$bad" '{second:{generation:1,alias:$a}}' > hosts.json
   if bash deploy/hosts.sh; then exit 1; fi
 done
+
+(
+  unset -f git
+  git init -q
+  mkdir -p config/services/web
+  echo old > config/services/web/compose.yml
+  git add config/services/web/compose.yml
+  git -c user.name=test -c user.email=test@example.invalid commit -qm initial
+  jq --arg rev "$(git rev-parse HEAD)" 'map_values(. + {state:"verified",verified_commit:$rev,
+    deployment:{commit:$rev,stage:"Verified"}})' records.json.in > verified.json
+  cp verified.json records.json.in
+  echo new > config/services/web/compose.yml
+  git -c user.name=test -c user.email=test@example.invalid commit -qam update
+  echo '{"first":{"generation":1,"guests":{"api":{"app":"api"}}},"second":{"generation":1,"guests":{"site":{"app":"web"}}}}' > hosts.json
+  : > plans
+  GITHUB_EVENT_NAME=push bash deploy/hosts.sh
+  test "$(wc -l < plans)" = 1
+  grep -F 'production/second/' plans
+  jq '.first.deployment.stage="Failed"' verified.json > records.json.in
+  : > plans
+  GITHUB_EVENT_NAME=push bash deploy/hosts.sh
+  test "$(wc -l < plans)" = 2
+  cp verified.json records.json.in
+  : > plans
+  GITHUB_EVENT_NAME=workflow_dispatch bash deploy/hosts.sh
+  test "$(wc -l < plans)" = 2
+  touch platform
+  git add platform
+  git -c user.name=test -c user.email=test@example.invalid commit -qm platform
+  : > plans
+  GITHUB_EVENT_NAME=push bash deploy/hosts.sh
+  test "$(wc -l < plans)" = 2
+)
 
 mkdir -p config/services/web
 touch config/services/web/compose.yml
