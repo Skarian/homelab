@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo=$PWD
-fixture=$repo/proxmox/tests/proxbase
+fixture=$repo/tests/proxmox
 source "$repo/scripts/pve-token.sh"
 node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 tokens_gone() { node pveum user token list terraform@pve --output-format json | jq -e 'length == 0'; }
-check_app() { node python3 - '"$(homelab-ip probe)"' "$@" < "$fixture/check-app.py"; }
+check_app() { node python3 - '"$(homelab-ip probe)"' "$@" < "$repo/tests/check-probe.py"; }
 
 connect() {
 workdir=$RUNNER_TEMP/homelab-$1
@@ -230,7 +230,7 @@ NODE
 }
 
 native() {
-  if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/{app.yml,native} proxmox/tests/proxbase/connected.sh; then return; fi
+  if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/{app.yml,native} tests/proxmox/connected.sh; then return; fi
   local guests
   guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests")
   workspace() { ssh -F "$workdir/guest-ssh-config" factory "sudo -Hu factory sh -ec 'cd /srv/factory && $1'"; }

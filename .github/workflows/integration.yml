@@ -7,9 +7,10 @@ on:
       - apps/**
       - proxmox/**
       - scripts/**
-      - tests/live/**
+      - tests/**
       - terraform/**
       - "!proxmox/**/*.md"
+      - "!tests/**/*.md"
   workflow_dispatch:
     inputs:
       move:
@@ -33,7 +34,7 @@ jobs:
           fetch-depth: 2
 
       - name: Check independent host deployment results
-        run: bash proxmox/tests/deploy-hosts.sh
+        run: bash tests/deploy-hosts.sh
 
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
@@ -59,7 +60,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/proxbase
-          key: proxbase-${{ runner.os }}-${{ runner.arch }}-0.4.2-9.2-1-${{ hashFiles('proxmox/tests/proxbase/cluster.yml') }}
+          key: proxbase-${{ runner.os }}-${{ runner.arch }}-0.4.2-9.2-1-${{ hashFiles('tests/proxmox/cluster.yml') }}
           restore-keys: proxbase-${{ runner.os }}-${{ runner.arch }}-0.4.2-9.2-1
 
       - name: Create disposable Proxmox node
@@ -67,35 +68,35 @@ jobs:
         with:
           version: v0.4.2
           name: trial
-          config: proxmox/tests/proxbase/cluster.yml
+          config: tests/proxmox/cluster.yml
           pve-version: "9.2-1"
           cache: false
 
       - name: Deploy with verified identities and a per-run API token
-        run: bash proxmox/tests/proxbase/connected.sh deploy
+        run: bash tests/proxmox/connected.sh deploy
 
       - name: Redeploy without changes and update the application with its data
-        run: bash proxmox/tests/proxbase/connected.sh update
+        run: bash tests/proxmox/connected.sh update
 
       - name: Back up the application, replace its guest, and restore the data
-        run: bash proxmox/tests/proxbase/connected.sh restore
+        run: bash tests/proxmox/connected.sh restore
 
       - name: Verify native Pi and recover its workspace on a replacement VM
         if: ${{ !inputs.move }}
         timeout-minutes: 60
-        run: bash proxmox/tests/proxbase/connected.sh native
+        run: bash tests/proxmox/connected.sh native
 
       - name: Restore Compose files and verify guest access after restart
         if: ${{ !inputs.move }}
         timeout-minutes: 60
-        run: bash proxmox/tests/proxbase/connected.sh workloads
+        run: bash tests/proxmox/connected.sh workloads
 
       - name: Rehearse rollback and transfer to an independent host
         if: inputs.move
-        run: bash proxmox/tests/proxbase/connected.sh move
+        run: bash tests/proxmox/connected.sh move
 
       - name: Destroy the application VMs with Terraform
-        run: bash proxmox/tests/proxbase/connected.sh destroy
+        run: bash tests/proxmox/connected.sh destroy
 
       - name: Collect Proxmox diagnostics on failure
         if: failure()
@@ -113,9 +114,9 @@ jobs:
             cat "$RUNNER_TEMP/homelab-trial/guest-console.log"
           fi
           if [[ -d "$RUNNER_TEMP/homelab-target" ]]; then
-            proxbase ssh target pve1 -- bash -s < proxmox/tests/proxbase/diagnose.sh || true
+            proxbase ssh target pve1 -- bash -s < tests/proxmox/diagnose.sh || true
           fi
-          proxbase cp proxmox/tests/proxbase/diagnose.sh trial:pve1:/tmp/diagnose.sh
+          proxbase cp tests/proxmox/diagnose.sh trial:pve1:/tmp/diagnose.sh
           proxbase ssh trial pve1 -- bash /tmp/diagnose.sh
 
       - name: Remove disposable cluster
