@@ -12,8 +12,9 @@ and restic passwords have been generated and their references verified. The
 passed through guest deployment, Drive restore and cleanup. The [second trial](https://github.com/Skarian/homelab/actions/runs/49433037461)
 also triggered a separate deployment job. Physical deployment remains untested.
 
-To copy the setup, use the item and field names below in your own vault. Set
-`OP_VAULT` and `LAB_DOMAIN` if they differ from `skaria.cloud`. Put the listed
+To copy the setup, use the item and field names below in your own vault. Set the domain in
+[`config/domain`](../config/domain). GitHub can override it with `LAB_DOMAIN`, and local commands with `DOMAIN`.
+Set `OP_VAULT` if the vault differs from `skaria.cloud`. Put the listed
 non-secret variables in the GitHub environment.
 
 | Service | Vault item and fields | Provider setup and GitHub variables |

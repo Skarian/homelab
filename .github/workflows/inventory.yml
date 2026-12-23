@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - hosts.json
+      - config/domain
       - config/validate-hosts.jq
       - backups/**
       - deploy/**
@@ -24,6 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - run: '[[ $(<config/domain) =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]]'
       - run: jq -se -f config/validate-hosts.jq hosts.json
       - run: for script in backups/*.sh deploy/*.sh guests/*.sh proxmox/api-token.sh tests/live/*.sh; do bash -n "$script" || exit 1; done
       - run: bash tests/deploy-hosts.sh

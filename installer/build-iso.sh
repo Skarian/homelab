@@ -9,7 +9,7 @@ version=9.2-1
 sha256=4e88fe416df9b527624a175f24c9aa07c714d3332afb1ee3dbf3879573ef2c6c
 out=$(realpath "$1")
 scripts=$(cd "$(dirname "$0")" && pwd)
-url=${2:-https://enroll.skaria.cloud/answer}
+url=${2:-https://enroll.${DOMAIN:-$(<"$scripts/../config/domain")}/answer}
 if [[ ${3:-} == --code && $url != https://*/answer ]]; then
   echo 'Code enrollment requires an HTTPS URL ending in /answer' >&2
   exit 2

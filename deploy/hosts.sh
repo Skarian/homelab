@@ -2,7 +2,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 export HOMELAB_WORKDIR=${HOMELAB_WORKDIR:-$(mktemp -d)}
-work=$HOMELAB_WORKDIR domain=${DOMAIN:-skaria.cloud}
+work=$HOMELAB_WORKDIR domain=${DOMAIN:-$(<"$repo/config/domain")}
 tf=${TF_DIR:-$repo/terraform}
 source "$repo/deploy/progress.sh"
 report=${GITHUB_STEP_SUMMARY:-/dev/stderr}

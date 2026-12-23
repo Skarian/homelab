@@ -1,6 +1,6 @@
 variable "pve_endpoint" {
   type        = string
-  description = "e.g. https://pve1.skaria.cloud:8006/; the name must match the node certificate"
+  description = "Proxmox HTTPS endpoint matching the node certificate"
 }
 
 variable "pve_api_token" {
