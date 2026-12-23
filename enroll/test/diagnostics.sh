@@ -29,7 +29,7 @@ grep -Fxq 'URIs: http://download.proxmox.com/debian/pve' "$tmp/pve-enterprise.so
 grep -Fxq 'URIs: http://download.proxmox.com/debian/ceph-squid' "$tmp/ceph.sources"
 jq -se 'map(.phase) == ["download","install","install"] and last.code == 100 and
   (last.detail | contains("401 Unauthorized"))' "$tmp/events"
-bash scripts/cleanup-trial.sh 123-1
+bash tests/live/cleanup.sh 123-1
 grep -q 'dns_records/owned ' "$tmp/deleted"
 grep -q 'scripts/enroll-test-123-1 ' "$tmp/deleted"
 grep -q 'dns_records/app ' "$tmp/deleted"

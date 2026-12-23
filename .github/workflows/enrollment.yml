@@ -5,7 +5,7 @@ on:
     paths:
       - .github/workflows/enrollment.yml
       - enroll/**
-      - scripts/cleanup-trial.sh
+      - tests/live/cleanup.sh
       - proxmox/storage.sh
       - "!enroll/**/*.md"
   workflow_dispatch:

@@ -292,7 +292,7 @@ under `homelab-recovery/diagnostics/<run-id>-<attempt>/`. On failure the runner
 also tries to save the latest enrollment status, node inventory and guest service
 journals there. These files survive trial cleanup. Delete them after diagnosis.
 A hard stop can prevent final collection. If the entire workflow stops,
-run `bash scripts/cleanup-trial.sh RUN_ID-ATTEMPT` with the same Cloudflare
+run `bash tests/live/cleanup.sh RUN_ID-ATTEMPT` with the same Cloudflare
 credentials, account ID, zone ID and DOMAIN. Check Drive and R2 separately.
 
 Open `https://enroll.skaria.cloud/status` as `lab`. Derive the read-only password
