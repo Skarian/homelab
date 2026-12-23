@@ -16,6 +16,9 @@ jq -se -f config/validate-hosts.jq <<< '{"first":{"generation":2,"replace_genera
 for invalid in '{}' '{"generation":0}' '{"generation":1.5}' '{"generation":3,"replace_generation":1}' '{"generation":1,"guests":[]}'; do
   if jq -se -f config/validate-hosts.jq <<< "{\"first\":$invalid}"; then exit 1; fi
 done
+for guests in '{"api":{"app":"probe"}}' '{"probe":{"app":"web"}}' '{"probe":{"app":"probe","data_disk":{"datastore":"local","size_gb":1}}}'; do
+  if jq -se -f config/validate-hosts.jq <<< "{\"first\":{\"generation\":1,\"guests\":$guests}}"; then exit 1; fi
+done
 export tmp HOMELAB_WORKDIR=$tmp GITHUB_STEP_SUMMARY=$tmp/summary ENROLL_URL=https://example.invalid DEPLOY_TOKEN=fake
 export CLOUDFLARE_API_TOKEN=fake CLOUDFLARE_ZONE_ID=fake
 git() { echo test-commit; }
@@ -201,8 +204,9 @@ done
   test "$(wc -l < plans)" = 2
   jq '.first.guests.api.app="probe-stopped"' hosts.json > invalid-role.json
   : > plans
-  HOSTS_FILE=$tmp/invalid-role.json GITHUB_EVENT_NAME=push bash deploy/hosts.sh
-  test "$(wc -l < plans)" = 2
+  if HOSTS_FILE=$tmp/invalid-role.json GITHUB_EVENT_NAME=push bash deploy/hosts.sh 2> refusal; then exit 1; fi
+  grep -F 'Reserve the probe guest' refusal
+  test ! -s plans
   touch platform
   git add platform
   git -c user.name=test -c user.email=test@example.invalid commit -qm platform

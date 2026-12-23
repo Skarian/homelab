@@ -53,13 +53,13 @@ save() {
   if [[ -n ${TEST_HOST:-} ]]; then echo "$key" >> "$work/test-exports"; fi
 }
 
+desired=${HOSTS_FILE:-$repo/hosts.json}
+jq -se -f "$repo/config/validate-hosts.jq" "$desired" >/dev/null
 progress "Reading enrolled hosts and exporting enrollment records"
 enroll hosts > "$work/records.json"
 enroll export > "$work/enroll-export.json"
 save "enroll/$(date -u +%Y%m%dT%H%M%SZ).json" "$work/enroll-export.json"
 jq -e .open "$work/records.json" > /dev/null || echo "Enrollment is closed until restored records are confirmed." >> "$report"
-desired=${HOSTS_FILE:-$repo/hosts.json}
-jq -se -f "$repo/config/validate-hosts.jq" "$desired" >/dev/null
 jq -r --slurpfile desired "$desired" -f "$repo/deploy/order-hosts.jq" \
   "$work/records.json" > "$work/hosts.tsv"
 if [[ ! -s $work/hosts.tsv ]]; then echo "No enrolled hosts; nothing to deploy." >> "$report"; exit 0; fi
@@ -144,14 +144,13 @@ deploy_node() (
 
 unaffected() {
   local previous
-  [[ ${GITHUB_EVENT_NAME:-} == push ]] || return 1
+  [[ ${GITHUB_EVENT_NAME:-} == push && $role == - ]] || return 1
   previous=$(jq -er --arg name "$name" '.hosts[$name] |
     select(.state == "verified" and .deployment.stage == "Verified" and .deployment.commit == .verified_commit) |
     .verified_commit' "$work/records.json") || return 1
   bash "$repo/deploy/changed-services.sh" "$previous" |
     jq -e --arg name "$name" --slurpfile desired "$desired" '
       [$desired[0][$name].guests[]?.app] as $apps |
-      all($apps[]; . != "probe" and . != "probe-stopped") and
       all(.[]; . as $app | ($apps | index($app)) == null)' >/dev/null
 }
 
