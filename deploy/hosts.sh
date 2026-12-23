@@ -60,20 +60,7 @@ save "enroll/$(date -u +%Y%m%dT%H%M%SZ).json" "$work/enroll-export.json"
 jq -e .open "$work/records.json" > /dev/null || echo "Enrollment is closed until restored records are confirmed." >> "$report"
 desired=${HOSTS_FILE:-$repo/hosts.json}
 jq -se -f "$repo/config/validate-hosts.jq" "$desired" >/dev/null
-jq -r --slurpfile desired "$desired" '
-  $desired[0] as $d | .hosts as $hosts |
-  [$d | to_entries[] | select(.value.guests.probe.app == "probe") | .key] as $owners |
-  [$d | to_entries[] | select(.value.guests.probe.app == "probe-stopped") | .key] as $stopped |
-  [$hosts | to_entries[] | select(.value.address and .value.name == .key and
-    $d[.key].generation == .value.generation) | .key] as $ready |
-  if ($stopped | length) > 0 and $d[$owners[0] // ""].initialize_backup
-    then error("A moved probe must restore its backup")
-  elif any($hosts | to_entries[]; .key as $k | .value.backup and ($owners + $stopped | index($k)) == null)
-    then error("Declare the previous probe as probe-stopped")
-  elif ($stopped | length) > 0 and (($stopped + $owners) - $ready | length) > 0
-    then error("Both sides of a probe move must be enrolled")
-  else ($ready | sort_by(. == $owners[0]))[] as $name |
-    [$name, $hosts[$name].address, $d[$name].guests.probe.app // "-"] | @tsv end' \
+jq -r --slurpfile desired "$desired" -f "$repo/deploy/order-hosts.jq" \
   "$work/records.json" > "$work/hosts.tsv"
 if [[ ! -s $work/hosts.tsv ]]; then echo "No enrolled hosts; nothing to deploy." >> "$report"; exit 0; fi
 

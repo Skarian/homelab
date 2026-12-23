@@ -4,7 +4,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{deploy,guests,backups,config,enroll/node_modules/.bin}
 cp config/validate-hosts.jq "$tmp/config/"
-cp deploy/{hosts,progress,wait-dns}.sh "$tmp/deploy/"
+cp deploy/order-hosts.jq deploy/{hosts,progress,wait-dns}.sh "$tmp/deploy/"
 cp guests/ssh.sh "$tmp/guests/"
 cp backups/compose.sh "$tmp/backups/"
 cd "$tmp"
@@ -81,6 +81,20 @@ echo '{"first":{"generation":1,"guests":{"probe":{"app":"probe"}}},"second":{"ge
 if bash deploy/hosts.sh; then exit 1; fi
 test "$(wc -l < plans)" = 2
 echo '{"second":{"generation":1,"guests":{"probe":{"app":"probe"}}},"first":{"generation":1,"guests":{"probe":{"app":"probe-stopped"}}}}' > hosts.json
+reject_move() {
+  jq "$1" hosts.json > move.json
+  if HOSTS_FILE=$tmp/move.json bash deploy/hosts.sh 2> refusal; then exit 1; fi
+  grep -F "$2" refusal
+  test "$(wc -l < plans)" = 2
+}
+reject_move '.second.initialize_backup=true' 'A moved probe must restore its backup'
+reject_move '.first.generation=2' 'Both sides of a probe move must be enrolled'
+reject_move '.second.generation=2' 'Both sides of a probe move must be enrolled'
+jq '.first.backup=true' records.json.in > previous.json
+mv previous.json records.json.in
+reject_move 'del(.first)' 'Declare the previous probe as probe-stopped'
+jq 'del(.first.backup)' records.json.in > previous.json
+mv previous.json records.json.in
 if bash deploy/hosts.sh; then exit 1; fi
 test "$(wc -l < plans)" = 3
 tail -1 plans | grep probe-stopped
@@ -97,6 +111,20 @@ grep -F app.probe. dns
 test "$(wc -l < lookups)" = 3
 if grep -F app.probe. pinned; then exit 1; fi
 tail -1 verified | grep /verified/second
+
+jq '{first:.second,second:.first}' hosts.json > rollback.json
+: > plans
+HOSTS_FILE=$tmp/rollback.json existing='{"id":"owned","comment":"app.probe.lab.test"}' bash deploy/hosts.sh
+test "$(wc -l < plans)" = 2
+head -1 plans | grep -F 'production/second/terraform.tfstate {"probe":{"app":"probe-stopped"}}'
+tail -1 plans | grep -F 'production/first/terraform.tfstate {"probe":{"app":"probe"}}'
+
+jq 'del(.second)' hosts.json > retire.json
+: > plans
+HOSTS_FILE=$tmp/retire.json bash deploy/hosts.sh
+test "$(wc -l < plans)" = 1
+grep -F 'production/first/terraform.tfstate {"probe":{"app":"probe-stopped"}}' plans
+
 dig() { echo 'app.probe.lab.test. 59 IN A 127.0.0.2'; }
 : > lookups
 bash deploy/wait-dns.sh app.probe.lab.test 127.0.0.1 0
