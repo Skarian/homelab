@@ -149,7 +149,7 @@ verify_test_guest() {
     pve_token "$TEST_HOST"
     SSL_CERT_FILE=$work/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
   )
-  version=$(sed -n 's/^ *app_version: //p' config/services/probe/app.yml)
+  version=$(sed -n 's/^ *app_version: //p' "$HOMELAB_SERVICES/probe/app.yml")
   if [[ $1 == 1 ]]; then
     progress "Backing up the running Compose stack to the trial Drive repository"
     web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $record > /www/index.html'"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export HOMELAB_SERVICES=$PWD/tests/services
 source tests/live/replacement.sh
 
 cleanup_trial() {
