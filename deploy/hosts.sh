@@ -103,16 +103,21 @@ deploy_node() (
   export TF_VAR_guests
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
-  generation=$(jq -r --arg h "$node" '.hosts[$h].generation' "$records")
-  token=$(printf '%s' "$DEPLOY_TOKEN:backup:$node:$generation" | sha256sum | cut -d' ' -f1)
-  jq --arg token "$token" --arg path "${TEST_HOST:-homelab}/probe" --arg node "$node" --slurpfile desired "$desired" '
-    .hosts[$node] | {
-      backup_url: (env.ENROLL_URL + "/backup/" + $node), backup_token: $token,
-      initialize_backup: ($desired[0][$node].initialize_backup == true and .generation == 1 and .state == "joined"),
-      backup_repository: ("rclone:gdrive:" + $path), backup_password: env.RESTIC_PASSWORD, rclone_config: env.RCLONE_DRIVE_CONFIG
-    }' "$records" > "$work/backup.json"
+  args=()
+  if [[ $role == probe ]]; then
+    generation=$(jq -r --arg h "$node" '.hosts[$h].generation' "$records")
+    token=$(printf '%s' "$DEPLOY_TOKEN:backup:$node:$generation" | sha256sum | cut -d' ' -f1)
+    jq --arg token "$token" --arg path "${TEST_HOST:-homelab}/probe" --arg node "$node" --slurpfile desired "$desired" '
+      .hosts[$node] | {
+        backup_url: (env.ENROLL_URL + "/backup/" + $node), backup_token: $token,
+        initialize_backup: ($desired[0][$node].initialize_backup == true and .generation == 1 and .state == "joined"),
+        backup_repository: ("rclone:gdrive:" + $path), backup_password: env.RESTIC_PASSWORD, rclone_config: env.RCLONE_DRIVE_CONFIG
+      }' "$records" > "$work/backup.json"
+    args=(-e "@$work/backup.json")
+  fi
+  unset RESTIC_PASSWORD RCLONE_DRIVE_CONFIG
   status=0
-  "$repo/deploy/node.sh" -e "@$work/backup.json" || status=$?
+  "$repo/deploy/node.sh" "${args[@]}" || status=$?
   failed_stage=$(cat "$work/stage")
   if (( status )); then
     log_event "Deployment failed at $failed_stage (exit $status)"
