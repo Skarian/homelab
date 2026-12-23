@@ -16,6 +16,7 @@ on:
       - "!deploy/order-hosts.jq"
       - "!deploy/wait-dns.sh"
       - "!tests/deploy-hosts.sh"
+      - "!tests/validate-plan.sh"
       - "!proxmox/**/*.md"
       - "!tests/**/*.md"
       - "!tests/installer/**"
