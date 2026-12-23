@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 work=${HOMELAB_WORKDIR:?}
+source enroll/test/qemu.sh
 trial_api() { curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
+expect_old_nic_refused() {
+  local code
+  code=$(curl -sS -o "$work/refusal" -w '%{http_code}' --data-binary "@$work/replay.json" "$ENROLL_URL/ready")
+  test "$code" = 409
+  grep -Fx 'no eligible install' "$work/refusal"
+}
 boot_test_host() {
-  local run failure stage='waiting for USB' previous='' saved=''
+  local run failure stage='waiting for USB' previous='' saved='' vm=$work/boot-$1
   if [[ $1 == 1 ]]; then
     progress "Building installer for $TEST_HOST at $ENROLL_URL"
-    enroll/build-iso.sh "$work/test.iso" "$ENROLL_URL/answer"
+    prepare_test_installer
+    "$work/build/build-iso.sh" "$work/test.iso" "$ENROLL_URL/answer" --code
   fi
   progress "Waiting for the Worker and opening enrollment"
   until curl -sS -o /dev/null "$ENROLL_URL/hosts"; do sleep 5; done
@@ -14,6 +22,8 @@ boot_test_host() {
   password=$(printf '%s' "$DEPLOY_TOKEN:status" | sha256sum | cut -d' ' -f1)
   if [[ $1 == 1 ]]; then trial_api open -X POST; fi
   progress "Enrollment open, starting QEMU as $(id -u):$(id -g)"
+  mkdir "$vm"
+  : > "$vm/serial"
   truncate -s 64G "$work/os-$1.raw"
   cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$work/vars.fd"
   sudo setfacl -m "u:$(id -u):rw" /dev/kvm
@@ -25,8 +35,17 @@ boot_test_host() {
     -device qemu-xhci -drive if=none,id=usb,format=raw,readonly=on,file="$work/test.iso" \
     -device usb-storage,drive=usb \
     -netdev user,id=net,hostfwd=tcp:127.0.0.1:2221-:22,hostfwd=tcp:127.0.0.1:18006-:8006 \
-    -device virtio-net-pci,netdev=net,mac=52:54:00:12:34:5$1,romfile= &
+    -device virtio-net-pci,netdev=net,mac=52:54:00:12:34:5$1,romfile= \
+    -serial file:"$vm/serial" -qmp unix:"$vm/qmp",server,nowait &
   vm_pid=$!
+  echo "$vm_pid" > "$vm/pid"
+  console_wait "$vm" 'Installer code'
+  if [[ $1 == 2 ]]; then expect_old_nic_refused; fi
+  enter_code "boot-$1"
+  grep -aFx "iso-test:Host $TEST_HOST, generation $1" <(tr -d '\r' < "$vm/serial")
+  grep -aF '/dev/vda (65536 MiB)' "$vm/serial"
+  send_keys "boot-$1" erase
+  console_wait "$vm" Authorized
   while kill -0 "$vm_pid" 2>/dev/null; do
     trial_api hosts |
       jq --arg host "$TEST_HOST" --argjson g "$1" '.hosts[$host] | if .generation == $g then {state, phase, last_seen, retry, dispatch_failed, run: (.run // .deployment.run)} else null end' > "$work/enrollment.log"
@@ -90,22 +109,12 @@ replace_test_host() {
   trial_api hosts | jq -e --arg h "$TEST_HOST" '.open == false and .hosts[$h].state == "verified"'
   trial_api open -X POST
   jq --arg k "host:$TEST_HOST" '{network_interfaces:[{mac:.[$k].macs[0]}]}' "$work/restored.json" > "$work/replay.json"
-  expect_refusal() {
-    local code deadline=$((SECONDS+60))
-    while true; do
-      code=$(curl -sS --max-time 15 -o "$work/refusal" -w '%{http_code}' -H "Authorization: Bearer $USB_TOKEN" --data-binary "@$work/replay.json" "$ENROLL_URL/answer")
-      if [[ $code == "$1" ]]; then grep -F "$2" "$work/refusal"; return; fi
-      [[ $code == 409 && $SECONDS -lt $deadline ]] && grep -Fq 'generation already served' "$work/refusal" || return 1
-      sleep 2
-    done
-  }
-  expect_refusal 409 'generation already served'
+  expect_old_nic_refused
   progress "Replay refused. Authorizing generation 2 on a blank disk with a new NIC"
   jq '.vars.HOSTS |= (fromjson | .[].generation=2 | .[].replace_generation=1 | tojson)' "$work/wrangler.json" > "$work/reinstall.json"
   publish "$work/reinstall.json"
-  expect_refusal 403 'replacement requires new network cards'
   boot_test_host 2
-  expect_refusal 403 'retired network card'
+  expect_old_nic_refused
   trial_api hosts | jq -e --arg h "$TEST_HOST" '.hosts[$h]' > "$work/replacement.json"
   jq -e '.macs == ["52:54:00:12:34:52"] and .retired_macs == ["52:54:00:12:34:51"]' "$work/replacement.json"
   progress "Full recovery took $((SECONDS-start)) seconds. Verified Drive record $TEST_HOST"
