@@ -52,7 +52,7 @@ Only live tests run until you set the **repository** variable `LAB_ENABLED=true`
 after configuring physical lab credentials. This enables deployments on merges
 and dispatches without `live_test`. The test uses the shared provider
 credentials and an ephemeral `tag:homelab-test` host. The run ID and attempt identify its Worker and hostname. Each trial gets a new
-store, recovery key, USB token and derived deployment token. The first runner
+store, recovery key, rotating installer-code seed and derived deployment token. The first runner
 hosts QEMU outside the tailnet. On enrollment the Worker uses the hosting job's
 temporary GitHub token to dispatch a second run on main with the trial ID.
 Follow the deployment link in the hosting job. The first deployment runner

@@ -17,53 +17,13 @@ until api hosts >/dev/null; do sleep 1; done
 api import -d '{}'
 tail -f "$work/worker.log" | grep --line-buffered -v '^\s*$' &
 
-mkdir -p "$work/build/src"
-cp build-iso.sh "$work/build/"
-cp src/{select-disk,fetch-answer}.sh "$work/build/src/"
-sed '/^report()/r test/console.sh' src/authorize.sh > "$work/build/src/authorize.sh"
+source test/qemu.sh
+prepare_test_installer
 cert=$work/build/src/test-ca.pem
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" -out "$cert" \
   -subj /CN=installer-test -addext subjectAltName=IP:10.0.2.2
 socat "OPENSSL-LISTEN:8788,bind=127.0.0.1,reuseaddr,fork,cert=$cert,key=$work/key.pem,verify=0" TCP:127.0.0.1:8787 &
 (umask 077; "$work/build/build-iso.sh" "$work/enroll.iso" https://10.0.2.2:8788/answer --code)
-
-console_wait() {
-  local serial=$1/serial expected=$2 pid
-  pid=$(cat "$1/pid")
-  echo "Waiting for $1 console: $expected"
-  until grep -aFq "iso-test:$expected" "$serial"; do
-    kill -0 "$pid"
-    if grep -aFq 'iso-test:failed' "$serial" || (( $(date +%s) - $(stat -c %Y "$serial") >= 300 )); then
-      echo "Console failed or stalled waiting for $expected" >&2
-      tail -c 512 "$serial" >&2
-      return 1
-    fi
-    sleep 1
-  done
-}
-
-send_keys() {
-  local vm=$work/$1
-  python3 - "$vm/qmp" "$2" <<'PY'
-import json, socket, sys
-with socket.socket(socket.AF_UNIX) as monitor:
-    monitor.settimeout(300)
-    monitor.connect(sys.argv[1])
-    stream = monitor.makefile('rb')
-    def execute(command, **args):
-        monitor.sendall(json.dumps(dict(execute=command, arguments=args)).encode() + b'\n')
-        while 'event' in (reply := json.loads(stream.readline())):
-            pass
-        if 'return' not in reply:
-            raise RuntimeError(reply)
-    assert 'QMP' in json.loads(stream.readline())
-    execute('qmp_capabilities')
-    execute('input-send-event', events=[
-        dict(type='key', data=dict(down=down, key=dict(type='qcode', data=key)))
-        for key in [*sys.argv[2], 'ret'] for down in (True, False)
-    ])
-PY
-}
 
 boot() {
   local vm=$work/$1 lease=${4:-10.0.2.15}
@@ -107,8 +67,7 @@ boot enroll-test 2221 52:54:00:00:00:11
 console_wait "$work/enroll-test" 'Waiting for enrollment authorization'
 api open -X POST
 console_wait "$work/enroll-test" 'Installer code'
-send_keys enroll-test ''
-console_wait "$work/enroll-test" Cancelled
+send_keys enroll-test '' Cancelled
 kill "$(cat "$work/enroll-test/pid")"
 wait "$(cat "$work/enroll-test/pid")" || true
 api hosts | jq -e '.hosts == {}'
@@ -122,18 +81,14 @@ invalid=$(node --input-type=module -e '
   let token = "000000"
   while (otp.validate({token, window: 10}) !== null) token = String(Number(token) + 1).padStart(6, "0")
   console.log(token)' "$seed")
-send_keys enroll-test "$invalid"
-console_wait "$work/enroll-test" 'Invalid or used code'
+send_keys enroll-test "$invalid" 'Invalid or used code'
 api hosts | jq -e '.hosts == {}'
 echo 'PASS: invalid code did not claim the host'
-code=$(node --input-type=module -e 'import { TOTP } from "otpauth"; console.log(new TOTP({secret:process.argv[1]}).generate())' "$seed")
-send_keys enroll-test "$code"
-console_wait "$work/enroll-test" 'Type erase'
+enter_code enroll-test
 grep -F 'Host enroll-test, generation 1' "$work/enroll-test/serial"
 grep -F '16384 MiB' "$work/enroll-test/serial"
 api hosts | jq -e '.hosts == {}'
-send_keys enroll-test erase
-console_wait "$work/enroll-test" Authorized
+send_keys enroll-test erase Authorized
 echo '::group::Discover a machine with no predeclared hardware identifiers'
 api hosts | jq -e '.hosts["enroll-test"].macs == ["52:54:00:00:00:11"]'
 echo 'PASS: enroll-test claimed using automatically reported NIC identity'

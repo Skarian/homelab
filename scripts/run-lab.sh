@@ -7,7 +7,7 @@ export HOMELAB_WORKDIR=$work HOSTS_FILE=$PWD/hosts.json
 export DOMAIN=${DOMAIN:-skaria.cloud}
 export ENROLL_URL=https://enroll.$DOMAIN
 worker=homelab-enroll tag=tag:homelab
-unset TEST_HOST TF_DIR
+unset TEST_HOST TF_DIR seed usb_hash
 wrangler() { enroll/node_modules/.bin/wrangler "$@"; }
 source scripts/progress.sh
 progress "Preparing ${GITHUB_SHA:-local}"
@@ -92,8 +92,11 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
   fi
   ssh-keygen -q -t ed25519 -N '' -f "$work/recovery"
   RECOVERY_SSH_KEY=$(cat "$work/recovery.pub")
-  USB_TOKEN=$(openssl rand -hex 32)
-  export USB_TOKEN DISPATCH_TOKEN=$GH_TOKEN TRIAL=$trial
+  seed=$(openssl rand 20 | base32)
+  echo "::add-mask::$seed"
+  export DISPATCH_TOKEN=$GH_TOKEN TRIAL=$trial
+else
+  usb_hash=$(printf %s "${USB_TOKEN:?}" | sha256sum | cut -d' ' -f1)
 fi
 
 jq -se -f config/validate-hosts.jq "$HOSTS_FILE" >/dev/null
@@ -104,10 +107,11 @@ jq --arg name "$worker" --arg tag "$tag" \
   .name=$name | .routes[0].pattern=(env.ENROLL_URL | sub("^https://"; "")) |
   .vars += {PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
             TAILSCALE_TAG:$tag, GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' enroll/wrangler.jsonc > "$work/wrangler.json"
-jq -n --arg hash "$(printf %s "$USB_TOKEN" | sha256sum | cut -d" " -f1)" '
-  {USB_TOKEN_SHA256:$hash, DEPLOY_TOKEN:env.DEPLOY_TOKEN, TAILSCALE_CLIENT_ID:env.TAILSCALE_CLIENT_ID,
+INSTALL_TOTP=${seed:-} USB_TOKEN_SHA256=${usb_hash:-} jq -n '
+  {USB_TOKEN_SHA256:env.USB_TOKEN_SHA256, INSTALL_TOTP:env.INSTALL_TOTP,
+   DEPLOY_TOKEN:env.DEPLOY_TOKEN, TAILSCALE_CLIENT_ID:env.TAILSCALE_CLIENT_ID,
    TAILSCALE_CLIENT_SECRET:env.TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN:env.DISPATCH_TOKEN} |
-  with_entries(select(.value != null))' > "$work/secrets.json"
+  with_entries(select(.value != null and .value != ""))' > "$work/secrets.json"
 progress "Publishing $worker for ${GITHUB_SHA:-local}"
 publish() { wrangler deploy --config "$1" --secrets-file "$work/secrets.json"; }
 publish "$work/wrangler.json"
