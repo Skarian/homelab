@@ -71,7 +71,7 @@ fi
 
 export HOSTS_FILE=$PWD/hosts.json ENROLL_URL=https://enroll.$DOMAIN
 worker=homelab-enroll tag=tag:homelab
-[[ ${INSTALLER_OTP:-} =~ ^(otpauth://totp/[^?]+[?]secret=)?([A-Za-z2-7]{32})$ ]] || {
+[[ ${INSTALLER_OTP:-} =~ ^(otpauth://totp/[^?]*[?]secret=)?([A-Za-z2-7]{32})$ ]] || {
   echo 'Expected a 32-character Base32 installer seed or its default TOTP URI' >&2
   exit 1
 }

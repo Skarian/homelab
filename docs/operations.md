@@ -100,7 +100,7 @@ curl -fsS -X POST -H "Authorization: Bearer $(op read op://skaria.cloud/deploy-t
 
 In the dedicated vault, use a Login named `installer` with a one-time password
 field named `otp`. Use a random 20-byte Base32 secret (32 characters) in
-`otpauth://totp/Homelab?secret=<seed>`. Keep the default six digits and 30 seconds.
+`otpauth://totp/Homelab?secret=<seed>` without extra parameters. Keep the default six digits and 30 seconds.
 After rotation, run **Actions ? Deploy ? Run workflow** on `main` with default
 inputs and verify publication. Keep old password-bearing images private.
 
@@ -172,7 +172,7 @@ repository still stops initialization. Omit the flag for restores and moves.
 Boot the USB before or after merging the declaration. Choose automated installation.
 When prompted, enter the current installer code. Check the host, generation and
 disk before typing `erase`. Enter alone cancels. Confirmation expires after ten
-minutes. After five consecutive bad codes, reopen enrollment and reboot the USB.
+minutes. Five consecutive bad codes across all clients lock enrollment. Reopen it and reboot the USB.
 If the final response is lost, check the enrollment record before retrying.
 
 The host installs, reboots from its

@@ -240,7 +240,7 @@ SH
   }
   current=$(jq -n --arg rev "$PUSH_BASE" '{worker_commit:$rev}')
   check_worker "$current" "Keeping enrollment Worker"
-  GITHUB_EVENT_NAME=workflow_dispatch check_worker "$current" "Publishing homelab-enroll"
+  INSTALLER_OTP=${INSTALLER_OTP##*=} GITHUB_EVENT_NAME=workflow_dispatch check_worker "$current" "Publishing homelab-enroll"
   PUSH_BASE=$(printf '%040d' 0) check_worker "$current" "Publishing homelab-enroll"
   unrelated=$(git -c user.name=test -c user.email=test@example.invalid commit-tree HEAD^{tree} -m unrelated)
   for reply in offline '{}' '{"worker_commit":""}' "{\"worker_commit\":\"$base\"}" "{\"worker_commit\":\"$unrelated\"}"; do

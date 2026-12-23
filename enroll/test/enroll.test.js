@@ -126,6 +126,7 @@ test('missing or restored records keep installs closed until a person opens enro
 
 test('an install grant, usable MAC and explicit generation are required to claim a name', async () => {
   expect((await answer(a, 'wrong')).status).toBe(401)
+  expect((await authorize('wrong', 'not-a-mac')).status).toBe(409)
   for (const mac of ['', 'not-a-mac', '00:00:00:00:00:00', 'ff:ff:ff:ff:ff:ff']) {
     expect((await refusal(mac)).status).toBe(422)
   }
