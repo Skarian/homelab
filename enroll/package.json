@@ -15,5 +15,8 @@
   "allowScripts": {
     "workerd@1.20261207.1": true,
     "esbuild@0.28.2": true
+  },
+  "dependencies": {
+    "otpauth": "9.6.0"
   }
 }

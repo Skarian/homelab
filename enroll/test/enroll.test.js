@@ -1,6 +1,7 @@
 import { env, exports } from 'cloudflare:workers'
 import { runInDurableObject } from 'cloudflare:test'
 import { beforeEach, expect, test } from 'vitest'
+import { TOTP } from 'otpauth'
 import hosts from './hosts.json' with { type: 'json' }
 
 const call = (method, path, token, body) => exports.default.fetch(`http://enroll.test${path}`, {
@@ -18,9 +19,76 @@ const keys = (nonce, host_keys = 'ssh-ed25519 AAAAHOST root@enroll-test\n') =>
   call('POST', '/enroll/keys', nonce, { host_keys, ca: 'CA', disks: [] })
 
 beforeEach(async () => {
+  await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
+    store => {
+      delete store.env.INSTALL_TOTP
+      store.kv.delete('code')
+    })
   await declare(hosts)
   await deploy('POST', '/import', {})
   await deploy('POST', '/open')
+})
+
+const seed = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+const enableCodes = () => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
+  store => { store.env.INSTALL_TOTP = seed })
+const authorize = (code, mac = a) =>
+  call('POST', '/authorize', code, { network_interfaces: [{ mac }] })
+
+test('boot before Git reveals only readiness and cannot use up attempts', async () => {
+  await enableCodes()
+  const ready = () => call('POST', '/ready', '', { network_interfaces: [{ mac: a }] })
+  await declare({})
+  expect((await ready()).status).toBe(409)
+  const code = new TOTP({ secret: seed }).generate()
+  for (let i = 0; i < 6; i++) expect((await authorize(code)).status).toBe(409)
+  await declare(hosts)
+  expect(await (await ready()).text()).toBe('ready')
+  const grant = await (await authorize(code)).json()
+  expect((await answer(a, grant.token)).status).toBe(200)
+  expect((await ready()).status).toBe(409)
+})
+
+test('one code previews a target without claiming it and permits one matching install', async () => {
+  await enableCodes()
+  expect((await answer()).status).toBe(401)
+  const code = new TOTP({ secret: seed }).generate()
+  const replies = await Promise.all([authorize(code), authorize(code)])
+  expect(replies.map(r => r.status).sort()).toEqual([200, 401])
+  const grant = await replies.find(r => r.ok).json()
+  expect(grant).toMatchObject({ name: 'enroll-test', generation: 1 })
+  expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual({})
+  expect((await answer(b, grant.token)).status).toBe(409)
+  await declare({ 'enroll-test': { generation: 2 } })
+  expect((await answer(a, grant.token)).status).toBe(409)
+  await declare(hosts)
+  const results = await Promise.all([answer(a, grant.token), answer(a, grant.token)])
+  expect(results.map(r => r.status).sort()).toEqual([200, 401])
+})
+
+test('failed codes share a limit across machines without claiming the host', async () => {
+  await enableCodes()
+  for (let i = 0; i < 5; i++) expect((await authorize('wrong')).status).toBe(401)
+  expect((await authorize(new TOTP({ secret: seed }).generate(), b)).status).toBe(429)
+  expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual({})
+  expect((await call('POST', '/open', 'wrong')).status).toBe(401)
+  expect((await authorize('wrong')).status).toBe(429)
+  expect((await deploy('POST', '/open')).status).toBe(200)
+  expect((await authorize(new TOTP({ secret: seed }).generate())).status).toBe(200)
+})
+
+test('an expired or restored grant cannot install and importing older records cannot reset replay protection', async () => {
+  await enableCodes()
+  const code = new TOTP({ secret: seed }).generate()
+  const { token } = await (await authorize(code)).json()
+  expect(await (await deploy('GET', '/export')).json()).not.toHaveProperty('grant')
+  await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
+    store => store.kv.put('grant', { ...store.kv.get('grant'), until: 0 }))
+  expect((await answer(a, token)).status).toBe(401)
+  await deploy('POST', '/import', { code: { counter: 1 } })
+  await deploy('POST', '/open')
+  expect((await authorize(code)).status).toBe(401)
+  expect((await answer(a, token)).status).toBe(401)
 })
 
 test('missing or restored records keep installs closed until a person opens enrollment', async () => {
