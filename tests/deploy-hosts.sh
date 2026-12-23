@@ -2,9 +2,11 @@
 set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp"/{scripts,config,enroll/node_modules/.bin}
+mkdir -p "$tmp"/{deploy,guests,backups,config,enroll/node_modules/.bin}
 cp config/validate-hosts.jq "$tmp/config/"
-cp scripts/{deploy-lab,progress,wait-dns,backup-compose,guest-ssh}.sh "$tmp/scripts/"
+cp deploy/{hosts,progress,wait-dns}.sh "$tmp/deploy/"
+cp guests/ssh.sh "$tmp/guests/"
+cp backups/compose.sh "$tmp/backups/"
 cd "$tmp"
 jq -se -f config/validate-hosts.jq <<< '{"first":{"generation":2,"replace_generation":1}}'
 for invalid in '{}' '{"generation":0}' '{"generation":1.5}' '{"generation":3,"replace_generation":1}' '{"generation":1,"guests":[]}'; do
@@ -46,17 +48,17 @@ ssh() {
 }
 export -f git terraform curl getent dig sudo ssh
 ln -s /bin/true enroll/node_modules/.bin/wrangler
-cat > scripts/deploy.sh <<'EOF'
+cat > deploy/node.sh <<'EOF'
 #!/usr/bin/env bash
 grep -Fxq "127.0.0.1 $HOMELAB_NODE.skaria.cloud" "$tmp/pinned" || exit 1
 echo "$TF_CLI_ARGS_init $TF_VAR_guests" >> "$tmp/plans"
 touch "$HOMELAB_WORKDIR/guests.tsv"
 [[ $HOMELAB_NODE == second || ${success:-} == true ]]
 EOF
-chmod +x scripts/deploy.sh
+chmod +x deploy/node.sh
 echo '{"first":{"name":"first","generation":1},"second":{"name":"second","generation":1}}' > records.json.in
 echo '{"first":{"generation":1},"second":{"generation":1,"guests":{"web":{"app":"web"}}}}' > hosts.json
-if bash scripts/deploy-lab.sh; then exit 1; fi
+if bash deploy/hosts.sh; then exit 1; fi
 grep -Fx -- '-backend-config=key=production/first/terraform.tfstate {}' plans
 grep -Fx -- '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}' plans
 grep -F '"hosts":["first"]' events | grep 'first failed at'
@@ -64,18 +66,18 @@ grep -F 'first failed at' stage
 test "$(wc -l < verified)" = 1
 grep -q '/verified/second' verified
 echo '{"first":{"generation":1,"guests":{"probe":{"app":"probe"}}},"second":{"generation":1,"guests":{"probe":{"app":"probe"}}}}' > hosts.json
-if bash scripts/deploy-lab.sh; then exit 1; fi
+if bash deploy/hosts.sh; then exit 1; fi
 test "$(wc -l < plans)" = 2
 echo '{"second":{"generation":1,"guests":{"probe":{"app":"probe"}}},"first":{"generation":1,"guests":{"probe":{"app":"probe-stopped"}}}}' > hosts.json
-if bash scripts/deploy-lab.sh; then exit 1; fi
+if bash deploy/hosts.sh; then exit 1; fi
 test "$(wc -l < plans)" = 3
 tail -1 plans | grep probe-stopped
 grep 'Skipping second' summary
 if grep -F app.probe. dns; then exit 1; fi
 export success=true
-if existing='{"id":"manual"}' bash scripts/deploy-lab.sh; then exit 1; fi
+if existing='{"id":"manual"}' bash deploy/hosts.sh; then exit 1; fi
 if grep -F app.probe. dns; then exit 1; fi
-existing='{"id":"owned","comment":"app.probe.skaria.cloud"}' bash scripts/deploy-lab.sh > deploy.log
+existing='{"id":"owned","comment":"app.probe.skaria.cloud"}' bash deploy/hosts.sh > deploy.log
 grep 'remaining cache 240s' deploy.log
 grep -F 'dns_records/owned -X PUT' dns
 grep -F app.probe. dns
@@ -84,35 +86,35 @@ if grep -F app.probe. pinned; then exit 1; fi
 tail -1 verified | grep /verified/second
 dig() { echo 'app.probe.skaria.cloud. 59 IN A 127.0.0.2'; }
 : > lookups
-bash scripts/wait-dns.sh app.probe.skaria.cloud 127.0.0.1 0
+bash deploy/wait-dns.sh app.probe.skaria.cloud 127.0.0.1 0
 
 echo '{"second":{"generation":1,"alias":"delphi","guests":{"web":{"app":"web"}}}}' > hosts.json
-bash scripts/deploy-lab.sh
+bash deploy/hosts.sh
 grep -F 'dns_records -X POST' dns | grep -F 'delphi.skaria.cloud'
 export aliases='[{"id":"ours","name":"delphi.skaria.cloud","content":"second.skaria.cloud","comment":"homelab-second","type":"CNAME"}]'
 sed -i s/delphi/ithaca/ hosts.json
-bash scripts/deploy-lab.sh
+bash deploy/hosts.sh
 grep -F 'dns_records/ours -X PUT' dns | grep -F 'ithaca.skaria.cloud'
 grep -F 'second tailscale set --hostname=ithaca' ssh.log
 tail -1 verified | grep /verified/second
 test "$(tail -2 plans | sort -u)" = '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}'
 if grep -F 'Tailscale reports' summary; then exit 1; fi
-assigned=ithaca-1 bash scripts/deploy-lab.sh
+assigned=ithaca-1 bash deploy/hosts.sh
 grep -F 'Tailscale reports ithaca-1 for second, expected ithaca' summary
 : > verified
-aliases='[{"id":"manual"}]' bash scripts/deploy-lab.sh
+aliases='[{"id":"manual"}]' bash deploy/hosts.sh
 grep -F 'Friendly name update failed for second' summary
 grep /verified/second verified
 if grep -F 'dns_records/manual' dns; then exit 1; fi
 echo '{"second":{"generation":1}}' > hosts.json
-bash scripts/deploy-lab.sh
+bash deploy/hosts.sh
 grep -F 'dns_records/ours -X DELETE' dns
 : > ssh.log
-aliases='[]' bash scripts/deploy-lab.sh
+aliases='[]' bash deploy/hosts.sh
 tail -1 ssh.log | grep -F 'second tailscale set --hostname=second'
 for bad in second 'bad.name' 'bad-' ''; do
   jq -n --arg a "$bad" '{second:{generation:1,alias:$a}}' > hosts.json
-  if bash scripts/deploy-lab.sh; then exit 1; fi
+  if bash deploy/hosts.sh; then exit 1; fi
 done
 
 mkdir -p apps/web
@@ -134,7 +136,7 @@ case "$*" in
 esac
 EOF
 chmod +x ssh
-echo 'echo "$HOMELAB_NODE $*" >> backed-up' > scripts/compose-data.sh
-if bash scripts/backup-compose.sh >backup.log 2>&1; then exit 1; fi
+echo 'echo "$HOMELAB_NODE $*" >> backed-up' > backups/compose-data.sh
+if bash backups/compose.sh >backup.log 2>&1; then exit 1; fi
 grep -Fx 'Backup failed for first.web' backup.log
 grep -Fx 'second backup web' backed-up

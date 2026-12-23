@@ -2,7 +2,7 @@
 set -euo pipefail
 repo=$PWD
 fixture=$repo/tests/proxmox
-source "$repo/scripts/pve-token.sh"
+source "$repo/proxmox/api-token.sh"
 node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 tokens_gone() { node pveum user token list terraform@pve --output-format json | jq -e 'length == 0'; }
 check_app() { node python3 - '"$(homelab-ip probe)"' "$@" < "$repo/tests/check-probe.py"; }
@@ -47,17 +47,17 @@ echo "[127.0.0.1]:$port $(cut -d' ' -f1,2 "$workdir/impostor.pub")" > "$workdir/
 grep 'Host key verification failed' "$workdir/ssh.err"
 echo '::endgroup::'
 
-TF_VAR_guests='{}' "$repo/scripts/deploy.sh"
+TF_VAR_guests='{}' "$repo/deploy/node.sh"
 terraform -chdir="$TF_DIR" output -json guests | jq -e '. == {}'
 
 proxbase cp "$fixture/serial-console.py" trial:pve1:/tmp/serial-console.py
 proxbase ssh trial pve1 -- python3 /tmp/serial-console.py > "$workdir/guest-console.log" 2>&1 &
 console_pid=$!
-"$repo/scripts/deploy.sh" -e app_version=v1
+"$repo/deploy/node.sh" -e app_version=v1
 kill "$console_pid" 2>/dev/null || true
 check_app v1 "persistent-record-$GITHUB_RUN_ID" write
 guest 'systemctl is-enabled homelab-probe && ! command -v docker'
-if guest 'sudo bash -se -- 0' < "$repo/scripts/prepare-guest.sh" 2>"$workdir/switch.log"; then exit 1; fi
+if guest 'sudo bash -se -- 0' < "$repo/guests/prepare.sh" 2>"$workdir/switch.log"; then exit 1; fi
 grep 'Retire the native application' "$workdir/switch.log"
 guest 'systemctl is-active homelab-probe'
 tokens_gone
@@ -77,7 +77,7 @@ echo '::endgroup::'
 }
 
 update() {
-"$repo/scripts/deploy.sh" -e app_version=v2 | tee "$workdir/update.log"
+"$repo/deploy/node.sh" -e app_version=v2 | tee "$workdir/update.log"
 grep -E '^pve1 +: .* changed=0 ' "$workdir/update.log"
 grep 'No changes. Your infrastructure matches the configuration.' "$workdir/update.log"
 check_app v2 "persistent-record-$GITHUB_RUN_ID" read
@@ -98,7 +98,7 @@ jq -n --arg ip "$node_ip" --rawfile key "$workdir/backup-key" \
 
 guest() { ssh -F "$workdir/guest-ssh-config" probe "$@"; }
 reject_restore() {
-  if "$repo/scripts/deploy.sh" -e "@$workdir/backup-vars.json" "$@" > "$workdir/rejected.log" 2>&1; then
+  if "$repo/deploy/node.sh" -e "@$workdir/backup-vars.json" "$@" > "$workdir/rejected.log" 2>&1; then
     echo "Unexpected restore success"; exit 1
   fi
   tail -25 "$workdir/rejected.log"
@@ -108,7 +108,7 @@ reject_restore() {
 
 restore() {
 backup_config
-"$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json" -e initialize_backup=true
+"$repo/deploy/node.sh" -e app_version=v2 -e "@$workdir/backup-vars.json" -e initialize_backup=true
 node 'cp -a /var/lib/homelab-backups/probe /var/lib/homelab-backups/empty'
 guest "echo $GITHUB_RUN_ID > /var/lib/homelab-probe/files/marker"
 guest "sudo systemctl start homelab-backup.service || { sudo journalctl -u homelab-backup --no-pager; exit 1; }"
@@ -131,7 +131,7 @@ python3 -c "import sqlite3; sqlite3.connect('/var/backups/probe.sqlite3').execut
 PARTIAL
 reject_restore -e backup_repository=/tmp/files-only
 guest 'test ! -e /var/lib/homelab-probe/files/partial && echo local > /var/lib/homelab-probe/files/marker'
-"$repo/scripts/deploy.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
+"$repo/deploy/node.sh" -e app_version=v2 -e "@$workdir/backup-vars.json"
 guest "sudo sh -c 'grep -Fx local /var/lib/probe-recovery.*/files/marker'"
 guest "grep -Fx $GITHUB_RUN_ID /var/lib/homelab-probe/files/marker"
 check_app v2 "persistent-record-$GITHUB_RUN_ID" read
@@ -234,7 +234,7 @@ native() {
   local guests
   guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests")
   workspace() { ssh -F "$workdir/guest-ssh-config" factory "sudo -Hu factory sh -ec 'cd /srv/factory && $1'"; }
-  TF_VAR_guests="$guests" "$repo/scripts/deploy.sh"
+  TF_VAR_guests="$guests" "$repo/deploy/node.sh"
   isolation factory
   ssh -F "$workdir/guest-ssh-config" factory 'test -s ~/.ssh/authorized_keys && sudo -Hu factory bash -se' <<'NATIVE'
 mountpoint /srv
@@ -254,13 +254,13 @@ NATIVE
   export RESTIC_REPOSITORY=$workdir/native-backup RESTIC_PASSWORD=test-only
   restic init
   workspace 'tar -cf - work' | restic backup --stdin --stdin-filename work.tar
-  ALLOW_DELETE='proxmox_virtual_environment_vm.debian["factory"]' "$repo/scripts/deploy.sh"
-  TF_VAR_guests="$guests" "$repo/scripts/deploy.sh"
+  ALLOW_DELETE='proxmox_virtual_environment_vm.debian["factory"]' "$repo/deploy/node.sh"
+  TF_VAR_guests="$guests" "$repo/deploy/node.sh"
   isolation factory
   restic dump latest /work.tar | workspace 'test ! -e work && tar -xf -'
   workspace 'test -w work/.marker && sha256sum work/.marker' | cmp "$workdir/expected" -
   echo "PASS: Factory recovered a writable workspace from runner-held Restic after VM replacement"
-  ALLOW_DELETE='proxmox_virtual_environment_vm.debian["factory"]' "$repo/scripts/deploy.sh"
+  ALLOW_DELETE='proxmox_virtual_environment_vm.debian["factory"]' "$repo/deploy/node.sh"
   tokens_gone
 }
 
@@ -276,7 +276,7 @@ check_files() {
 }
 storage=$(node pvesh get /nodes/pve1/storage --output-format json | jq -er '.[] | .storage | select(startswith("data-"))')
 plain=$(jq -nc --arg storage "$storage" '{probe:{app:"probe"},web:{cores:1,datastore:$storage,data_disk:{datastore:"local",size_gb:1}}}')
-TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
+TF_VAR_guests="$plain" "$repo/deploy/node.sh"
 web_id=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)
 node homelab-ip web --with-id | grep "^web $web_id "
 node qm config "$web_id" | grep "^scsi0: $storage:"
@@ -286,44 +286,44 @@ boot=$(on_web cat /proc/sys/kernel/random/boot_id)
 original_key=$(web_key)
 on_web 'test "$(nproc)" = 1 && ! command -v docker'
 stack=$(jq -c '.web.app="web"' <<<"$plain")
-TF_VAR_guests="$stack" TRIAL_PASS=resume "$repo/scripts/deploy.sh"
-if on_web 'sudo bash -se -- 1 native' < "$repo/scripts/prepare-guest.sh" 2>"$workdir/switch.log"; then exit 1; fi
+TF_VAR_guests="$stack" TRIAL_PASS=resume "$repo/deploy/node.sh"
+if on_web 'sudo bash -se -- 1 native' < "$repo/guests/prepare.sh" 2>"$workdir/switch.log"; then exit 1; fi
 grep 'Use a fresh VM' "$workdir/switch.log"
 on_web 'test ! -e /etc/homelab-native'
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" = "$boot"
 on_web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $GITHUB_RUN_ID > /www/index.html'"
 plain=$(jq -c '.web.alias="athens" | .web.os_disk_gb=22 | .web.data_disk.size_gb=2' <<<"$plain")
 stack=$(jq -c '.web.app="web"' <<<"$plain")
-TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
+TF_VAR_guests="$stack" "$repo/deploy/node.sh"
 node qm config "$web_id" | grep -Fx 'name: athens'
 check_disk_sizes
 check_files
 for change in 'del(.web.data_disk)' '.web.data_disk.size_gb=1' '.web.os_disk_gb=20'; do
-  if TF_VAR_guests=$(jq -c "$change" <<<"$stack") "$repo/scripts/deploy.sh" > "$workdir/disk.log" 2>&1; then exit 1; fi
+  if TF_VAR_guests=$(jq -c "$change" <<<"$stack") "$repo/deploy/node.sh" > "$workdir/disk.log" 2>&1; then exit 1; fi
   grep 'Only disk growth' "$workdir/disk.log" || { tail -30 "$workdir/disk.log"; exit 1; }
 done
 echo 'PASS: rename and growth preserved data, shrink and detach were refused'
-TF_VAR_guests="$plain" TRIAL_PASS=resume "$repo/scripts/deploy.sh"
+TF_VAR_guests="$plain" TRIAL_PASS=resume "$repo/deploy/node.sh"
 on_web 'test ! -e /opt/homelab/compose.yml && test -z "$(sudo docker ps -q)"'
-TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
+TF_VAR_guests="$stack" "$repo/deploy/node.sh"
 check_files
 echo 'PASS: web files survived stack removal and recreation'
 
 export RESTIC_REPOSITORY=$workdir/web-backup RESTIC_PASSWORD=test-only
 restic init
-bash "$repo/scripts/compose-data.sh" backup web
+bash "$repo/backups/compose-data.sh" backup web
 on_web 'timeout 60 bash -c "until : </dev/tcp/127.0.0.1/8080; do sleep 1; done"'
 check_files
-TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
-ALLOW_DELETE='proxmox_virtual_environment_vm.debian["web"]' "$repo/scripts/deploy.sh"
-TF_VAR_guests="$plain" "$repo/scripts/deploy.sh"
+TF_VAR_guests="$plain" "$repo/deploy/node.sh"
+ALLOW_DELETE='proxmox_virtual_environment_vm.debian["web"]' "$repo/deploy/node.sh"
+TF_VAR_guests="$plain" "$repo/deploy/node.sh"
 test "$(on_web cat /proc/sys/kernel/random/boot_id)" != "$boot"
 replacement_key=$(web_key)
 [[ -n $original_key && -n $replacement_key && $replacement_key != "$original_key" ]]
 on_web hostname
-bash "$repo/scripts/compose-data.sh" restore web
+bash "$repo/backups/compose-data.sh" restore web
 stack=$(jq -c 'del(.web.alias)' <<<"$stack")
-TF_VAR_guests="$stack" "$repo/scripts/deploy.sh"
+TF_VAR_guests="$stack" "$repo/deploy/node.sh"
 node qm config "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)" | grep -Fx 'name: web'
 check_files
 echo 'PASS: replacement web VM served the restored file and probe retained its record'
@@ -362,7 +362,7 @@ proxbase create target -f "$workdir/target.yml" --pve-version 9.2-1
 local source=$workdir/guest-ssh-config
 stop_writer() {
   echo 'Stopping the writer and taking a final backup'
-  TF_VAR_guests='{"probe":{"app":"probe-stopped"}}' "$repo/scripts/deploy.sh"
+  TF_VAR_guests='{"probe":{"app":"probe-stopped"}}' "$repo/deploy/node.sh"
 }
 check_stopped() {
   guest 'for unit in homelab-probe.service homelab-backup.timer; do
@@ -391,7 +391,7 @@ echo 'PASS: failed final backup kept source data for retry with writer and timer
   stop_writer
   (
     connect trial
-    "$repo/scripts/deploy.sh" -e "@$workdir/backup-vars.json"
+    "$repo/deploy/node.sh" -e "@$workdir/backup-vars.json"
     check_app v2 "persistent-record-$GITHUB_RUN_ID" read
     echo 'PASS: source resumed after incomplete transfer'
     check_app v2 "after-rollback-$GITHUB_RUN_ID" write
@@ -399,7 +399,7 @@ echo 'PASS: failed final backup kept source data for retry with writer and timer
   )
   echo 'Transferring the complete repository and restoring on the destination'
   transfer
-  "$repo/scripts/deploy.sh" -e "@$workdir/backup-vars.json"
+  "$repo/deploy/node.sh" -e "@$workdir/backup-vars.json"
   check_app v2 "after-rollback-$GITHUB_RUN_ID" read
   guest "grep -Fx $GITHUB_RUN_ID /var/lib/homelab-probe/files/marker"
   ssh -F "$source" probe 'test "$(systemctl is-active homelab-probe)" = inactive'
@@ -412,7 +412,7 @@ echo 'PASS: failed final backup kept source data for retry with writer and timer
   node tar -C /var/lib/homelab-backups -cf - probe | (connect trial; node tar -C /var/lib/homelab-backups -xf -)
   (
     connect trial
-    "$repo/scripts/deploy.sh" -e "@$workdir/backup-vars.json"
+    "$repo/deploy/node.sh" -e "@$workdir/backup-vars.json"
     check_app v2 "return-$GITHUB_RUN_ID" read
     guest "grep -Fx return-$GITHUB_RUN_ID /var/lib/homelab-probe/files/marker"
     echo 'PASS: original host restored the later destination writes'

@@ -218,7 +218,7 @@ Enabled labs back up `/srv/homelab` daily at 04:17 UTC or with `compose_backup=b
 Running containers stop during capture. Allow runner space for one archive.
 Snapshots are retained until manually removed. To restore before adding `app`,
 use a fresh guest with the same ID, the runner SSH config, rclone and Restic credentials,
-and `RESTIC_REPOSITORY=rclone:gdrive:homelab/compose HOMELAB_NODE=<source-node> bash scripts/compose-data.sh restore web`.
+and `RESTIC_REPOSITORY=rclone:gdrive:homelab/compose HOMELAB_NODE=<source-node> bash backups/compose-data.sh restore web`.
 
 ## Moving the probe
 
@@ -319,7 +319,7 @@ can report only for that host and install generation.
 
 - **Deploy from a laptop:** disable the Deploy workflow, wait for any running job to
   finish, export the [deploy job's provider settings](../.github/workflows/deploy.yml)
-  and `ENROLL_URL`, join the tailnet, run `scripts/deploy-lab.sh`, then re-enable the workflow.
+  and `ENROLL_URL`, join the tailnet, run `deploy/hosts.sh`, then re-enable the workflow.
 - **Enrollment records:** each deployment saves an export to R2 (`enroll/`). Durable
   Objects also keep 30 days of point-in-time recovery. To restore, POST the export to
   `/import`, compare its generations with `hosts.json`, then POST `/open`.

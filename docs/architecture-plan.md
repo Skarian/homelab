@@ -223,7 +223,7 @@ These are not decisions.
 ### Merge-driven deployment
 
 Implemented as [`deploy.yml`](../.github/workflows/deploy.yml) and
-[`scripts/deploy-lab.sh`](../scripts/deploy-lab.sh). The live trial used a manual trigger. The plan check refuses unlisted deletions (`ALLOW_DELETE` names
+[`deploy/hosts.sh`](../deploy/hosts.sh). The live trial used a manual trigger. The plan check refuses unlisted deletions (`ALLOW_DELETE` names
 exact addresses such as `proxmox_virtual_environment_vm.debian["probe"]`).
 Each enrolled host has its own guest declarations, R2 state key and verification
 result. A failed host leaves the run red while the other hosts continue.
@@ -253,7 +253,7 @@ depend on a runner.
 
 Each deployment creates its own Proxmox API token with a six-hour expiry (the
 GitHub-hosted job limit) and removes it on exit
-([`scripts/pve-token.sh`](../scripts/pve-token.sh)). Host configuration no longer
+([`proxmox/api-token.sh`](../proxmox/api-token.sh)). Host configuration no longer
 creates tokens, and the 1Password token-writing roles are gone. The runner reaches
 hosts as root over SSH (Tailscale SSH in the lab), so it has host administration
 authority anyway; a restricted API token does not reduce that. Guests get an expiring

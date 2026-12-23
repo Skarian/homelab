@@ -3,8 +3,8 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$HOMELAB_WORKDIR
 cd "${TF_DIR:-$repo/terraform}"
-source "$repo/scripts/progress.sh"
-source "$repo/scripts/pve-token.sh"
+source "$repo/deploy/progress.sh"
+source "$repo/proxmox/api-token.sh"
 export ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg
 cat "${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}" "$PVE_CA_FILE" > "$work/ca-bundle.pem"
 export SSL_CERT_FILE=$work/ca-bundle.pem
@@ -57,7 +57,7 @@ if [[ ${TRIAL_PASS:-} == interrupt ]]; then
 fi
 
 terraform output -json guests | jq -r 'to_entries[] | [.key,.value.id,.value.ip,.value.data_disk_gb,.value.app] | @tsv' > "$work/guests.tsv"
-bash "$repo/scripts/guest-ssh.sh"
+bash "$repo/guests/ssh.sh"
 export ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config"
 failed=()
 while read -r name _ _ data_disk_gb app <&3; do
@@ -67,7 +67,7 @@ while read -r name _ _ data_disk_gb app <&3; do
   elif [[ -n $app && -f $repo/apps/$app/app.yml ]]; then native=$app
   fi
   progress "Preparing $name for ${app:-stack removal}"
-  ssh -F "$work/guest-ssh-config" "$name" "sudo bash -se -- $data_disk_gb $native" < "$repo/scripts/prepare-guest.sh" ||
+  ssh -F "$work/guest-ssh-config" "$name" "sudo bash -se -- $data_disk_gb $native" < "$repo/guests/prepare.sh" ||
     { failed+=("$name"); continue; }
   progress "Configuring ${app:-stopped stack} on $name"
   if [[ $app == probe-stopped ]]; then

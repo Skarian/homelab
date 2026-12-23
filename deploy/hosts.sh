@@ -4,7 +4,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 export HOMELAB_WORKDIR=${HOMELAB_WORKDIR:-$(mktemp -d)}
 work=$HOMELAB_WORKDIR domain=${DOMAIN:-skaria.cloud}
 tf=${TF_DIR:-$repo/terraform}
-source "$repo/scripts/progress.sh"
+source "$repo/deploy/progress.sh"
 report=${GITHUB_STEP_SUMMARY:-/dev/stderr}
 commit=$(git -C "$repo" rev-parse HEAD)
 enroll() { curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
@@ -20,7 +20,7 @@ publish_address() {
   cloudflare "dns_records${id:+/$id}" -X "$([[ -n $id ]] && echo PUT || echo POST)" --data "$record" |
     jq -er '.result.id' > /dev/null
   progress "Checking DNS for $fqdn"
-  bash "$repo/scripts/wait-dns.sh" "$fqdn" "$address" "$(jq .ttl <<<"$record")"
+  bash "$repo/deploy/wait-dns.sh" "$fqdn" "$address" "$(jq .ttl <<<"$record")"
 }
 sync_alias() {
   local alias=$1 target=$node.$domain id record actual
@@ -35,7 +35,7 @@ sync_alias() {
       {type:"CNAME", name:$name, content:$target, comment:$owner, proxied:false, ttl:60}')
     cloudflare "dns_records${id:+/$id}" -X "$([[ -n $id ]] && echo PUT || echo POST)" --data "$record" |
       jq -er '.result.id' >/dev/null
-    bash "$repo/scripts/wait-dns.sh" "$alias.$domain" "$address"
+    bash "$repo/deploy/wait-dns.sh" "$alias.$domain" "$address"
   elif [[ -n $id ]]; then
     cloudflare "dns_records/$id" -X DELETE | jq -e '.success' >/dev/null
   fi
@@ -112,7 +112,7 @@ deploy_node() (
       backup_repository: ("rclone:gdrive:" + $path), backup_password: env.RESTIC_PASSWORD, rclone_config: env.RCLONE_DRIVE_CONFIG
     }' "$records" > "$work/backup.json"
   status=0
-  "$repo/scripts/deploy.sh" -e "@$work/backup.json" || status=$?
+  "$repo/deploy/node.sh" -e "@$work/backup.json" || status=$?
   failed_stage=$(cat "$work/stage")
   if (( status )); then
     log_event "Deployment failed at $failed_stage (exit $status)"

@@ -6,7 +6,7 @@ variable "pve_endpoint" {
 variable "pve_api_token" {
   type        = string
   sensitive   = true
-  description = "Per-run token from scripts/pve-token.sh"
+  description = "Per-run token from proxmox/api-token.sh"
 }
 
 provider "proxmox" {

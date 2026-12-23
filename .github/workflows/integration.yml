@@ -6,7 +6,9 @@ on:
       - .github/workflows/integration.yml
       - apps/**
       - proxmox/**
-      - scripts/**
+      - backups/**
+      - deploy/**
+      - guests/**
       - tests/**
       - terraform/**
       - "!proxmox/**/*.md"
