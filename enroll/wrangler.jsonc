@@ -3,15 +3,11 @@
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
   "observability": { "logs": { "enabled": true, "invocation_logs": false } },
-  "routes": [{ "pattern": "enroll.skaria.cloud", "custom_domain": true }],
   "rules": [{ "type": "Text", "globs": ["**/*.sh"], "fallthrough": true }],
   "durable_objects": { "bindings": [{ "name": "STORE", "class_name": "Store" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Store"] }],
   "vars": {
-    "PUBLIC_URL": "https://enroll.skaria.cloud",
-    "DOMAIN": "skaria.cloud",
     "TIMEZONE": "UTC",
-    "GITHUB_REPO": "Skarian/homelab",
     "TAILSCALE_TAG": "tag:homelab"
   }
 }

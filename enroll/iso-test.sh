@@ -10,7 +10,7 @@ api() { curl -fsS -H 'Authorization: Bearer deploy-test-token' "http://127.0.0.1
 
 ssh-keygen -q -t ed25519 -N '' -C recovery -f "$work/recovery"
 npx wrangler dev --ip 127.0.0.1 --port 8787 --var "HOSTS:$(jq -c . test/hosts.json)" \
-  --var "INSTALL_TOTP:$seed" \
+  --var "INSTALL_TOTP:$seed" --var DOMAIN:lab.test \
   --var DEPLOY_TOKEN:deploy-test-token --var "RECOVERY_SSH_KEY:$(cat "$work/recovery.pub")" \
   --var PUBLIC_URL:http://10.0.2.2:8787 --var FAKE_TAILSCALE:1 > "$work/worker.log" 2>&1 &
 until api hosts >/dev/null; do sleep 1; done
@@ -175,9 +175,9 @@ echo 'Waiting for recovery SSH at the new lease 10.0.2.45'
 until on 2221 "$vm/known_hosts" true; do kill -0 "$(cat "$vm/pid")"; sleep 5; done
 on 2221 "$vm/known_hosts" 'set -e
   ip -4 addr show vmbr0 | grep "inet 10.0.2.45/"
-  getent ahostsv4 enroll-test.skaria.cloud | grep "^10.0.2.45 "
+  getent ahostsv4 enroll-test.lab.test | grep "^10.0.2.45 "
   until systemctl is-active --quiet pveproxy; do sleep 1; done
-  curl -fsS --cacert /etc/pve/pve-root-ca.pem https://enroll-test.skaria.cloud:8006/ >/dev/null'
+  curl -fsS --cacert /etc/pve/pve-root-ca.pem https://enroll-test.lab.test:8006/ >/dev/null'
 check_key
 echo 'PASS: SSH identity, node name and Proxmox HTTPS survived a new DHCP lease'
 on 2221 "$vm/known_hosts" 'grep -Fx persistent /mnt/pve/data-*/marker'
