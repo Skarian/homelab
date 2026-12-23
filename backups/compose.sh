@@ -28,7 +28,13 @@ backup_guest() (
 failed=()
 checked=false
 while read -r node generation guest app <&3; do
-  [[ -f ${HOMELAB_SERVICES:-config/services}/$app/compose.yml ]] || continue
+  dir=${HOMELAB_SERVICES:-config/services}/$app
+  if [[ ! -f $dir/compose.yml ]]; then
+    [[ -f $dir/app.yml || $app == probe-stopped ]] && continue
+    echo "Missing service definition for $node.$guest in $dir" >&2
+    failed+=("$node.$guest")
+    continue
+  fi
   if ! $checked; then restic cat config >/dev/null; checked=true; fi
   set +e
   backup_guest

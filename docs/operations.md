@@ -241,7 +241,8 @@ and `RESTIC_REPOSITORY=rclone:gdrive:homelab/compose HOMELAB_NODE=<source-node> 
 
 ## Moving the probe
 
-For a planned move, enroll the destination first. In one PR, change the source
+Keep the sample in `config/services/probe` on both sides of the move.
+Enroll the destination first. In one PR, change the source
 probe's `app` to `probe-stopped` and declare `"probe": {"app": "probe"}` under
 the destination's `guests`. Leave `initialize_backup` off on the destination.
 The source stops its service and timer and takes a final backup. It keeps

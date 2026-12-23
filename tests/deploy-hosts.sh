@@ -277,7 +277,13 @@ grep -Fx 'Backup failed for first.web' backup.log
 grep -Fx 'second backup web' backed-up
 mkdir samples
 mv config/services/web samples/
-echo '{"second":{"generation":2,"guests":{"web":{"app":"web"}}}}' > hosts.json
+mkdir config/services/native
+touch config/services/native/app.yml
+echo '{"second":{"generation":2,"guests":{"web":{"app":"web"},"native":{"app":"native"},"probe":{"app":"probe-stopped"}}}}' > hosts.json
 : > backed-up
+if bash backups/compose.sh >backup.log 2>&1; then exit 1; fi
+grep -Fx 'Backup failed for second.web' backup.log
+test ! -s backed-up
+echo '{"second":{"generation":2,"guests":{"web":{"app":"web"}}}}' > hosts.json
 HOMELAB_SERVICES="$tmp/samples" bash backups/compose.sh
 grep -Fx 'second backup web' backed-up
