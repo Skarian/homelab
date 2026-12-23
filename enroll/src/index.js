@@ -20,8 +20,9 @@ export class Store extends DurableObject {
     const { pathname } = new URL(request.url)
     const [, route, arg] = pathname.split('/')
     const handler = {
-      'POST authorize': request => this.answer(request, true),
-      'POST answer': request => this.answer(request), 'GET first-boot': this.firstBoot,
+      'POST ready': request => this.answer(request, 'ready'),
+      'POST authorize': request => this.answer(request, 'authorize'),
+      'POST answer': request => this.answer(request, 'answer'), 'GET first-boot': this.firstBoot,
       'POST enroll': (request, step) => this.ctx.blockConcurrencyWhile(() => this.enroll(request, step)),
       'GET hosts': this.deployer(this.hosts), 'POST verified': this.deployer(this.verified),
       'GET status': this.status, 'POST progress': this.deployer(this.progress),
@@ -38,31 +39,17 @@ export class Store extends DurableObject {
   checkCode(code) {
     const now = Date.now()
     const previous = this.kv.get('code')
-    const attempts = previous?.until > now ? previous.attempts : 0
-    if (attempts >= 5) return text('too many attempts', 429)
+    const attempts = previous?.attempts ?? 0
     const otp = new TOTP({ secret: this.env.INSTALL_TOTP })
     const delta = otp.validate({ token: code, timestamp: now, afterCounter: previous?.counter, window: 1 })
     if (delta === null) {
-      this.kv.put('code', { counter: previous?.counter, attempts: attempts + 1, until: attempts ? previous.until : now + 15 * 60_000 })
+      this.kv.put('code', { counter: previous?.counter, attempts: attempts + 1 })
       return text('invalid or used code', 401)
     }
     this.kv.put('code', { counter: otp.counter({ timestamp: now }) + delta })
   }
 
-  async answer(request, authorize = false) {
-    const token = await sha256(bearer(request))
-    const { dmi, network_interfaces = [] } = await request.json()
-    const nonce = secret()
-    const nonceHash = await sha256(nonce)
-    if (!this.kv.get('open')) return text('enrollment closed until records are restored', 503)
-    const grant = this.kv.get('grant')
-    if (authorize) {
-      if (!this.env.INSTALL_TOTP) return text('disabled', 403)
-      const failure = this.checkCode(bearer(request))
-      if (failure) return failure
-    } else if (this.env.INSTALL_TOTP) {
-      if (grant?.hash !== token || grant.until <= Date.now()) return text('invalid install grant', 401)
-    } else if (!this.env.USB_TOKEN_SHA256 || token !== this.env.USB_TOKEN_SHA256) return text('bad installer token', 401)
+  target(network_interfaces) {
     const macs = [...new Set(network_interfaces.map(nic => String(nic.mac ?? '').toLowerCase()))]
       .filter(mac => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac) &&
         mac !== '00:00:00:00:00:00' && !(parseInt(mac, 16) & 1))
@@ -96,7 +83,29 @@ export class Store extends DurableObject {
       return text('generation already served; declare a new generation in Git to reinstall', 409)
     }
     if (matches.length && host.replace_generation != null) return text('replacement requires new network cards', 403)
-    if (authorize) {
+    return { name, host, macs, record, matches }
+  }
+
+  async answer(request, step) {
+    const token = await sha256(bearer(request))
+    const { dmi, network_interfaces = [] } = await request.json()
+    const nonce = secret()
+    const nonceHash = await sha256(nonce)
+    if (!this.kv.get('open')) return text('enrollment closed until records are restored', 503)
+    const grant = this.kv.get('grant')
+    if (step !== 'answer') {
+      if (!this.env.INSTALL_TOTP) return text('disabled', 403)
+    } else if (this.env.INSTALL_TOTP) {
+      if (grant?.hash !== token || grant.until <= Date.now()) return text('invalid install grant', 401)
+    } else if (!this.env.USB_TOKEN_SHA256 || token !== this.env.USB_TOKEN_SHA256) return text('bad installer token', 401)
+    const target = this.target(network_interfaces)
+    if (target instanceof Response) return step === 'answer' ? target : text('no eligible install', 409)
+    if (step !== 'answer' && this.kv.get('code')?.attempts >= 5) return text('too many attempts; reopen enrollment', 429)
+    if (step === 'ready') return text('ready')
+    const { name, host, macs, record, matches } = target
+    if (step === 'authorize') {
+      const failure = this.checkCode(bearer(request))
+      if (failure) return failure
       this.kv.put('grant', { hash: nonceHash, name, generation: host.generation, macs, until: Date.now() + 10 * 60_000 })
       return Response.json({ name, generation: host.generation, token: nonce }, { headers: { 'Cache-Control': 'no-store' } })
     }
@@ -342,13 +351,15 @@ ordering = "network-online"
       for (const [key] of this.kv.list()) this.kv.delete(key)
       for (const [key, value] of entries) this.kv.put(key, value)
       this.kv.delete('grant')
-      if (code) this.kv.put('code', code)
+      if (code) this.kv.put('code', { ...code, counter: Math.max(code.counter ?? -1, this.kv.get('code')?.counter ?? -1) })
       this.kv.put('open', false)
     })
     return text('imported; enrollment closed')
   }
 
   open() {
+    const code = this.kv.get('code')
+    if (code?.attempts) this.kv.put('code', { counter: code.counter })
     this.kv.put('open', true)
     return text('enrollment open')
   }

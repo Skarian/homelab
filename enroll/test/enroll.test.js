@@ -35,6 +35,20 @@ const enableCodes = () => runInDurableObject(env.STORE.get(env.STORE.idFromName(
 const authorize = (code, mac = a) =>
   call('POST', '/authorize', code, { network_interfaces: [{ mac }] })
 
+test('boot before Git reveals only readiness and cannot use up attempts', async () => {
+  await enableCodes()
+  const ready = () => call('POST', '/ready', '', { network_interfaces: [{ mac: a }] })
+  await declare({})
+  expect((await ready()).status).toBe(409)
+  const code = new TOTP({ secret: seed }).generate()
+  for (let i = 0; i < 6; i++) expect((await authorize(code)).status).toBe(409)
+  await declare(hosts)
+  expect(await (await ready()).text()).toBe('ready')
+  const grant = await (await authorize(code)).json()
+  expect((await answer(a, grant.token)).status).toBe(200)
+  expect((await ready()).status).toBe(409)
+})
+
 test('one code previews a target without claiming it and permits one matching install', async () => {
   await enableCodes()
   expect((await answer()).status).toBe(401)
@@ -57,8 +71,9 @@ test('failed codes share a limit across machines without claiming the host', asy
   for (let i = 0; i < 5; i++) expect((await authorize('wrong')).status).toBe(401)
   expect((await authorize(new TOTP({ secret: seed }).generate(), b)).status).toBe(429)
   expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual({})
-  await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
-    store => store.kv.put('code', { ...store.kv.get('code'), until: 0 }))
+  expect((await call('POST', '/open', 'wrong')).status).toBe(401)
+  expect((await authorize('wrong')).status).toBe(429)
+  expect((await deploy('POST', '/open')).status).toBe(200)
   expect((await authorize(new TOTP({ secret: seed }).generate())).status).toBe(200)
 })
 
@@ -70,7 +85,7 @@ test('an expired or restored grant cannot install and importing older records ca
   await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
     store => store.kv.put('grant', { ...store.kv.get('grant'), until: 0 }))
   expect((await answer(a, token)).status).toBe(401)
-  await deploy('POST', '/import', {})
+  await deploy('POST', '/import', { code: { counter: 1 } })
   await deploy('POST', '/open')
   expect((await authorize(code)).status).toBe(401)
   expect((await answer(a, token)).status).toBe(401)
