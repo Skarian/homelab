@@ -111,6 +111,20 @@ grep -F app.probe. dns
 test "$(wc -l < lookups)" = 3
 if grep -F app.probe. pinned; then exit 1; fi
 tail -1 verified | grep /verified/second
+
+jq '{first:.second,second:.first}' hosts.json > rollback.json
+: > plans
+HOSTS_FILE=$tmp/rollback.json existing='{"id":"owned","comment":"app.probe.lab.test"}' bash deploy/hosts.sh
+test "$(wc -l < plans)" = 2
+head -1 plans | grep -F 'production/second/terraform.tfstate {"probe":{"app":"probe-stopped"}}'
+tail -1 plans | grep -F 'production/first/terraform.tfstate {"probe":{"app":"probe"}}'
+
+jq 'del(.second)' hosts.json > retire.json
+: > plans
+HOSTS_FILE=$tmp/retire.json bash deploy/hosts.sh
+test "$(wc -l < plans)" = 1
+grep -F 'production/first/terraform.tfstate {"probe":{"app":"probe-stopped"}}' plans
+
 dig() { echo 'app.probe.lab.test. 59 IN A 127.0.0.2'; }
 : > lookups
 bash deploy/wait-dns.sh app.probe.lab.test 127.0.0.1 0
