@@ -15,7 +15,7 @@ evidence() {
   wrangler r2 object put "$key" --file "$1" --remote || { log_event "Failed to save $key"; return 1; }
 }
 cleanup() {
-  local status=$?
+  local status=$? cleanup_status=0
   set +e
   log_event "Deployment exited $status at $(cat "$work/stage")"
   if (( status != 0 )); then
@@ -37,10 +37,10 @@ cleanup() {
     done
   fi
   if [[ -n ${TEST_HOST:-} ]]; then
-    cleanup_trial "$status" || status=1
+    cleanup_trial "$status" || cleanup_status=$?
   fi
   rm -rf -- "$work"
-  exit "$status"
+  exit "$((status != 0 ? status : cleanup_status))"
 }
 trap cleanup EXIT
 
