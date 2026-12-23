@@ -214,8 +214,6 @@ The move rehearsal uses independent hosts with separate Terraform state.
 Both can use template ID 9001. A cluster would require distinct IDs or a
 shared template.
 
-The [Compose container fixture](../proxmox/dev/compose.yml) remains a local macOS aid.
-
 ## Proposals under discussion
 
 These are not decisions.
