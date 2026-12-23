@@ -10,7 +10,10 @@ sha256=4e88fe416df9b527624a175f24c9aa07c714d3332afb1ee3dbf3879573ef2c6c
 out=$(realpath "$1")
 scripts=$(cd "$(dirname "$0")" && pwd)
 url=${2:-https://enroll.skaria.cloud/answer}
-if [[ ${3:-} == --code && $url != https://*/answer ]]; then exit 2; fi
+if [[ ${3:-} == --code && $url != https://*/answer ]]; then
+  echo 'Code enrollment requires an HTTPS URL ending in /answer' >&2
+  exit 2
+fi
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/homelab
 iso=proxmox-ve_$version.iso
 mkdir -p "$cache"
@@ -51,7 +54,9 @@ docker run --rm --cap-add SYS_ADMIN --mount type=volume,destination=/tmp \
       ldd /usr/bin/curl /usr/bin/jq | sed -n "s/.*=> \(\/[^ ]*\) .*/\1/p" | sort -u |
         while read -r lib; do [ "${lib##*/}" = libc.so.6 ] || cp -L "$lib" "$client/lib/"; done
       echo "${URL%/answer}" > "$client/url"
-      if [ -f /src/test-ca.pem ]; then cp /src/test-ca.pem "$client/"; fi
+      bundle=/tmp/installer/etc/ssl/certs/ca-certificates.crt
+      test -s "$bundle"
+      if [ -f /src/test-ca.pem ]; then cat /src/test-ca.pem >> "$bundle"; fi
     fi
     mksquashfs /tmp/installer /tmp/pve-installer.squashfs -noappend -no-progress -comp zstd
     uuid=$(xorriso -indev "/in/$ISO" -report_system_area cmd 2>/dev/null | sed -n "s/^-volume_date uuid //p" | tr -d "\047")

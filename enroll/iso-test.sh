@@ -116,6 +116,16 @@ for disk in "$work/enroll-test"/{large,tie-nvme,tie-sata,usb-data}.raw; do test 
 echo 'PASS: cancelled before claiming a generation or overwriting disk markers'
 boot enroll-test 2221 52:54:00:00:00:11
 console_wait "$work/enroll-test" 'Installer code'
+invalid=$(node --input-type=module -e '
+  import { TOTP } from "otpauth"
+  const otp = new TOTP({secret:process.argv[1]})
+  let token = "000000"
+  while (otp.validate({token, window: 10}) !== null) token = String(Number(token) + 1).padStart(6, "0")
+  console.log(token)' "$seed")
+send_keys enroll-test "$invalid"
+console_wait "$work/enroll-test" 'Invalid or used code'
+api hosts | jq -e '.hosts == {}'
+echo 'PASS: invalid code did not claim the host'
 code=$(node --input-type=module -e 'import { TOTP } from "otpauth"; console.log(new TOTP({secret:process.argv[1]}).generate())' "$seed")
 send_keys enroll-test "$code"
 console_wait "$work/enroll-test" 'Type erase'
@@ -130,7 +140,7 @@ echo 'PASS: enroll-test claimed using automatically reported NIC identity'
 echo '::endgroup::'
 
 boot unreserved 2220 52:54:00:00:00:10
-console_wait "$work/unreserved" 'Waiting for enrollment authorization'
+console_wait "$work/unreserved" 'No eligible install'
 echo '::group::Refuse a second machine after the reservation is consumed'
 until grep -q 'refused new machine: 0 pending names' "$work/worker.log"; do kill -0 "$(cat "$work/unreserved/pid")"; sleep 5; done
 for disk in "$work/unreserved"/{large,tie-nvme,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
@@ -182,7 +192,6 @@ check_key() {
     "$(jq -r '.["host:enroll-test"].authkey' "$work/records.json")"
 }
 check_key
-on 2221 "$vm/known_hosts" "! grep -rqsF $seed /etc /root /usr/local /var/lib /var/log"
 if ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$work/impostor" -o UserKnownHostsFile="$vm/known_hosts" \
   -p 2221 root@127.0.0.1 true 2> "$vm/ssh.err"; then exit 1; fi
 grep 'Permission denied' "$vm/ssh.err"

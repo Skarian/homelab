@@ -10,7 +10,7 @@ json() { LD_LIBRARY_PATH="$client/lib" "$client/jq" "$@"; }
 interfaces=$(cat /sys/class/net/*/address | json -Rn '{network_interfaces: [inputs | {mac: .}]}')
 request() {
   printf 'Authorization: Bearer %s\n' "${2:-}" |
-    LD_LIBRARY_PATH="$client/lib" "$client/curl" -qsS --proto '=https' -H @- \
+    LD_LIBRARY_PATH="$client/lib" "$client/curl" -qsS --proto '=https' --cacert /etc/ssl/certs/ca-certificates.crt -H @- \
       -H 'Content-Type: application/json' --data "$interfaces" -o "$reply" -w '%{http_code}' "$url/$1"
 }
 identity() {
@@ -22,9 +22,10 @@ while :; do
   status=$(request ready) || status=000
   case "$status" in
     200) break;;
-    409|503) message='Waiting for enrollment authorization';;
+    409) message='No eligible install for this machine. Check inventory and network cards. Retrying.';;
+    503) message='Waiting for enrollment authorization';;
     000) message='Waiting for enrollment service';;
-    429) report 'Reopen enrollment to reset attempts'; exit 1;;
+    429) report 'Reopen enrollment to reset attempts, then reboot from USB'; exit 1;;
     *) report 'Enrollment unavailable. Check the Worker.'; exit 1;;
   esac
   [ "$previous" = "$message" ] || report "$message"
@@ -34,19 +35,20 @@ done
 while :; do
   stty -echo icanon <&3
   report 'Installer code (Enter to cancel)'
-  IFS= read -r code <&3
+  IFS= read -r code <&3 || { report 'Console input closed'; exit 1; }
   stty "$settings" <&3
   case "$code" in
     '') report 'Cancelled'; exit 1;;
-    *[!0-9]*) continue;;
+    [0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+    *) report 'Enter six digits'; continue;;
   esac
-  [ "${#code}" = 6 ] || continue
-  status=$(request authorize "$code")
+  status=$(request authorize "$code") || status=000
   unset code
   case "$status" in
     200) ;;
     401) report 'Invalid or used code'; continue;;
-    429) report 'Reopen enrollment to reset attempts'; exit 1;;
+    429) report 'Reopen enrollment to reset attempts, then reboot from USB'; exit 1;;
+    000) report 'Connection lost. Check the network and enter a fresh code'; continue;;
     *) report 'Authorization failed'; exit 1;;
   esac
   target=$(identity)
@@ -54,7 +56,7 @@ while :; do
   report "$host"
   report "$target"
   report 'Type erase to install or Enter to cancel'
-  IFS= read -r confirmation <&3
+  IFS= read -r confirmation <&3 || { report 'Console input closed'; exit 1; }
   [ "$confirmation" = erase ] || { report 'Cancelled'; exit 1; }
   [ "$disk" = "$(/usr/bin/select-disk)" ] && [ "$target" = "$(identity)" ] || { report 'Disk changed'; exit 1; }
   grant=$(json -er .token "$reply")
