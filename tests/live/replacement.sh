@@ -47,7 +47,7 @@ boot_test_host() {
   send_keys "boot-$1" erase Authorized
   while kill -0 "$vm_pid" 2>/dev/null; do
     trial_api hosts |
-      jq --arg host "$TEST_HOST" --argjson g "$1" '.hosts[$host] | if .generation == $g then {state, phase, last_seen, retry, dispatch_failed, run: (.run // .deployment.run)} else null end' > "$work/enrollment.log"
+      jq --arg host "$TEST_HOST" --argjson g "$1" '.hosts[$host] | if .generation == $g then {state, phase, last_seen, retry, device_key_expiry, dispatch_failed, run: (.run // .deployment.run)} else null end' > "$work/enrollment.log"
     stage=$(jq -r '(.state // "waiting for USB") + (if .phase then " / " + .phase else "" end) +
       (if .retry then " (last failure: \(.retry.phase), exit \(.retry.code), attempt \(.retry.count) at \(.retry.at))"
        else "" end) + (if .last_seen then " | last contact " + .last_seen else "" end)' "$work/enrollment.log")
@@ -68,7 +68,7 @@ boot_test_host() {
       return 1
     fi
     if run=$(jq -er '.run // empty' "$work/enrollment.log"); then
-      trial_api hosts | jq -er --arg host "$TEST_HOST" '.hosts[$host].device_key_expiry | "Tailscale device key expiry at enrollment: \(.)"'
+      jq -r '"Tailscale device key expiry at enrollment: \(.device_key_expiry)"' "$work/enrollment.log"
       progress "Following deployment https://github.com/$GITHUB_REPOSITORY/actions/runs/$run"
       gh run watch "$run" --exit-status --compact --interval 20
       local commit

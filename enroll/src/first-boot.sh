@@ -34,7 +34,7 @@ if command -v tailscale >/dev/null; then
   stage connect
   state=$(tailscale status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["BackendState"])')
 fi
-if [[ $state == NeedsLogin || ( -z $state && ! -s authkey ) ]]; then
+if [[ $state != Running && ( $state == NeedsLogin || ! -s authkey ) ]]; then
   stage register
   timeout 30 sh -c 'until test -s /etc/pve/pve-root-ca.pem; do sleep 1; done'
   lsblk -J -d -o NAME,SERIAL,MODEL,SIZE,TRAN | python3 -c '
@@ -89,7 +89,7 @@ cat > /etc/systemd/system/homelab-enroll.service <<'EOF'
 [Unit]
 Description=Homelab enrollment
 Wants=network-online.target
-After=network-online.target pve-cluster.service
+After=network-online.target pve-cluster.service tailscaled.service
 
 [Service]
 Type=oneshot

@@ -42,7 +42,7 @@ lsblk() { echo '{"blockdevices":[]}'; }
 systemctl() { test "$*" = 'disable homelab-enroll.service'; }
 curl() {
   case "$*" in
-    */enroll/keys) [[ $backend == NeedsLogin ]] || return 1; jq -e '.host_keys == "host\n"' >/dev/null; echo renewed ;;
+    */enroll/keys) [[ $backend != Running ]] || return 1; jq -e '.host_keys == "host\n"' >/dev/null; echo renewed ;;
     */enroll/joined) jq -e '.node_id == "joined"' > confirmed ;;
     */enroll/progress) cat >/dev/null ;;
     *) return 1 ;;
@@ -51,7 +51,7 @@ curl() {
 tailscale() {
   case "$1" in
     status) printf '{"BackendState":"%s","Self":{"ID":"joined"}}' "$backend" ;;
-    up) test "$backend" = NeedsLogin && grep -Fxq renewed authkey && touch connected ;;
+    up) test "$backend" != Running && grep -Fxq renewed authkey && touch connected ;;
     *) return 1 ;;
   esac
 }
@@ -65,4 +65,6 @@ echo expired > "$tmp/authkey"
 backend=NeedsLogin bash "$tmp/service"
 test -e "$tmp/connected"
 test -s "$tmp/confirmed"
+test ! -e "$tmp/authkey"
+backend=NoState bash "$tmp/service"
 test ! -e "$tmp/authkey"
