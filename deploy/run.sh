@@ -54,7 +54,7 @@ publish_enrollment() {
     --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c 'map_values({generation,replace_generation,network,alias})' "$HOSTS_FILE")" '
     .name=$name | .routes=[{pattern:(env.ENROLL_URL | sub("^https://"; "")), custom_domain:true}] |
     .vars += {PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
-              TAILSCALE_TAG:$tag, GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' enroll/wrangler.jsonc > "$work/wrangler.json"
+              TAILSCALE_TAG:$tag, WORKER_COMMIT:(env.GITHUB_SHA // ""), GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' enroll/wrangler.jsonc > "$work/wrangler.json"
   INSTALL_TOTP=${seed:-} USB_TOKEN_SHA256=${usb_hash:-} jq -n '
     {USB_TOKEN_SHA256:env.USB_TOKEN_SHA256, INSTALL_TOTP:env.INSTALL_TOTP,
      DEPLOY_TOKEN:env.DEPLOY_TOKEN, TAILSCALE_CLIENT_ID:env.TAILSCALE_CLIENT_ID,
@@ -72,6 +72,13 @@ fi
 export HOSTS_FILE=$PWD/hosts.json ENROLL_URL=https://enroll.$DOMAIN
 worker=homelab-enroll tag=tag:homelab
 usb_hash=$(printf %s "${USB_TOKEN:?}" | sha256sum | cut -d' ' -f1)
-publish_enrollment
+if [[ ${GITHUB_EVENT_NAME:-} == push ]] &&
+   bash deploy/changed-services.sh "${PUSH_BASE:-}" >/dev/null &&
+   previous=$(curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" | jq -er '.worker_commit') &&
+   bash deploy/changed-services.sh "$previous" >/dev/null; then
+  progress "Keeping enrollment Worker at $previous for service-only changes"
+else
+  publish_enrollment
+fi
 progress "Deploying enrolled hosts"
 deploy/hosts.sh

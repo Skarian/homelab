@@ -277,7 +277,7 @@ ordering = "network-online"
   hosts() {
     const hosts = {}
     for (const [key, { nonce, authkey, ...record }] of this.kv.list({ prefix: 'host:' })) hosts[key.slice(5)] = record
-    return Response.json({ open: Boolean(this.kv.get('open')), hosts })
+    return Response.json({ open: Boolean(this.kv.get('open')), worker_commit: this.env.WORKER_COMMIT, hosts })
   }
 
   async progress(request) {

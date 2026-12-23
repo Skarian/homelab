@@ -4,7 +4,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{deploy,guests,backups,config,enroll/node_modules/.bin}
 cp config/validate-hosts.jq "$tmp/config/"
-cp deploy/order-hosts.jq deploy/{hosts,progress,wait-dns}.sh "$tmp/deploy/"
+cp deploy/changed-services.sh deploy/order-hosts.jq deploy/{hosts,progress,wait-dns}.sh "$tmp/deploy/"
 cp guests/ssh.sh "$tmp/guests/"
 cp backups/compose.sh "$tmp/backups/"
 cd "$tmp"
@@ -172,15 +172,19 @@ done
   echo old > config/services/web/compose.yml
   git add config/services/web/compose.yml
   git -c user.name=test -c user.email=test@example.invalid commit -qm initial
-  jq --arg rev "$(git rev-parse HEAD)" 'map_values(. + {state:"verified",verified_commit:$rev,
+  base=$(git rev-parse HEAD)
+  jq --arg rev "$base" 'map_values(. + {state:"verified",verified_commit:$rev,
     deployment:{commit:$rev,stage:"Verified"}})' records.json.in > verified.json
   cp verified.json records.json.in
+  if bash deploy/changed-services.sh "$base"; then exit 1; fi
   touch README.md
   git add README.md
   git -c user.name=test -c user.email=test@example.invalid commit -qm docs
+  if bash deploy/changed-services.sh "$base"; then exit 1; fi
   echo new > config/services/web/compose.yml
   git -c user.name=test -c user.email=test@example.invalid commit -qam update
   echo '{"first":{"generation":1,"guests":{"api":{"app":"api"}}},"second":{"generation":1,"guests":{"site":{"app":"web"}}}}' > hosts.json
+  bash deploy/changed-services.sh "$base" | jq -e '. == ["web"]'
   : > plans
   GITHUB_EVENT_NAME=push bash deploy/hosts.sh
   test "$(wc -l < plans)" = 1
@@ -200,6 +204,7 @@ done
   touch platform
   git add platform
   git -c user.name=test -c user.email=test@example.invalid commit -qm platform
+  if bash deploy/changed-services.sh "$base"; then exit 1; fi
   : > plans
   GITHUB_EVENT_NAME=push bash deploy/hosts.sh
   test "$(wc -l < plans)" = 2

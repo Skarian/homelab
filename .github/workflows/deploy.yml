@@ -149,6 +149,7 @@ jobs:
 
       - name: Publish enrollment and deploy
         env:
+          PUSH_BASE: ${{ github.event.before }}
           TRIAL_PASS: ${{ matrix.pass }}
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
         run: bash deploy/run.sh

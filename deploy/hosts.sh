@@ -148,16 +148,11 @@ unaffected() {
   previous=$(jq -er --arg name "$name" '.hosts[$name] |
     select(.state == "verified" and .deployment.stage == "Verified" and .deployment.commit == .verified_commit) |
     .verified_commit' "$work/records.json") || return 1
-  [[ $previous =~ ^[0-9a-f]{40}$ ]] || return 1
-  git -C "$repo" merge-base --is-ancestor "$previous" HEAD || return 1
-  git -C "$repo" diff --name-only --no-renames "$previous" HEAD -- . ':(exclude)*.md' |
-    jq -Rse --arg name "$name" --slurpfile desired "$desired" '
+  bash "$repo/deploy/changed-services.sh" "$previous" |
+    jq -e --arg name "$name" --slurpfile desired "$desired" '
       [$desired[0][$name].guests[]?.app] as $apps |
-      split("\n") | map(select(length > 0)) |
-      length > 0 and all($apps[]; . != "probe" and . != "probe-stopped") and
-      all(.[]; split("/") as $path |
-        $path[0:2] == ["config","services"] and ($path | length) >= 4 and
-        ($apps | index($path[2])) == null)' >/dev/null
+      all($apps[]; . != "probe" and . != "probe-stopped") and
+      all(.[]; . as $app | ($apps | index($app)) == null)' >/dev/null
 }
 
 failed=0
