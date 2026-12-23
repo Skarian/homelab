@@ -52,12 +52,19 @@ export -f git terraform curl getent dig sudo ssh
 ln -s /bin/true enroll/node_modules/.bin/wrangler
 cat > deploy/node.sh <<'EOF'
 #!/usr/bin/env bash
+[[ -s $HOMELAB_SSH_CONFIG && -s $HOMELAB_INVENTORY && -s $PVE_CA_FILE ]] || exit 1
+[[ $TF_VAR_node_name == "$HOMELAB_NODE" && $TF_VAR_pve_endpoint == "https://$HOMELAB_NODE.lab.test:8006/" ]] || exit 1
 grep -Fxq "127.0.0.1 $HOMELAB_NODE.lab.test" "$tmp/pinned" || exit 1
 echo "$TF_CLI_ARGS_init $TF_VAR_guests" >> "$tmp/plans"
 [[ ! -v RESTIC_PASSWORD && ! -v RCLONE_DRIVE_CONFIG ]] || exit 1
 if [[ $(jq -r '.probe.app' <<< "$TF_VAR_guests") == probe ]]; then
   [[ $* == "-e @$HOMELAB_WORKDIR/backup.json" ]] || exit 1
-  jq -e '.backup_password == "test-password" and .rclone_config == "test-drive"' "$HOMELAB_WORKDIR/backup.json" || exit 1
+  jq -e '
+    .backup_password == "test-password" and .rclone_config == "test-drive" and
+    .backup_url == (env.ENROLL_URL + "/backup/" + env.HOMELAB_NODE) and
+    (.backup_token | length == 64) and .initialize_backup == false and
+    .backup_repository == "rclone:gdrive:homelab/probe"
+  ' "$HOMELAB_WORKDIR/backup.json" || exit 1
 else
   [[ $# == 0 ]] || exit 1
 fi
