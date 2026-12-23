@@ -509,14 +509,14 @@ needed to document these.
 The [first VM run](https://github.com/Skarian/homelab/actions/runs/49862742737)
 loaded Pi but saw no matching file read. The [next release run](https://github.com/Skarian/factory/actions/runs/49872231800)
 showed Qwen stopping without a tool call even at temperature zero.
-`apps/factory/release` pins the source commit and archive SHA-256.
+`config/services/factory/release` pins the source commit and archive SHA-256.
 Changing the pin or dispatching the ordinary connected test loads the verified
 image on the disposable web VM. [The VM test](https://github.com/Skarian/homelab/actions/runs/49874117588/job/153691941338)
 passed on `3823f14`. Pi read the exact hostname offline and separately received a
 reply from local Qwen. Both checks ran before the VM firewall was enabled.
 The host restart, firewall checks and teardown then passed. The
 [next release](https://github.com/Skarian/factory/actions/runs/49894155406)
-supports caching Qwen before reboot. `apps/factory/native` pins the Debian bundle.
+supports caching Qwen before reboot. `config/services/factory/native` pins the Debian bundle.
 The [native VM](https://github.com/Skarian/homelab/actions/runs/51083890931)
 ran Pi without Docker on a separate guest with its home on the data disk.
 The [access test](https://github.com/Skarian/homelab/actions/runs/51092758875)

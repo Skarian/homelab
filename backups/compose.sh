@@ -28,7 +28,7 @@ backup_guest() (
 failed=()
 checked=false
 while read -r node generation guest app <&3; do
-  [[ -f apps/$app/compose.yml ]] || continue
+  [[ -f config/services/$app/compose.yml ]] || continue
   if ! $checked; then restic cat config >/dev/null; checked=true; fi
   set +e
   backup_guest

@@ -210,7 +210,7 @@ The mount is required at boot so a missing disk cannot silently redirect writes
 to the OS disk. Restore the attachment before restarting the guest.
 The probe keeps its own backup and restore path under `/var/lib`.
 The sample `probe` uses its own playbook and Drive backup. Other apps use
-`apps/<app>/compose.yml`, one stack per VM with a health check on each service.
+`config/services/<app>/compose.yml`, one stack per VM with a health check on each service.
 The web example serves files from `/srv/homelab/web` on guest loopback.
 Copy any existing named volume there before upgrading this example.
 
