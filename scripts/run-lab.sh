@@ -98,6 +98,7 @@ fi
 
 jq -se -f config/validate-hosts.jq "$HOSTS_FILE" >/dev/null
 cp -r enroll/src "$work/"
+ln -s "$PWD/enroll/node_modules" "$work/node_modules"
 jq --arg name "$worker" --arg tag "$tag" \
   --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c 'map_values({generation,replace_generation,network,alias})' "$HOSTS_FILE")" '
   .name=$name | .routes[0].pattern=(env.ENROLL_URL | sub("^https://"; "")) |

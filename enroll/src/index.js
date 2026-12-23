@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
+import { TOTP } from 'otpauth'
 import firstBoot from './first-boot.sh'
 
 const text = (body, status = 200) => new Response(body, { status })
@@ -19,7 +20,8 @@ export class Store extends DurableObject {
     const { pathname } = new URL(request.url)
     const [, route, arg] = pathname.split('/')
     const handler = {
-      'POST answer': this.answer, 'GET first-boot': this.firstBoot,
+      'POST authorize': request => this.answer(request, true),
+      'POST answer': request => this.answer(request), 'GET first-boot': this.firstBoot,
       'POST enroll': (request, step) => this.ctx.blockConcurrencyWhile(() => this.enroll(request, step)),
       'GET hosts': this.deployer(this.hosts), 'POST verified': this.deployer(this.verified),
       'GET status': this.status, 'POST progress': this.deployer(this.progress),
@@ -33,13 +35,34 @@ export class Store extends DurableObject {
     return response
   }
 
-  async answer(request) {
+  checkCode(code) {
+    const now = Date.now()
+    const previous = this.kv.get('code')
+    const attempts = previous?.until > now ? previous.attempts : 0
+    if (attempts >= 5) return text('too many attempts', 429)
+    const otp = new TOTP({ secret: this.env.INSTALL_TOTP })
+    const delta = otp.validate({ token: code, timestamp: now, afterCounter: previous?.counter, window: 1 })
+    if (delta === null) {
+      this.kv.put('code', { counter: previous?.counter, attempts: attempts + 1, until: attempts ? previous.until : now + 15 * 60_000 })
+      return text('invalid or used code', 401)
+    }
+    this.kv.put('code', { counter: otp.counter({ timestamp: now }) + delta })
+  }
+
+  async answer(request, authorize = false) {
     const token = await sha256(bearer(request))
     const { dmi, network_interfaces = [] } = await request.json()
     const nonce = secret()
     const nonceHash = await sha256(nonce)
     if (!this.kv.get('open')) return text('enrollment closed until records are restored', 503)
-    if (!this.env.USB_TOKEN_SHA256 || token !== this.env.USB_TOKEN_SHA256) return text('bad installer token', 401)
+    const grant = this.kv.get('grant')
+    if (authorize) {
+      if (!this.env.INSTALL_TOTP) return text('disabled', 403)
+      const failure = this.checkCode(bearer(request))
+      if (failure) return failure
+    } else if (this.env.INSTALL_TOTP) {
+      if (grant?.hash !== token || grant.until <= Date.now()) return text('invalid install grant', 401)
+    } else if (!this.env.USB_TOKEN_SHA256 || token !== this.env.USB_TOKEN_SHA256) return text('bad installer token', 401)
     const macs = [...new Set(network_interfaces.map(nic => String(nic.mac ?? '').toLowerCase()))]
       .filter(mac => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac) &&
         mac !== '00:00:00:00:00:00' && !(parseInt(mac, 16) & 1))
@@ -73,6 +96,15 @@ export class Store extends DurableObject {
       return text('generation already served; declare a new generation in Git to reinstall', 409)
     }
     if (matches.length && host.replace_generation != null) return text('replacement requires new network cards', 403)
+    if (authorize) {
+      this.kv.put('grant', { hash: nonceHash, name, generation: host.generation, macs, until: Date.now() + 10 * 60_000 })
+      return Response.json({ name, generation: host.generation, token: nonce }, { headers: { 'Cache-Control': 'no-store' } })
+    }
+    if (this.env.INSTALL_TOTP) {
+      if (grant.name !== name || grant.generation !== host.generation ||
+          grant.macs.length !== macs.length || !grant.macs.every(mac => macs.includes(mac))) return text('install target changed', 409)
+      this.kv.delete('grant')
+    }
     const retired_macs = record?.retired_macs ?? []
     if (record && !matches.length) retired_macs.push(...record.macs)
     if (record?.nonce) this.kv.delete(`nonce:${record.nonce}`)
@@ -298,14 +330,19 @@ ordering = "network-online"
   }
 
   export() {
-    return Response.json(Object.fromEntries(this.kv.list()))
+    const records = Object.fromEntries(this.kv.list())
+    delete records.grant
+    return Response.json(records)
   }
 
   async import(request) {
     const entries = Object.entries(await request.json())
     this.ctx.storage.transactionSync(() => {
+      const code = this.kv.get('code')
       for (const [key] of this.kv.list()) this.kv.delete(key)
       for (const [key, value] of entries) this.kv.put(key, value)
+      this.kv.delete('grant')
+      if (code) this.kv.put('code', code)
       this.kv.put('open', false)
     })
     return text('imported; enrollment closed')
