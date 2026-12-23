@@ -52,13 +52,23 @@ cat > deploy/node.sh <<'EOF'
 #!/usr/bin/env bash
 grep -Fxq "127.0.0.1 $HOMELAB_NODE.skaria.cloud" "$tmp/pinned" || exit 1
 echo "$TF_CLI_ARGS_init $TF_VAR_guests" >> "$tmp/plans"
+[[ ! -v RESTIC_PASSWORD && ! -v RCLONE_DRIVE_CONFIG ]] || exit 1
+if [[ $(jq -r '.probe.app' <<< "$TF_VAR_guests") == probe ]]; then
+  [[ $* == "-e @$HOMELAB_WORKDIR/backup.json" ]] || exit 1
+  jq -e '.backup_password == "test-password" and .rclone_config == "test-drive"' "$HOMELAB_WORKDIR/backup.json" || exit 1
+else
+  [[ $# == 0 ]] || exit 1
+fi
 touch "$HOMELAB_WORKDIR/guests.tsv"
 [[ $HOMELAB_NODE == second || ${success:-} == true ]]
 EOF
+export RESTIC_PASSWORD=test-password RCLONE_DRIVE_CONFIG=test-drive
 chmod +x deploy/node.sh
 echo '{"first":{"name":"first","generation":1},"second":{"name":"second","generation":1}}' > records.json.in
 echo '{"first":{"generation":1},"second":{"generation":1,"guests":{"web":{"app":"web"}}}}' > hosts.json
 if bash deploy/hosts.sh; then exit 1; fi
+test ! -e nodes/first/backup.json
+test ! -e nodes/second/backup.json
 grep -Fx -- '-backend-config=key=production/first/terraform.tfstate {}' plans
 grep -Fx -- '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}' plans
 grep -F '"hosts":["first"]' events | grep 'first failed at'
@@ -72,6 +82,7 @@ echo '{"second":{"generation":1,"guests":{"probe":{"app":"probe"}}},"first":{"ge
 if bash deploy/hosts.sh; then exit 1; fi
 test "$(wc -l < plans)" = 3
 tail -1 plans | grep probe-stopped
+test ! -e nodes/first/backup.json
 grep 'Skipping second' summary
 if grep -F app.probe. dns; then exit 1; fi
 export success=true
