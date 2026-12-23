@@ -135,7 +135,7 @@ replace_test_host() {
 verify_test_guest() {
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$TEST_HOST
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$TEST_HOST.$DOMAIN:8006/
-  source scripts/pve-token.sh
+  source proxmox/api-token.sh
   guest() { ssh -F "$work/guest-ssh-config" probe "$@"; }
   web() { ssh -F "$work/guest-ssh-config" web "$@"; }
   local record=$TEST_HOST version
@@ -152,8 +152,8 @@ verify_test_guest() {
   if [[ $1 == 1 ]]; then
     progress "Backing up the running Compose stack to the trial Drive repository"
     web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $record > /www/index.html'"
-    bash scripts/backup-compose.sh initialize
-    bash scripts/backup-compose.sh backup
+    bash backups/compose.sh initialize
+    bash backups/compose.sh backup
     progress "Checking private Proxmox access over Tailscale"
     curl -fsS --cacert "$PVE_CA_FILE" "${TF_VAR_pve_endpoint%/}/api2/json/access/domains" | jq -e 'any(.data[]; .realm == "pam")'
     progress "Writing a record to $version"
@@ -176,7 +176,7 @@ verify_test_guest() {
   progress "Restoring Compose files from Drive on the replacement host"
   export RCLONE_CONFIG=$work/rclone.conf RESTIC_REPOSITORY=rclone:gdrive:$TEST_HOST/compose
   printf '%s\n' "$RCLONE_DRIVE_CONFIG" > "$RCLONE_CONFIG"
-  bash scripts/compose-data.sh restore web
+  bash backups/compose-data.sh restore web
   printf '[app]\nweb\n' > "$work/web.ini"
   ANSIBLE_CONFIG=$PWD/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" \
     ansible-playbook -i "$work/web.ini" apps/compose.yml -e stack=web

@@ -11,8 +11,10 @@ configured from `main` by GitHub Actions.
 - [`proxmox/`](proxmox/README.md): repeatable host configuration (template, RBAC)
 - [`terraform/`](terraform/): guests, with remote state and locking in Cloudflare R2
 - [`apps/probe/`](apps/probe/): sample application with SQLite data and backups
-- [`scripts/`](scripts/): `deploy.sh` (one entrypoint for CI, main, and recovery) and
-  `deploy-lab.sh` (real-lab access, DNS, reporting, exports)
+- [Deployment](deploy/) starts in `run.sh`, selects hosts in `hosts.sh` and applies each node in `node.sh`.
+- [Guest setup](guests/) prepares SSH and storage before Ansible runs.
+- [Compose backups](backups/) cover scheduled backups and individual guest restores.
+- [Tests](tests/) contain the disposable Proxmox and live replacement rehearsals.
 
 ## Docs
 

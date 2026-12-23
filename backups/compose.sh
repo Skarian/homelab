@@ -21,8 +21,8 @@ backup_guest() (
   timeout 60 ssh -n -F "$HOMELAB_SSH_CONFIG" "$node" homelab-ip "$guest" --with-id > "$work/guests.tsv"
   read -r name id ip < "$work/guests.tsv"
   [[ $name == "$guest" && $id =~ ^[0-9]+$ && -n $ip ]]
-  timeout 120 bash scripts/guest-ssh.sh
-  bash scripts/compose-data.sh backup "$guest"
+  timeout 120 bash guests/ssh.sh
+  bash backups/compose-data.sh backup "$guest"
 )
 failed=()
 checked=false

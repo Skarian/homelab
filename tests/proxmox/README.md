@@ -7,7 +7,7 @@ provider 0.91.0. It needs no repository secrets and never reaches the lab.
 
 1. Trust comes from the fixture: Proxbase pins the node's SSH host key during its own
    install and exports the node CA. A different host key is rejected.
-2. [`scripts/deploy.sh`](../../scripts/deploy.sh) runs as in production: host
+2. [`deploy/node.sh`](../../deploy/node.sh) runs as in production: host
    configuration (template and RBAC), a per-run API token, a Terraform plan that
    refuses unlisted deletions, apply, then the sample app (v1 writes a SQLite record
    over HTTP). The guest's host key comes from the guest agent through the verified

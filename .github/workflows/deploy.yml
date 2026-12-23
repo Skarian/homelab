@@ -63,7 +63,7 @@ jobs:
           DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
           RCLONE_DRIVE_CONFIG: op://${{ env.VAULT }}/backup/rclone-config
           RESTIC_PASSWORD: op://${{ env.VAULT }}/restic-password/password
-      - run: bash scripts/backup-compose.sh "$MODE"
+      - run: bash backups/compose.sh "$MODE"
         env:
           MODE: ${{ inputs.compose_backup }}
 
@@ -150,7 +150,7 @@ jobs:
         env:
           TRIAL_PASS: ${{ matrix.pass }}
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
-        run: bash scripts/run-lab.sh
+        run: bash deploy/run.sh
 
   public-tunnel:
     if: inputs.live_test && github.ref == 'refs/heads/main'

@@ -7,7 +7,7 @@ export HOMELAB_WORKDIR=$work
 export DOMAIN=${DOMAIN:-skaria.cloud}
 unset TEST_HOST TF_DIR seed usb_hash
 wrangler() { enroll/node_modules/.bin/wrangler "$@"; }
-source scripts/progress.sh
+source deploy/progress.sh
 progress "Preparing ${GITHUB_SHA:-local}"
 evidence() {
   local key="homelab-recovery/diagnostics/${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}/${1##*/}"
@@ -73,4 +73,4 @@ worker=homelab-enroll tag=tag:homelab
 usb_hash=$(printf %s "${USB_TOKEN:?}" | sha256sum | cut -d' ' -f1)
 publish_enrollment
 progress "Deploying enrolled hosts"
-scripts/deploy-lab.sh
+deploy/hosts.sh

@@ -41,11 +41,11 @@ if [[ -z ${LIVE_TEST:-} ]]; then
   export TF_CLI_ARGS_init="-backend-config=key=testing/$TEST_HOST/terraform.tfstate"
   progress "Deploying $TEST_HOST from the enrollment callback"
   if [[ ${TRIAL_PASS:-} == interrupt ]]; then
-    scripts/deploy-lab.sh && exit 1
+    deploy/hosts.sh && exit 1
     test "$?" = 75
     exit 0
   fi
-  scripts/deploy-lab.sh
+  deploy/hosts.sh
   unset TRIAL_PASS
   verify_test_guest "$generation"
   exit 0

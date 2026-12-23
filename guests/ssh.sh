@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 work=$HOMELAB_WORKDIR
-source "$(dirname "$0")/progress.sh"
+source "$(dirname "$0")/../deploy/progress.sh"
 node() { ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 : > "$work/guest_known_hosts"
 : > "$work/guest-ssh-config"
