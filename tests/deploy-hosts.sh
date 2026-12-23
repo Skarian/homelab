@@ -78,6 +78,19 @@ touch "$HOMELAB_WORKDIR/guests.tsv"
 EOF
 export RESTIC_PASSWORD=test-password RCLONE_DRIVE_CONFIG=test-drive
 chmod +x deploy/node.sh
+(
+  unset HOMELAB_WORKDIR
+  export TMPDIR="$tmp/laptop"
+  mkdir "$TMPDIR"
+  echo '{}' > records.json.in
+  echo '{}' > hosts.json
+  bash deploy/hosts.sh
+  rmdir "$TMPDIR"
+  mkdir "$TMPDIR"
+  echo '{"first":{"generation":0}}' > hosts.json
+  if bash deploy/hosts.sh; then exit 1; fi
+  rmdir "$TMPDIR"
+)
 echo '{"first":{"name":"first","generation":1},"second":{"name":"second","generation":1}}' > records.json.in
 echo '{"first":{"generation":1},"second":{"generation":1,"guests":{"web":{"app":"web"}}}}' > hosts.json
 if bash deploy/hosts.sh; then exit 1; fi
