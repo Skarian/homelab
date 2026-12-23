@@ -34,6 +34,26 @@ jobs:
       - name: Check independent host deployment results
         run: bash proxmox/tests/deploy-hosts.sh
 
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: 1.14.0
+          terraform_wrapper: false
+
+      - name: Install Ansible and Restic
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y restic
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install ansible-core
+          echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
+
+      - name: Validate infrastructure before booting Proxmox
+        run: |
+          git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
+          terraform -chdir=terraform init -backend=false -lockfile=readonly
+          terraform -chdir=terraform validate
+          ansible-playbook --syntax-check -i 'proxmox,app,' proxmox/playbooks/*.yml apps/compose.yml apps/*/app.yml
+
       - name: Cache Proxmox installation images
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -49,19 +69,6 @@ jobs:
           config: proxmox/tests/proxbase/cluster.yml
           pve-version: "9.2-1"
           cache: false
-
-      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
-        with:
-          terraform_version: 1.14.0
-          terraform_wrapper: false
-
-      - name: Install Ansible and Restic
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y restic
-          python3 -m venv "$RUNNER_TEMP/ansible"
-          "$RUNNER_TEMP/ansible/bin/pip" install ansible-core
-          echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
 
       - name: Deploy with verified identities and a per-run API token
         run: bash proxmox/tests/proxbase/connected.sh deploy
@@ -92,6 +99,7 @@ jobs:
       - name: Collect Proxmox diagnostics on failure
         if: failure()
         run: |
+          command -v proxbase >/dev/null || exit 0
           for dir in "$RUNNER_TEMP"/homelab-*; do
             [[ -s "$dir/guests.tsv" ]] || continue
             while read -r name _; do
