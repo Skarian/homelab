@@ -11,6 +11,11 @@ on:
       - guests/**
       - tests/**
       - terraform/**
+      - "!backups/compose.sh"
+      - "!deploy/hosts.sh"
+      - "!deploy/order-hosts.jq"
+      - "!deploy/wait-dns.sh"
+      - "!tests/deploy-hosts.sh"
       - "!proxmox/**/*.md"
       - "!tests/**/*.md"
       - "!tests/installer/**"
