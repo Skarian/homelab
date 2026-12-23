@@ -3,6 +3,7 @@ name: Inventory
 on:
   pull_request:
     paths:
+      - .gitattributes
       - hosts.json
       - config/domain
       - config/validate-hosts.jq
