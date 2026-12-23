@@ -148,7 +148,7 @@ verify_test_guest() {
     pve_token "$TEST_HOST"
     SSL_CERT_FILE=$work/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
   )
-  version=$(sed -n 's/^ *app_version: //p' apps/probe/app.yml)
+  version=$(sed -n 's/^ *app_version: //p' config/services/probe/app.yml)
   if [[ $1 == 1 ]]; then
     progress "Backing up the running Compose stack to the trial Drive repository"
     web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $record > /www/index.html'"
@@ -179,7 +179,7 @@ verify_test_guest() {
   bash backups/compose-data.sh restore web
   printf '[app]\nweb\n' > "$work/web.ini"
   ANSIBLE_CONFIG=$PWD/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" \
-    ansible-playbook -i "$work/web.ini" apps/compose.yml -e stack=web
+    ansible-playbook -i "$work/web.ini" guests/compose.yml -e stack=web
   web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web wget -qO- http://127.0.0.1:8080/" | grep -Fx "$record"
   rclone purge "gdrive:$TEST_HOST/compose"
   progress "Removing the test backup and guest"

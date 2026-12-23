@@ -230,7 +230,7 @@ NODE
 }
 
 native() {
-  if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/{app.yml,native} tests/proxmox/connected.sh; then return; fi
+  if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- config/services/factory/{app.yml,native} tests/proxmox/connected.sh; then return; fi
   local guests
   guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests")
   workspace() { ssh -F "$workdir/guest-ssh-config" factory "sudo -Hu factory sh -ec 'cd /srv/factory && $1'"; }
@@ -327,7 +327,7 @@ TF_VAR_guests="$stack" "$repo/deploy/node.sh"
 node qm config "$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)" | grep -Fx 'name: web'
 check_files
 echo 'PASS: replacement web VM served the restored file and probe retained its record'
-if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- apps/factory/release; then
+if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- config/services/factory/release; then
   isolation web
   return
 fi
@@ -342,14 +342,14 @@ load_factory() {
   on_web 'sudo docker load' < "$archive"
   on_web 'sudo docker image inspect factory --format "{{.Id}}"' | grep -Fx "sha256:$image"
 }
-load_factory < apps/factory/release
+load_factory < config/services/factory/release
 curl -fsSL "https://raw.githubusercontent.com/Skarian/factory/$revision/smoke.sh" -o "$workdir/smoke.sh"
 on_web 'sudo bash -s -- --prepare factory-model' < "$workdir/smoke.sh"
 isolation web
 on_web 'sudo bash -s -- factory factory-model' < "$workdir/smoke.sh"
-if ! git diff --quiet HEAD^ HEAD -- apps/factory/release; then
+if ! git diff --quiet --diff-filter=M HEAD^ HEAD -- config/services/factory/release; then
   echo "Rolling back to the previous Factory image with the same offline test"
-  git show HEAD^:apps/factory/release | load_factory
+  git show HEAD^:config/services/factory/release | load_factory
   on_web 'sudo bash -s -- factory factory-model' < "$workdir/smoke.sh"
 fi
 on_web 'sudo docker volume rm factory-model'

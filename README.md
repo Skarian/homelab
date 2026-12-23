@@ -10,7 +10,7 @@ configured from `main` by GitHub Actions.
 - [`enroll/`](enroll/): enrollment Worker, USB image build, and installer boot test
 - [`proxmox/`](proxmox/README.md): repeatable host configuration (template, RBAC)
 - [`terraform/`](terraform/): guests, with remote state and locking in Cloudflare R2
-- [`apps/probe/`](apps/probe/): sample application with SQLite data and backups
+- [Service definitions](config/services/) use an Ansible playbook or a Compose file per service.
 - [Deployment](deploy/) starts in `run.sh`, selects hosts in `hosts.sh` and applies each node in `node.sh`.
 - [Guest setup](guests/) prepares SSH and storage before Ansible runs.
 - [Compose backups](backups/) cover scheduled backups and individual guest restores.

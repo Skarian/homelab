@@ -117,8 +117,8 @@ for bad in second 'bad.name' 'bad-' ''; do
   if bash deploy/hosts.sh; then exit 1; fi
 done
 
-mkdir -p apps/web
-touch apps/web/compose.yml
+mkdir -p config/services/web
+touch config/services/web/compose.yml
 echo '{"first":{"generation":1,"guests":{"web":{"app":"web"}}},"second":{"generation":2,"guests":{"web":{"app":"web"}}}}' > hosts.json
 curl() { jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",verified_commit:"ok"})}' hosts.json; }
 restic() { [[ $* == 'cat config' ]]; }
