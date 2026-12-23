@@ -8,6 +8,7 @@ on:
       - backups/**
       - deploy/**
       - guests/**
+      - proxmox/api-token.sh
       - tests/live/**
       - tests/deploy-hosts.sh
       - .github/workflows/inventory.yml
@@ -24,5 +25,5 @@ jobs:
         with:
           persist-credentials: false
       - run: jq -se -f config/validate-hosts.jq hosts.json
-      - run: for script in backups/*.sh deploy/*.sh guests/*.sh tests/live/*.sh; do bash -n "$script" || exit 1; done
+      - run: for script in backups/*.sh deploy/*.sh guests/*.sh proxmox/api-token.sh tests/live/*.sh; do bash -n "$script" || exit 1; done
       - run: bash tests/deploy-hosts.sh
