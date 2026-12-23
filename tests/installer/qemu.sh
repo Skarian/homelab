@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-installer_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+project_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 console_idle_seconds=300
 prepare_test_installer() (
-  cd "$installer_dir"
+  cd "$project_root/installer"
   mkdir -p "$work/build/src"
   cp build-iso.sh "$work/build/"
   cp src/{select-disk,fetch-answer}.sh "$work/build/src/"
-  sed '/^report()/r test/console.sh' src/authorize.sh > "$work/build/src/authorize.sh"
+  sed '/^report()/r ../tests/installer/console.sh' src/authorize.sh > "$work/build/src/authorize.sh"
 )
 
 enter_code() {
   local code
-  code=$(cd "$installer_dir" && SEED=${seed:?} node --input-type=module -e 'import { TOTP } from "otpauth"; console.log(new TOTP({secret:process.env.SEED}).generate())')
+  code=$(cd "$project_root/enroll" && SEED=${seed:?} node --input-type=module -e 'import { TOTP } from "otpauth"; console.log(new TOTP({secret:process.env.SEED}).generate())')
   send_keys "$1" "$code" 'Type erase'
 }
 

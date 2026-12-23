@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 work=${HOMELAB_WORKDIR:?}
-source enroll/test/qemu.sh
+source tests/installer/qemu.sh
 trial_api() { curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
 expect_old_nic_refused() {
   local code

@@ -423,7 +423,7 @@ although its GitHub token is repo-scoped. Cloudflare uses normal HTTPS validatio
 A new or restored store refuses installs until a person opens it, so missing or stale
 records never make declared hosts eligible again.
 
-`enroll/build-iso.sh` builds the image with the pinned 9.2-1 ISO and the Proxmox
+`installer/build-iso.sh` builds the image with the pinned 9.2-1 ISO and the Proxmox
 assistant in a Debian container. The answer contains the recovery SSH public key for
 LAN access. Tests use disposable tokens; the real image stays on the user's computer.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../../enroll"
 work=${RUNNER_TEMP:-/tmp}/homelab-iso
 mkdir -p "$work"
 marker=homelab-data-disk-marker
@@ -17,7 +17,7 @@ until api hosts >/dev/null; do sleep 1; done
 api import -d '{}'
 tail -f "$work/worker.log" | grep --line-buffered -v '^\s*$' &
 
-source test/qemu.sh
+source ../tests/installer/qemu.sh
 prepare_test_installer
 cert=$work/build/src/test-ca.pem
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" -out "$cert" \
@@ -192,7 +192,7 @@ for disk in large tie-nvme tie-sata usb-data; do
   [[ $disk == "$chosen" ]] || test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
 done
 echo 'PASS: blank disks added once, existing data preserved across device reordering'
-target=/dev/$(on 2221 "$vm/known_hosts" sh -s < src/select-disk.sh)
+target=/dev/$(on 2221 "$vm/known_hosts" sh -s < ../installer/src/select-disk.sh)
 test "$(on 2221 "$vm/known_hosts" lsblk -dno SERIAL "$target")" = "$selected"
 if grep 'refused enroll-test' "$work/worker.log"; then exit 1; fi
 echo '::endgroup::'

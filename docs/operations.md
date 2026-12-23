@@ -101,7 +101,7 @@ Use Linux or Git Bash with Docker Desktop in Linux container mode. On Windows,
 build in a private NTFS folder. The image inherits that folder's permissions.
 
 ```bash
-USB_TOKEN="$(op read op://skaria.cloud/usb-token/password)" bash enroll/build-iso.sh homelab-installer.iso
+USB_TOKEN="$(op read op://skaria.cloud/usb-token/password)" bash installer/build-iso.sh homelab-installer.iso
 ```
 
 It downloads the pinned Proxmox VE 9.2-1 ISO, verifies its checksum, and embeds the
