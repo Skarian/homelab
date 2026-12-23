@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/enrollment.yml
       - enroll/**
+      - installer/**
+      - tests/installer/**
       - tests/live/cleanup.sh
       - proxmox/storage.sh
       - "!enroll/**/*.md"
@@ -55,7 +57,7 @@ jobs:
         working-directory: enroll
 
       - name: Discover one machine and install onto its smallest internal disk
-        run: bash enroll/iso-test.sh
+        run: bash tests/installer/boot.sh
 
       - name: Capture installer screens on failure
         if: failure() || cancelled()
