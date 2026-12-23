@@ -8,6 +8,8 @@ export default defineConfig({
     miniflare: {
       bindings: {
         HOSTS: JSON.stringify(hosts),
+        DOMAIN: 'lab.test',
+        GITHUB_REPO: 'example/homelab',
         USB_TOKEN_SHA256: 'e241d41f38778447052a2be85cb8b3fbf435ffae41908f3c0eb425ee789b6219',
         DEPLOY_TOKEN: 'deploy-test-token',
         RECOVERY_SSH_KEY: 'ssh-ed25519 AAAATEST recovery',
