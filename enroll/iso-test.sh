@@ -15,11 +15,56 @@ npx wrangler dev --ip 127.0.0.1 --port 8787 --var "HOSTS:$(jq -c . test/hosts.js
 until api open -X POST; do sleep 1; done
 tail -f "$work/worker.log" | grep --line-buffered -v '^\s*$' &
 
-(umask 077; USB_TOKEN=$usb_token ./build-iso.sh "$work/enroll.iso" http://10.0.2.2:8787/answer)
+mkdir -p "$work/build/src"
+cp build-iso.sh "$work/build/"
+cat test/console.sh src/select-disk.sh > "$work/build/src/select-disk.sh"
+(umask 077; USB_TOKEN=$usb_token "$work/build/build-iso.sh" "$work/enroll.iso" http://10.0.2.2:8787/answer)
+
+console_wait() {
+  local serial=$1/serial expected=$2 pid
+  pid=$(cat "$1/pid")
+  echo "Waiting for $1 console: $expected"
+  until grep -aFq "iso-test:$expected" "$serial"; do
+    kill -0 "$pid"
+    if grep -aFq 'iso-test:failed' "$serial" || (( $(date +%s) - $(stat -c %Y "$serial") >= 300 )); then
+      echo "Console failed or stalled waiting for $expected" >&2
+      tail -c 512 "$serial" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+console() {
+  local vm=$work/$1 expected=cancelled
+  if [[ -n $2 ]]; then expected=accepted; fi
+  console_wait "$vm" prompt
+  echo "Sending keyboard input for $expected"
+  python3 - "$vm/qmp" "$2" <<'PY'
+import json, socket, sys
+with socket.socket(socket.AF_UNIX) as monitor:
+    monitor.settimeout(300)
+    monitor.connect(sys.argv[1])
+    stream = monitor.makefile('rb')
+    def execute(command, **args):
+        monitor.sendall(json.dumps(dict(execute=command, arguments=args)).encode() + b'\n')
+        while 'event' in (reply := json.loads(stream.readline())):
+            pass
+        if 'return' not in reply:
+            raise RuntimeError(reply)
+    assert 'QMP' in json.loads(stream.readline())
+    execute('qmp_capabilities')
+    execute('input-send-event', events=[
+        dict(type='key', data=dict(down=down, key=dict(type='qcode', data=key)))
+        for key in [*sys.argv[2], 'ret'] for down in (True, False)
+    ])
+PY
+  console_wait "$vm" "$expected"
+}
 
 boot() {
   local vm=$work/$1 lease=${4:-10.0.2.15}
-  if [[ $# == 3 ]]; then
+  if [[ ! -d $vm ]]; then
     mkdir -p "$vm"
     truncate -s 32G "$vm/large.raw"
     truncate -s 16G "$vm/tie-nvme.raw" "$vm/tie-sata.raw"
@@ -37,6 +82,7 @@ boot() {
     truncate -s 1G "$vm/new.raw"
     extra=(-drive "if=virtio,format=raw,file=$vm/new.raw")
   fi
+  : > "$vm/serial"
   qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu host -smp 2 -m 3G -display none \
     -global driver=cfi.pflash01,property=secure,value=on \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
@@ -50,16 +96,26 @@ boot() {
     -drive if=none,id=usb-data,format=raw,file="$vm/usb-data.raw" -device usb-storage,drive=usb-data \
     -netdev user,id=net,dhcpstart="$lease",hostfwd=tcp:127.0.0.1:"$2"-"$lease":22 \
     -device virtio-net-pci,netdev=net,mac="$3",romfile= \
+    -serial file:"$vm/serial" -qmp unix:"$vm/qmp",server,nowait \
     -monitor unix:"$vm/monitor",server,nowait > "$vm/qemu.log" 2>&1 &
   echo $! > "$vm/pid"
 }
 boot enroll-test 2221 52:54:00:00:00:11
+console enroll-test ''
+kill "$(cat "$work/enroll-test/pid")"
+wait "$(cat "$work/enroll-test/pid")" || true
+api hosts | jq -e '.hosts == {}'
+for disk in "$work/enroll-test"/{large,tie-nvme,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
+echo 'PASS: cancelled before claiming a generation or overwriting disk markers'
+boot enroll-test 2221 52:54:00:00:00:11
+console enroll-test 123456
 echo '::group::Discover a machine with no predeclared hardware identifiers'
 until api hosts | jq -e '.hosts["enroll-test"].macs == ["52:54:00:00:00:11"]' >/dev/null; do sleep 5; done
 echo 'PASS: enroll-test claimed using automatically reported NIC identity'
 echo '::endgroup::'
 
 boot unreserved 2220 52:54:00:00:00:10
+console unreserved 123456
 echo '::group::Refuse a second machine after the reservation is consumed'
 until grep -q 'refused new machine: 0 pending names' "$work/worker.log"; do sleep 5; done
 for disk in "$work/unreserved"/{large,tie-nvme,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
