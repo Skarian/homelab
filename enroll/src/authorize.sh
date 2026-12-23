@@ -1,0 +1,70 @@
+client=/opt/enroll
+url=$(cat "$client/url")
+exec 3<>"/dev/$(cat /sys/class/tty/tty0/active)"
+settings=$(stty -g <&3)
+umask 077
+reply=$(mktemp /run/install.XXXXXX)
+trap 'stty "$settings" <&3; rm -f "$reply"' EXIT
+report() { printf '%s\n' "$1" >&3; }
+json() { LD_LIBRARY_PATH="$client/lib" "$client/jq" "$@"; }
+interfaces=$(cat /sys/class/net/*/address | json -Rn '{network_interfaces: [inputs | {mac: .}]}')
+request() {
+  printf 'Authorization: Bearer %s\n' "${2:-}" |
+    LD_LIBRARY_PATH="$client/lib" "$client/curl" -qsS --proto '=https' --cacert /etc/ssl/certs/ca-certificates.crt -H @- \
+      -H 'Content-Type: application/json' --data "$interfaces" -o "$reply" -w '%{http_code}' "$url/$1"
+}
+identity() {
+  udevadm info -q property "/sys/block/$disk" | grep -E '^(ID_MODEL|ID_SERIAL|ID_WWN|ID_PATH)=' | LC_ALL=C sort
+  printf '/dev/%s (%s MiB)\n' "$disk" "$(( $(cat "/sys/block/$disk/size") / 2048 ))"
+}
+previous=''
+while :; do
+  status=$(request ready) || status=000
+  case "$status" in
+    200) break;;
+    409) message='No eligible install for this machine. Check inventory and network cards. Retrying.';;
+    503) message='Waiting for enrollment authorization';;
+    000) message='Waiting for enrollment service';;
+    429) report 'Reopen enrollment to reset attempts, then reboot from USB'; exit 1;;
+    *) report 'Enrollment unavailable. Check the Worker.'; exit 1;;
+  esac
+  [ "$previous" = "$message" ] || report "$message"
+  previous=$message
+  sleep 5
+done
+while :; do
+  stty -echo icanon <&3
+  report 'Installer code (Enter to cancel)'
+  IFS= read -r code <&3 || { report 'Console input closed'; exit 1; }
+  stty "$settings" <&3
+  case "$code" in
+    '') report 'Cancelled'; exit 1;;
+    [0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+    *) report 'Enter six digits'; continue;;
+  esac
+  status=$(request authorize "$code") || status=000
+  unset code
+  case "$status" in
+    200) ;;
+    401) report 'Invalid or used code'; continue;;
+    429) report 'Reopen enrollment to reset attempts, then reboot from USB'; exit 1;;
+    000) report 'Connection lost. Check the network and enter a fresh code'; continue;;
+    *) report 'Authorization failed'; exit 1;;
+  esac
+  target=$(identity)
+  host=$(json -er '"Host \(.name), generation \(.generation)"' "$reply")
+  report "$host"
+  report "$target"
+  report 'Type erase to install or Enter to cancel'
+  IFS= read -r confirmation <&3 || { report 'Console input closed'; exit 1; }
+  [ "$confirmation" = erase ] || { report 'Cancelled'; exit 1; }
+  [ "$disk" = "$(/usr/bin/select-disk)" ] && [ "$target" = "$(identity)" ] || { report 'Disk changed'; exit 1; }
+  grant=$(json -er .token "$reply")
+  status=$(request answer "$grant") || status=000
+  unset grant
+  case "$status" in
+    200) answer=$(cat "$reply"); report 'Authorized'; break;;
+    401) report 'Grant expired. Enter a fresh code';;
+    *) report 'Check enrollment status before retrying'; exit 1;;
+  esac
+done
