@@ -30,14 +30,24 @@ beforeEach(async () => {
 })
 
 const seed = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
-const enableCodes = () => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
-  store => { store.env.INSTALL_TOTP = seed })
+const enableCodes = (secret = seed) => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
+  store => { store.env.INSTALL_TOTP = secret })
+const ready = () => call('POST', '/ready', '', { network_interfaces: [{ mac: a }] })
 const authorize = (code, mac = a) =>
   call('POST', '/authorize', code, { network_interfaces: [{ mac }] })
 
+test('misconfigured installer codes refuse readiness and legacy USB access', async () => {
+  for (const secret of ['', '123456', '0'.repeat(32)]) {
+    await enableCodes(secret)
+    expect((await ready()).status).toBe(500)
+    expect((await answer()).status).toBe(500)
+  }
+  await enableCodes()
+  expect((await ready()).status).toBe(200)
+})
+
 test('boot before Git reveals only readiness and cannot use up attempts', async () => {
   await enableCodes()
-  const ready = () => call('POST', '/ready', '', { network_interfaces: [{ mac: a }] })
   await declare({})
   expect((await ready()).status).toBe(409)
   const code = new TOTP({ secret: seed }).generate()
@@ -68,13 +78,18 @@ test('one code previews a target without claiming it and permits one matching in
 
 test('failed codes share a limit across machines without claiming the host', async () => {
   await enableCodes()
-  for (let i = 0; i < 5; i++) expect((await authorize('wrong')).status).toBe(401)
+  for (let i = 0; i < 4; i++) expect((await authorize('wrong')).status).toBe(401)
+  expect((await authorize('wrong', b)).status).toBe(429)
+  expect((await ready()).status).toBe(429)
   expect((await authorize(new TOTP({ secret: seed }).generate(), b)).status).toBe(429)
   expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual({})
   expect((await call('POST', '/open', 'wrong')).status).toBe(401)
   expect((await authorize('wrong')).status).toBe(429)
   expect((await deploy('POST', '/open')).status).toBe(200)
-  expect((await authorize(new TOTP({ secret: seed }).generate())).status).toBe(200)
+  expect((await ready()).status).toBe(200)
+  const grant = await (await authorize(new TOTP({ secret: seed }).generate())).json()
+  expect(grant.generation).toBe(1)
+  expect((await answer(a, grant.token)).status).toBe(200)
 })
 
 test('an expired or restored grant cannot install and importing older records cannot reset replay protection', async () => {

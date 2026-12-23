@@ -3,6 +3,8 @@ import { TOTP } from 'otpauth'
 import firstBoot from './first-boot.sh'
 
 const text = (body, status = 200) => new Response(body, { status })
+const maxAttempts = 5
+const locked = () => text('too many attempts; reopen enrollment', 429)
 const bearer = request => request.headers.get('Authorization')?.match(/^Bearer (.+)$/)?.[1] ?? ''
 const sha256 = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))]
   .map(byte => byte.toString(16).padStart(2, '0')).join('')
@@ -44,7 +46,7 @@ export class Store extends DurableObject {
     const delta = otp.validate({ token: code, timestamp: now, afterCounter: previous?.counter, window: 1 })
     if (delta === null) {
       this.kv.put('code', { counter: previous?.counter, attempts: attempts + 1 })
-      return text('invalid or used code', 401)
+      return attempts + 1 >= maxAttempts ? locked() : text('invalid or used code', 401)
     }
     this.kv.put('code', { counter: otp.counter({ timestamp: now }) + delta })
   }
@@ -92,6 +94,8 @@ export class Store extends DurableObject {
     const nonce = secret()
     const nonceHash = await sha256(nonce)
     if (!this.kv.get('open')) return text('enrollment closed until records are restored', 503)
+    if (this.env.INSTALL_TOTP != null && !/^[A-Z2-7]{32}$/i.test(this.env.INSTALL_TOTP))
+      return text('invalid installer configuration', 500)
     const grant = this.kv.get('grant')
     if (step !== 'answer') {
       if (!this.env.INSTALL_TOTP) return text('disabled', 403)
@@ -100,7 +104,7 @@ export class Store extends DurableObject {
     } else if (!this.env.USB_TOKEN_SHA256 || token !== this.env.USB_TOKEN_SHA256) return text('bad installer token', 401)
     const target = this.target(network_interfaces)
     if (target instanceof Response) return step === 'answer' ? target : text('no eligible install', 409)
-    if (step !== 'answer' && this.kv.get('code')?.attempts >= 5) return text('too many attempts; reopen enrollment', 429)
+    if (step !== 'answer' && this.kv.get('code')?.attempts >= maxAttempts) return locked()
     if (step === 'ready') return text('ready')
     const { name, host, macs, record, matches } = target
     if (step === 'authorize') {
