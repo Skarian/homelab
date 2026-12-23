@@ -20,30 +20,46 @@ cp build-iso.sh "$work/build/"
 cat test/console.sh src/select-disk.sh > "$work/build/src/select-disk.sh"
 (umask 077; USB_TOKEN=$usb_token "$work/build/build-iso.sh" "$work/enroll.iso" http://10.0.2.2:8787/answer)
 
+console_wait() {
+  local serial=$1/serial expected=$2 pid
+  pid=$(cat "$1/pid")
+  echo "Waiting for $1 console: $expected"
+  until grep -aFq "iso-test:$expected" "$serial"; do
+    kill -0 "$pid"
+    if grep -aFq 'iso-test:failed' "$serial" || (( $(date +%s) - $(stat -c %Y "$serial") >= 300 )); then
+      echo "Console failed or stalled waiting for $expected" >&2
+      tail -c 512 "$serial" >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 console() {
   local vm=$work/$1 expected=cancelled
   if [[ -n $2 ]]; then expected=accepted; fi
-  until grep -q '^prompt' "$vm/serial"; do
-    if grep -q '^failed' "$vm/serial"; then return 1; fi
-    kill -0 "$(cat "$vm/pid")"
-    sleep 1
-  done
-  python3 - "$vm/monitor" "$2" <<'PY'
-import socket, sys
+  console_wait "$vm" prompt
+  echo "Sending keyboard input for $expected"
+  python3 - "$vm/qmp" "$2" <<'PY'
+import json, socket, sys
 with socket.socket(socket.AF_UNIX) as monitor:
+    monitor.settimeout(300)
     monitor.connect(sys.argv[1])
-    for key in [*sys.argv[2], 'ret', None]:
-        reply = b''
-        while not reply.endswith(b'(qemu) '):
-            chunk = monitor.recv(4096)
-            if not chunk:
-                raise EOFError('QEMU monitor closed')
-            reply += chunk
-        if key:
-            monitor.sendall(f'sendkey {key} 1\n'.encode())
+    stream = monitor.makefile('rb')
+    def execute(command, **args):
+        monitor.sendall(json.dumps(dict(execute=command, arguments=args)).encode() + b'\n')
+        while 'event' in (reply := json.loads(stream.readline())):
+            pass
+        if 'return' not in reply:
+            raise RuntimeError(reply)
+    assert 'QMP' in json.loads(stream.readline())
+    execute('qmp_capabilities')
+    execute('input-send-event', events=[
+        dict(type='key', data=dict(down=down, key=dict(type='qcode', data=key)))
+        for key in [*sys.argv[2], 'ret'] for down in (True, False)
+    ])
 PY
-  until grep -qE '^(accepted|cancelled|failed)' "$vm/serial"; do kill -0 "$(cat "$vm/pid")"; sleep 1; done
-  grep -q "^$expected" "$vm/serial"
+  console_wait "$vm" "$expected"
 }
 
 boot() {
@@ -80,7 +96,8 @@ boot() {
     -drive if=none,id=usb-data,format=raw,file="$vm/usb-data.raw" -device usb-storage,drive=usb-data \
     -netdev user,id=net,dhcpstart="$lease",hostfwd=tcp:127.0.0.1:"$2"-"$lease":22 \
     -device virtio-net-pci,netdev=net,mac="$3",romfile= \
-    -serial file:"$vm/serial" -monitor unix:"$vm/monitor",server,nowait > "$vm/qemu.log" 2>&1 &
+    -serial file:"$vm/serial" -qmp unix:"$vm/qmp",server,nowait \
+    -monitor unix:"$vm/monitor",server,nowait > "$vm/qemu.log" 2>&1 &
   echo $! > "$vm/pid"
 }
 boot enroll-test 2221 52:54:00:00:00:11
