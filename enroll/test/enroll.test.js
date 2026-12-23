@@ -126,6 +126,7 @@ test('a USB credential, usable MAC and explicit generation are required to claim
   await declare({ 'enroll-test': {} })
   expect((await answer()).status).toBe(422)
   expect((await call('GET', '/hosts', 'usb-test-token')).status).toBe(401)
+  expect((await (await deploy('GET', '/hosts')).json()).worker_commit).toBe('test-revision')
   expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual({})
 })
 

@@ -107,7 +107,9 @@ USB_TOKEN="$(op read op://skaria.cloud/usb-token/password)" bash installer/build
 
 It downloads the pinned Proxmox VE 9.2-1 ISO, verifies its checksum, and embeds the
 answer URL and USB token. Write it to a USB stick with any image writer. The image is a
-bearer credential. Keep it private. Rotate the USB password in the vault and redeploy to revoke it.
+bearer credential. Keep it private. To revoke it, rotate the USB password in the vault, then
+run **Actions ? Deploy ? Run workflow** on `main` with the default inputs.
+Confirm the Worker published successfully before relying on revocation.
 
 ## Onboarding a host
 
@@ -175,9 +177,10 @@ key logs in as root.
 ## Guests on a node
 
 Pushes can skip verified hosts when only other services changed since their
-last verified deployment. To reconcile all enrolled hosts after a credential
-or external change, use **Actions ? Deploy ? Run workflow** on `main` with
-the default inputs.
+last verified deployment. Service-only pushes can also reuse the running
+Worker. After rotating vault credentials or changing external settings, use
+**Actions ? Deploy ? Run workflow** on `main` with the default inputs to
+republish the Worker and reconcile all enrolled hosts.
 
 Set `guests` under each host in `hosts.json`. Keep guest keys stable for
 Terraform, runner SSH, IP lookup and backups. Edit only the guest's `alias`
