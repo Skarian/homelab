@@ -209,6 +209,6 @@ jobs:
         run: |
           status=0
           for ((attempt=1; attempt<=GITHUB_RUN_ATTEMPT; attempt++)); do
-            bash scripts/cleanup-trial.sh "$GITHUB_RUN_ID-$attempt" || status=1
+            bash tests/live/cleanup.sh "$GITHUB_RUN_ID-$attempt" || status=1
           done
           exit "$status"

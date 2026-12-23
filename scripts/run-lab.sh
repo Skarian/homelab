@@ -52,7 +52,7 @@ cleanup() {
         wrangler r2 object delete "$key" --remote || cleanup_status=1
       done < "$work/test-exports"
     fi
-    if [[ -n ${LIVE_TEST:-} && -z ${GITHUB_ACTIONS:-} ]]; then bash scripts/cleanup-trial.sh "$trial" || cleanup_status=1; fi
+    if [[ -n ${LIVE_TEST:-} && -z ${GITHUB_ACTIONS:-} ]]; then bash tests/live/cleanup.sh "$trial" || cleanup_status=1; fi
     progress "Runner cleanup exited $cleanup_status"
   fi
   rm -rf -- "$work"
@@ -60,7 +60,7 @@ cleanup() {
 }
 trap cleanup EXIT
 if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
-  source scripts/live-test.sh
+  source tests/live/replacement.sh
   trial=${TRIAL:-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT}
   [[ $trial =~ ^[0-9]+-[0-9]+$ ]] || exit 2
   worker=enroll-test-$trial

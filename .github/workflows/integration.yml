@@ -7,6 +7,7 @@ on:
       - apps/**
       - proxmox/**
       - scripts/**
+      - tests/live/**
       - terraform/**
       - "!proxmox/**/*.md"
   workflow_dispatch:
