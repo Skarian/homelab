@@ -2,6 +2,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$HOMELAB_WORKDIR
+export HOMELAB_SERVICES=${HOMELAB_SERVICES:-$repo/config/services}
 cd "${TF_DIR:-$repo/terraform}"
 source "$repo/deploy/progress.sh"
 source "$repo/proxmox/api-token.sh"
@@ -20,11 +21,15 @@ terraform init -input=false -no-color -lockfile=readonly
 progress "Planning guest changes on $HOMELAB_NODE"
 terraform plan -input=false -no-color -out="$work/plan"
 terraform show -json "$work/plan" > "$work/plan.json"
-jq -r '.variables.guests.value[].app | select(. and . != "probe-stopped")' "$work/plan.json" |
+jq -r '.variables.guests.value[].app | select(.)' "$work/plan.json" |
   while read -r app; do
-    dir=$repo/config/services/$app
+    if [[ $app == probe-stopped ]]; then
+      test -f "$HOMELAB_SERVICES/probe/stop.sh" || { echo "Missing probe stop script" >&2; exit 1; }
+      continue
+    fi
+    dir=$HOMELAB_SERVICES/$app
     if [[ -f $dir/app.yml && -f $dir/compose.yml ]] || [[ ! -f $dir/app.yml && ! -f $dir/compose.yml ]]; then
-      echo "Expected exactly one of app.yml or compose.yml in config/services/$app" >&2
+      echo "Expected exactly one of app.yml or compose.yml in $dir" >&2
       exit 1
     fi
   done
@@ -48,7 +53,7 @@ while read -r name _ _ data_disk_gb app <&3; do
   printf '[app]\n%s\n' "$name" > "$work/apps.ini"
   native=
   if [[ $app == probe-stopped ]]; then native=probe
-  elif [[ -n $app && -f $repo/config/services/$app/app.yml ]]; then native=$app
+  elif [[ -n $app && -f $HOMELAB_SERVICES/$app/app.yml ]]; then native=$app
   fi
   progress "Preparing $name for ${app:-stack removal}"
   ssh -F "$work/guest-ssh-config" "$name" "sudo bash -se -- $data_disk_gb $native" < "$repo/guests/prepare.sh" ||
@@ -56,11 +61,11 @@ while read -r name _ _ data_disk_gb app <&3; do
   progress "Configuring ${app:-stopped stack} on $name"
   if [[ $app == probe-stopped ]]; then
     progress "Stopping the probe and taking its final backup on $HOMELAB_NODE"
-    ssh -F "$work/guest-ssh-config" "$name" 'sudo bash -se' < "$repo/config/services/probe/stop.sh"
+    ssh -F "$work/guest-ssh-config" "$name" 'sudo bash -se' < "$HOMELAB_SERVICES/probe/stop.sh"
   elif [[ -n $native ]]; then
     args=()
     if [[ $app == probe ]]; then args=("$@"); fi
-    ansible-playbook -i "$work/apps.ini" "$repo/config/services/$app/app.yml" "${args[@]}"
+    ansible-playbook -i "$work/apps.ini" "$HOMELAB_SERVICES/$app/app.yml" "${args[@]}"
   else
     ansible-playbook -i "$work/apps.ini" "$repo/guests/compose.yml" -e "stack=$app"
   fi || failed+=("$name")

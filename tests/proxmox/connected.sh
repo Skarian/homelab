@@ -9,7 +9,7 @@ check_app() { node python3 - '"$(homelab-ip probe)"' "$@" < "$repo/tests/check-p
 
 connect() {
 workdir=$RUNNER_TEMP/homelab-$1
-export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=$1-pve
+export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=$1-pve HOMELAB_SERVICES=$workdir/services
 export HOMELAB_SSH_CONFIG=$workdir/ssh_config HOMELAB_INVENTORY=$workdir/inventory.ini
 export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
 export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local
@@ -33,7 +33,8 @@ Host *
 EOF
 cp "$(jq -r .caCert "$workdir/proxbase.json")" "$PVE_CA_FILE"
 printf '[proxmox]\npve1 ansible_host=%s ansible_user=root\n' "$HOMELAB_NODE" > "$HOMELAB_INVENTORY"
-mkdir "$TF_DIR"
+mkdir "$TF_DIR" "$HOMELAB_SERVICES"
+ln -s "$repo"/tests/services/{probe,web} "$repo/config/services/factory" "$HOMELAB_SERVICES/"
 cp "$repo"/terraform/{main.tf,provider.tf,versions.tf,.terraform.lock.hcl} "$TF_DIR/"
 }
 

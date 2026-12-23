@@ -63,7 +63,7 @@ jobs:
           git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
           terraform -chdir=terraform init -backend=false -lockfile=readonly
           terraform -chdir=terraform validate
-          ansible-playbook --syntax-check -i 'proxmox,app,' proxmox/playbooks/*.yml guests/compose.yml config/services/*/app.yml
+          ansible-playbook --syntax-check -i 'proxmox,app,' proxmox/playbooks/*.yml guests/compose.yml config/services/*/app.yml tests/services/*/app.yml
 
       - name: Cache Proxmox installation images
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

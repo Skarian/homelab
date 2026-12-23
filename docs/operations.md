@@ -194,7 +194,9 @@ Set `guests` under each host in `hosts.json`. Keep guest keys stable for
 Terraform, runner SSH, IP lookup and backups. Edit only the guest's `alias`
 to change its Proxmox name. Cloud-init may update the guest hostname on reboot.
 Use the stable key in deployment scripts. VM aliases do not create DNS records.
-Only one host can own the probe and its Drive repository.
+The example below uses the rehearsal services in [tests/services](../tests/services).
+To run either sample outside a rehearsal, copy its directory into `config/services`
+before declaring it. Only one host can own the probe and its Drive repository.
 
 ```json
 {
@@ -225,7 +227,7 @@ deleting the original. Both disks belong to the VM and are deleted with it.
 The mount is required at boot so a missing disk cannot silently redirect writes
 to the OS disk. Restore the attachment before restarting the guest.
 The probe keeps its own backup and restore path under `/var/lib`.
-The sample `probe` uses its own playbook and Drive backup. Other apps use
+Native services use `config/services/<app>/app.yml`. Compose services use
 `config/services/<app>/compose.yml`, one stack per VM with a health check on each service.
 The web example serves files from `/srv/homelab/web` on guest loopback.
 Copy any existing named volume there before upgrading this example.
@@ -239,7 +241,8 @@ and `RESTIC_REPOSITORY=rclone:gdrive:homelab/compose HOMELAB_NODE=<source-node> 
 
 ## Moving the probe
 
-For a planned move, enroll the destination first. In one PR, change the source
+Keep the sample in `config/services/probe` on both sides of the move.
+Enroll the destination first. In one PR, change the source
 probe's `app` to `probe-stopped` and declare `"probe": {"app": "probe"}` under
 the destination's `guests`. Leave `initialize_backup` off on the destination.
 The source stops its service and timer and takes a final backup. It keeps

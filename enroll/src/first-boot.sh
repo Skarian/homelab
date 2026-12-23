@@ -29,7 +29,12 @@ json.dump(report, sys.stdout)
 PY
 }
 trap 'failed "$?"' EXIT
-if [ ! -s authkey ]; then
+state=
+if command -v tailscale >/dev/null; then
+  stage connect
+  state=$(tailscale status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["BackendState"])')
+fi
+if [[ $state != Running && ( $state == NeedsLogin || ! -s authkey ) ]]; then
   stage register
   timeout 30 sh -c 'until test -s /etc/pve/pve-root-ca.pem; do sleep 1; done'
   lsblk -J -d -o NAME,SERIAL,MODEL,SIZE,TRAN | python3 -c '
@@ -68,13 +73,15 @@ HOOK
   systemd-run --property=Type=oneshot --remain-after-exit ifreload -a
   touch network-ready
 fi
-stage connect
-tailscale up --auth-key=file:/var/lib/homelab-enroll/authkey --ssh --hostname='__NAME__'
+if [[ $state != Running ]]; then
+  stage connect
+  tailscale up --auth-key=file:/var/lib/homelab-enroll/authkey --ssh --hostname='__NAME__'
+fi
 stage confirm
 tailscale status --json | python3 -c 'import json, sys; json.dump({"node_id": json.load(sys.stdin)["Self"]["ID"]}, sys.stdout)' |
   api joined
 trap - EXIT
-rm authkey
+rm -f authkey
 systemctl disable homelab-enroll.service
 EOF
 chmod 700 /usr/local/sbin/homelab-enroll
@@ -82,7 +89,7 @@ cat > /etc/systemd/system/homelab-enroll.service <<'EOF'
 [Unit]
 Description=Homelab enrollment
 Wants=network-online.target
-After=network-online.target pve-cluster.service
+After=network-online.target pve-cluster.service tailscaled.service
 
 [Service]
 Type=oneshot

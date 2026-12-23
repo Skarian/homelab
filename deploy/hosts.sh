@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-export HOMELAB_WORKDIR=${HOMELAB_WORKDIR:-$(mktemp -d)}
+if [[ -z ${HOMELAB_WORKDIR:-} ]]; then
+  HOMELAB_WORKDIR=$(mktemp -d)
+  trap 'rm -rf -- "$HOMELAB_WORKDIR"' EXIT
+  export HOMELAB_WORKDIR
+fi
 work=$HOMELAB_WORKDIR domain=${DOMAIN:-$(<"$repo/config/domain")}
 tf=${TF_DIR:-$repo/terraform}
 source "$repo/deploy/progress.sh"

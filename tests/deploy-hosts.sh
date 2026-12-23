@@ -78,6 +78,19 @@ touch "$HOMELAB_WORKDIR/guests.tsv"
 EOF
 export RESTIC_PASSWORD=test-password RCLONE_DRIVE_CONFIG=test-drive
 chmod +x deploy/node.sh
+(
+  unset HOMELAB_WORKDIR
+  export TMPDIR="$tmp/laptop"
+  mkdir "$TMPDIR"
+  echo '{}' > records.json.in
+  echo '{}' > hosts.json
+  bash deploy/hosts.sh
+  rmdir "$TMPDIR"
+  mkdir "$TMPDIR"
+  echo '{"first":{"generation":0}}' > hosts.json
+  if bash deploy/hosts.sh; then exit 1; fi
+  rmdir "$TMPDIR"
+)
 echo '{"first":{"name":"first","generation":1},"second":{"name":"second","generation":1}}' > records.json.in
 echo '{"first":{"generation":1},"second":{"generation":1,"guests":{"web":{"app":"web"}}}}' > hosts.json
 if bash deploy/hosts.sh; then exit 1; fi
@@ -274,4 +287,16 @@ chmod +x ssh
 echo 'echo "$HOMELAB_NODE $*" >> backed-up' > backups/compose-data.sh
 if bash backups/compose.sh >backup.log 2>&1; then exit 1; fi
 grep -Fx 'Backup failed for first.web' backup.log
+grep -Fx 'second backup web' backed-up
+mkdir samples
+mv config/services/web samples/
+mkdir config/services/native
+touch config/services/native/app.yml
+echo '{"second":{"generation":2,"guests":{"web":{"app":"web"},"native":{"app":"native"},"probe":{"app":"probe-stopped"}}}}' > hosts.json
+: > backed-up
+if bash backups/compose.sh >backup.log 2>&1; then exit 1; fi
+grep -Fx 'Backup failed for second.web' backup.log
+test ! -s backed-up
+echo '{"second":{"generation":2,"guests":{"web":{"app":"web"}}}}' > hosts.json
+HOMELAB_SERVICES="$tmp/samples" bash backups/compose.sh
 grep -Fx 'second backup web' backed-up
