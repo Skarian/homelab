@@ -18,4 +18,4 @@ configured from `main` by GitHub Actions.
 
 - [Architecture plan](docs/architecture-plan.md): decisions, design, and build status
 - [Operations](docs/operations.md): one-time setup, USB image, onboarding, recovery
-- [Connected test](proxmox/tests/proxbase/README.md)
+- [Connected test](tests/proxmox/README.md)

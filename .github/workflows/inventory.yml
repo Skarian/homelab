@@ -7,7 +7,7 @@ on:
       - config/validate-hosts.jq
       - scripts/**
       - tests/live/**
-      - proxmox/tests/deploy-hosts.sh
+      - tests/deploy-hosts.sh
       - .github/workflows/inventory.yml
       - .github/workflows/deploy.yml
 
@@ -23,4 +23,4 @@ jobs:
           persist-credentials: false
       - run: jq -se -f config/validate-hosts.jq hosts.json
       - run: for script in scripts/*.sh tests/live/*.sh; do bash -n "$script" || exit 1; done
-      - run: bash proxmox/tests/deploy-hosts.sh
+      - run: bash tests/deploy-hosts.sh
