@@ -175,6 +175,9 @@ done
   jq --arg rev "$(git rev-parse HEAD)" 'map_values(. + {state:"verified",verified_commit:$rev,
     deployment:{commit:$rev,stage:"Verified"}})' records.json.in > verified.json
   cp verified.json records.json.in
+  touch README.md
+  git add README.md
+  git -c user.name=test -c user.email=test@example.invalid commit -qm docs
   echo new > config/services/web/compose.yml
   git -c user.name=test -c user.email=test@example.invalid commit -qam update
   echo '{"first":{"generation":1,"guests":{"api":{"app":"api"}}},"second":{"generation":1,"guests":{"site":{"app":"web"}}}}' > hosts.json
@@ -189,6 +192,10 @@ done
   cp verified.json records.json.in
   : > plans
   GITHUB_EVENT_NAME=workflow_dispatch bash deploy/hosts.sh
+  test "$(wc -l < plans)" = 2
+  jq '.first.guests.api.app="probe-stopped"' hosts.json > invalid-role.json
+  : > plans
+  HOSTS_FILE=$tmp/invalid-role.json GITHUB_EVENT_NAME=push bash deploy/hosts.sh
   test "$(wc -l < plans)" = 2
   touch platform
   git add platform

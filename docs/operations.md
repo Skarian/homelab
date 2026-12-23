@@ -174,6 +174,11 @@ key logs in as root.
 
 ## Guests on a node
 
+Pushes can skip verified hosts when only other services changed since their
+last verified deployment. To reconcile all enrolled hosts after a credential
+or external change, use **Actions ? Deploy ? Run workflow** on `main` with
+the default inputs.
+
 Set `guests` under each host in `hosts.json`. Keep guest keys stable for
 Terraform, runner SSH, IP lookup and backups. Edit only the guest's `alias`
 to change its Proxmox name. Cloud-init may update the guest hostname on reboot.
