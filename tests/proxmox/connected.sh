@@ -100,19 +100,19 @@ echo '::endgroup::'
 
 TF_VAR_guests='{}' "$repo/deploy/node.sh"
 terraform -chdir="$TF_DIR" output -json guests | jq -e '. == {}'
-independent_vms
 
 echo '::group::Refuse an oversized VM before apply'
 if TF_VAR_guests='{"oversize":{"memory_mb":16384,"os_disk_gb":256}}' \
     "$repo/deploy/node.sh" > "$workdir/oversize.log" 2>&1; then exit 1; fi
 grep 'Insufficient capacity.*bytes of RAM.*bytes on local-lvm' "$workdir/oversize.log" ||
   { tail -30 "$workdir/oversize.log"; exit 1; }
-if node qm config 9001 >/dev/null 2>&1; then echo 'Refused plan still built a template' >&2; exit 1; fi
+node pvesh get /cluster/resources --type vm --output-format json | jq -e 'all(.[]; .vmid != 9001)'
 terraform -chdir="$TF_DIR" state list > "$workdir/still-empty"
 test ! -s "$workdir/still-empty"
 tokens_gone
 echo '::endgroup::'
 
+independent_vms
 proxbase cp "$fixture/serial-console.py" trial:pve1:/tmp/serial-console.py
 proxbase ssh trial pve1 -- python3 /tmp/serial-console.py > "$workdir/guest-console.log" 2>&1 &
 console_pid=$!
