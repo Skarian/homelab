@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { TOTP } from 'otpauth'
 import firstBoot from './first-boot.sh'
-import { alerts, event, report, tick } from './health.js'
+import { alerts, event, overdue, report, tick } from './health.js'
 
 const text = (body, status = 200) => new Response(body, { status })
 const maxAttempts = 5
@@ -326,7 +326,8 @@ ordering = "network-online"
     const host = this.kv.get('host:' + name)
     if (!expected || bearer(request) !== expected || host?.generation !== generation) return text('unauthorized', 401)
     const at = new Date().toISOString()
-    host.backup = { at, lastSuccess: result === 'success' ? at : host.backup?.lastSuccess, failed: result !== 'success' }
+    host.backup = { at, since: host.backup?.since ?? host.backup?.at ?? at,
+      lastSuccess: result === 'success' ? at : host.backup?.lastSuccess, failed: result !== 'success' }
     this.kv.put('host:' + name, host)
     return text('ok')
   }
@@ -341,7 +342,7 @@ ordering = "network-online"
       const d = h.deployment ?? {}
       const run = d.run || h.run
       const b = h.backup
-      const stale = b && Date.parse(b.at) < Date.now() - 2 * 86400000
+      const stale = overdue(b, Date.now())
       const health = stale ? (b.failed ? 'Overdue (last attempt failed)' : 'Overdue')
         : b?.failed ? 'Failed' : b?.lastSuccess ? 'Succeeded' : 'Pending'
       const retry = h.retry && `${h.retry.phase} ×${h.retry.count} (exit ${h.retry.code})`

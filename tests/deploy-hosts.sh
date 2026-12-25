@@ -10,7 +10,7 @@ cp enroll/wrangler.jsonc "$tmp/enroll/"
 cp guests/ssh.sh "$tmp/guests/"
 cp backups/compose.sh "$tmp/backups/"
 cd "$tmp"
-unset DOMAIN
+unset DOMAIN LAB_MONITORING
 echo lab.test > config/domain
 jq -se -f config/validate-hosts.jq <<< '{"first":{"generation":2,"replace_generation":1}}'
 jq -se -f config/validate-hosts.jq --args terraform/hosts/first.tf <<< '{"first":{"generation":1}}'
@@ -153,7 +153,20 @@ test "$(wc -l < plans)" = 1
 test ! -s verified
 : > plans
 jq '.second.canary_order=1 | .first.canary_order=2' hosts.json > retry.json
-HOSTS_FILE=$tmp/retry.json success=true bash deploy/hosts.sh
+(
+  ansible-playbook() {
+    [[ $* == "-i $HOMELAB_INVENTORY $tmp/proxmox/health/configure.yml" ]] || return 1
+    [[ $(stat -c %a "$HOMELAB_WORKDIR/report.json") == 600 ]] || return 1
+    local token
+    token=$(printf 'fake:report:%s:1' "$HOMELAB_NODE" | sha256sum | cut -d' ' -f1)
+    jq -e --arg t "$token" '.token == $t and .url == (env.ENROLL_URL + "/report/" + env.HOMELAB_NODE)' \
+      "$HOMELAB_WORKDIR/report.json" || return 1
+    echo "$HOMELAB_NODE" >> reported
+  }
+  export -f ansible-playbook
+  LAB_MONITORING=true HOSTS_FILE=$tmp/retry.json success=true bash deploy/hosts.sh
+  diff -u <(printf 'second\nfirst\n') reported
+)
 head -1 plans | grep -Fx -- '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}'
 test "$(wc -l < verified)" = 2
 grep -q '/verified/second' verified
