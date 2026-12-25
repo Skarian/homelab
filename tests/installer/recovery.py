@@ -1,5 +1,6 @@
 """Test a disposable install locally. Never print the login transcript or ticket."""
 
+import errno
 import json
 import os
 import pty
@@ -21,7 +22,20 @@ def console(value):
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if select.select([fd], [], [], 1)[0]:
-                transcript = transcript[-4096:] + os.read(fd, 4096)
+                try:
+                    block = os.read(fd, 4096)
+                except OSError as error:
+                    # util-linux login closes the terminal around vhangup() and
+                    # reopens it before prompting. A PTY master can see EIO in
+                    # this gap. Never retry after submitting a password.
+                    if error.errno != errno.EIO or marker != b"Password:" or os.waitid(
+                            os.P_PID, child, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                        raise
+                    time.sleep(0.02)
+                    continue
+                if not block:
+                    raise RuntimeError("Local login exited before verification")
+                transcript = transcript[-4096:] + block
                 if marker in transcript:
                     return
         raise RuntimeError("Local login did not reach its expected prompt")
