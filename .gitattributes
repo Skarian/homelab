@@ -1,4 +1,5 @@
 *.sh text eol=lf
 *.py text eol=lf
+*.nft text eol=lf
 *.jq text eol=lf
 config/domain text eol=lf

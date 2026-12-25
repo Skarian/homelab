@@ -100,6 +100,8 @@ deploy_node() (
   set -e
   umask 077
   node=$1 address=$2 role=$3 records=$work/records.json
+  unset WORKLOAD_ONLY
+  if grep -Fxq "$node" "$work/scoped"; then export WORKLOAD_ONLY=1; fi
   if [[ -z ${TEST_HOST:-} ]]; then
     work=$work/nodes/$node
     export HOMELAB_WORKDIR=$work TF_DATA_DIR=$work/terraform TF_CLI_ARGS_init="-backend-config=key=production/$node/terraform.tfstate"
@@ -196,19 +198,21 @@ deploy_node() (
 )
 
 unaffected() {
-  local previous
+  local previous targets
   [[ ${GITHUB_EVENT_NAME:-} == push && $role == - ]] || return 1
   previous=$(jq -er --arg name "$name" --slurpfile desired "$desired" '.hosts[$name] |
     select(.name == $name and .address and .generation == $desired[0][$name].generation and
       .state == "verified" and .deployment.stage == "Verified" and .deployment.commit == .verified_commit) |
     .verified_commit' "$work/records.json") || return 1
-  bash "$repo/deploy/changed-targets.sh" "$previous" |
-    jq -e --arg name "$name" --slurpfile desired "$desired" '
+  targets=$(bash "$repo/deploy/changed-targets.sh" "$previous") || return 1
+  echo "$name" >> "$work/scoped"
+  jq -e --arg name "$name" --slurpfile desired "$desired" '
       [$desired[0][$name].guests[]?.app] as $apps |
-      (.hosts | index($name)) == null and all(.services[]; . as $app | ($apps | index($app)) == null)' >/dev/null
+      (.hosts | index($name)) == null and all(.services[]; . as $app | ($apps | index($app)) == null)' <<<"$targets" >/dev/null
 }
 
 > "$work/skipped"
+> "$work/scoped"
 jq -r 'to_entries[] | [.key, .value.guests.probe.app // "-"] | @tsv' "$desired" > "$work/desired.tsv"
 while read -r name role <&3; do
   if unaffected; then

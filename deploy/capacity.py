@@ -12,7 +12,7 @@ from urllib.parse import quote, urlsplit
 MiB = 1024**2
 GiB = 1024**3
 HOST_MEMORY = 2 * GiB
-PINNED_TEMPLATES = {9001, 9002}
+PINNED_TEMPLATES = {9001, 9002, 9003}
 
 
 def require(condition, message):
@@ -225,7 +225,7 @@ def assess(edits, node, get, preparing=False):
     demands = requests(node, edits)
     for name in demands:
         require(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9._-]*", name), "Invalid storage ID")
-    # Both pinned cloud disks fit in 4 GiB. Include their cloud-init drives too.
+    # The pinned cloud disks fit in 4 GiB. Include their cloud-init drives too.
     # Preparation boots one temporary guest at a time, before any new workloads.
     sources = {c["vm_id"] for e in edits if "create" in e["actions"] for c in e["after"].get("clone") or []}
     templates = sources & PINNED_TEMPLATES if preparing else set()

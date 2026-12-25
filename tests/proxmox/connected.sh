@@ -535,6 +535,7 @@ tokens_gone
 }
 
 case "${1:-}" in
+  platform) source "$fixture/platform.sh" ;;
   deploy|update|restore|native|workloads|move|ubuntu|destroy) "$1" ;;
-  *) echo "Usage: $0 deploy|update|restore|native|workloads|move|ubuntu|destroy" >&2; exit 2 ;;
+  *) echo "Usage: $0 deploy|update|restore|native|workloads|move|ubuntu|platform|destroy" >&2; exit 2 ;;
 esac

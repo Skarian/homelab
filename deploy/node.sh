@@ -55,6 +55,17 @@ if [[ ${TRIAL_PASS:-} == interrupt ]]; then
   exit 75
 fi
 
+if [[ -f platform.tf ]]; then
+  terraform output -json platform > "$work/platform.json"
+  if jq -e 'length > 0' "$work/platform.json" >/dev/null &&
+      { [[ -z ${WORKLOAD_ONLY:-} ]] || jq -e 'any(.resource_changes[]?;
+        (.address | startswith("proxmox_virtual_environment_vm.platform[")) and
+        .change.actions != ["no-op"])' "$work/plan.json" >/dev/null; }; then
+    progress "Preparing platform machines on $HOMELAB_NODE"
+    bash "$repo/platform/prepare.sh"
+  fi
+fi
+
 terraform output -json guests | jq -r 'to_entries[] | [.key,.value.id,.value.ip,.value.data_disk_gb,.value.app] | @tsv' > "$work/guests.tsv"
 [[ -s $work/guests.tsv ]] || exit 0
 bash "$repo/guests/ssh.sh"

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Sourced by connected.sh on a fresh, isolated Proxmox host.
+setup_node trial
+export TF_VAR_guests='{}'
+sed 's/node = null/node = "pve1"/g' "$repo/terraform/platform.tf" > "$TF_DIR/platform.tf"
+"$repo/deploy/node.sh"
+tokens_gone
+jq -e '. == {management:9101,backup:9102}' "$workdir/platform.json"
+test ! -s "$workdir/guests.tsv"
+
+dashboard() { ssh -n -F "$workdir/platform/guest-ssh-config" "$@"; }
+test_services() {
+  local role port pem ip timer
+  for role in management backup; do
+    if [[ $role == management ]]; then
+      port=8443 pem=/etc/proxmox-datacenter-manager/auth/api.pem timer=proxmox-datacenter-manager
+    else
+      port=8007 pem=/etc/proxmox-backup/proxy.pem timer=proxmox-backup
+    fi
+    dashboard "$role" "systemctl is-active $timer-daily-update.timer"
+    dashboard "$role" "sudo curl -fsS --max-time 15 --cacert $pem https://127.0.0.1:$port/api2/json/access/domains" |
+      jq -e 'any(.data[]; .realm=="pam")'
+    ip=$(node homelab-ip "$role")
+    node "timeout 5 bash -c 'exec 3<>/dev/tcp/$ip/22'"
+    if node "timeout 5 bash -c 'exec 3<>/dev/tcp/$ip/$port'"; then
+      echo "$role exposed port $port to the LAN" >&2
+      exit 1
+    fi
+    echo "$role passed TLS from loopback and refused access on its LAN address"
+  done
+}
+test_services
+for role in management backup; do
+  dashboard "$role" 'cat /proc/sys/kernel/random/boot_id' > "$workdir/$role.boot"
+done
+ANSIBLE_CONFIG="$repo/proxmox/ansible.cfg" ANSIBLE_SSH_ARGS="-F $workdir/platform/guest-ssh-config" \
+  ansible -i "$workdir/platform/hosts.ini" platform -b -m reboot -a 'reboot_timeout=480'
+"$repo/deploy/node.sh" | tee "$workdir/repeat"
+jq -e 'all(.resource_changes[]; .change.actions==["no-op"])' "$workdir/plan.json"
+for role in management backup; do
+  grep -E "^$role +: .*changed=0 +.*failed=0" "$workdir/repeat"
+  dashboard "$role" 'cat /proc/sys/kernel/random/boot_id' > "$workdir/$role.reboot"
+  if cmp -s "$workdir/$role.boot" "$workdir/$role.reboot"; then exit 1; fi
+done
+test_services
+WORKLOAD_ONLY=1 "$repo/deploy/node.sh" | tee "$workdir/workloads"
+if grep -q 'Preparing platform machines' "$workdir/workloads"; then exit 1; fi
+tokens_gone
+destroy

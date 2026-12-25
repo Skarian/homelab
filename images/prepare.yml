@@ -12,7 +12,7 @@
           {{ item | quote }} {{ image.url | quote }} {{ image.sha256 | quote }}
       vars:
         image: "{{ lookup('file', playbook_dir + '/' + item + '/template.yml') | from_yaml }}"
-      loop: [debian, ubuntu]
+      loop: [debian, ubuntu, trixie]
       when: image.id in template_ids
       register: prepared
       changed_when: "'Created template' in prepared.stdout"

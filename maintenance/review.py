@@ -67,9 +67,9 @@ def sources():
     for template in sorted(Path("images").glob("*/template.yml")):
         url = re.search(r"^url: (https://\S+)$", template.read_text(), re.M)[1]
         index, build = url.rsplit("/", 2)[:2]
-        if index == "https://cloud.debian.org/images/cloud/bookworm":
-            yield "Debian 12 image", build, lambda: newest("https://cloud.debian.org/images/cloud/bookworm/",
-                                                          r'href="(\d{8}-\d+)/"')
+        if index in ("https://cloud.debian.org/images/cloud/bookworm", "https://cloud.debian.org/images/cloud/trixie"):
+            version = 13 if index.endswith("/trixie") else 12
+            yield f"Debian {version} image", build, lambda index=index: newest(index + "/", r'href="(\d{8}-\d+)/"')
         elif index == "https://cloud-images.ubuntu.com/releases/noble":
             yield "Ubuntu 24.04 image", build.removeprefix("release-"), lambda: newest(
                 "https://cloud-images.ubuntu.com/releases/noble/", r'href="release-(\d{8})/"')

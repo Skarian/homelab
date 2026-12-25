@@ -26,7 +26,7 @@ for name in $(jq -r 'keys[]' "$manifest"); do
   if [[ -f $target ]]; then
     [[ $TF_VAR_guests == '{}' ]] || { echo "Conflicting guest declarations for $name" >&2; exit 1; }
     cp "$target" "$root/host.tf"
-  elif [[ $TF_VAR_guests == '{}' ]]; then continue; fi
+  fi
   terraform -chdir="$root" init -lockfile=readonly -backend=false >/dev/null
   terraform -chdir="$root" plan -input=false -refresh=false -out=proposal >/dev/null
   terraform -chdir="$root" show -json proposal | jq -ce --arg node "$name" \
