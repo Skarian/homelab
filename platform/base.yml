@@ -11,6 +11,7 @@
     packages:
       pdm:
         - proxmox-datacenter-manager=1.2.2
+        - proxmox-datacenter-manager-ui=1.2.2
       pbs:
         - proxmox-backup-server=4.2.16-3
         - proxmox-backup-client=4.2.16-2
@@ -94,6 +95,7 @@
         install_recommends: false
         update_cache: "{{ repository.changed or indexes.matched == 0 }}"
         policy_rc_d: 101
+      register: installed
 
     - name: Enable the native daily certificate renewal timer
       ansible.builtin.systemd_service:
@@ -104,7 +106,7 @@
     - name: Start the local service
       ansible.builtin.systemd_service:
         name: "{{ proxy }}.service"
-        state: started
+        state: "{{ 'restarted' if installed.changed else 'started' }}"
         enabled: true
 
     - name: Wait for the private listener
@@ -112,3 +114,14 @@
         host: 127.0.0.1
         port: "{{ dashboard_port }}"
         timeout: 90
+
+    - name: Check the dashboard serves an application page
+      ansible.builtin.uri:
+        url: "https://127.0.0.1:{{ dashboard_port }}/"
+        ca_path: "{{ '/etc/proxmox-datacenter-manager/auth/api.pem' if dashboard else '/etc/proxmox-backup/proxy.pem' }}"
+        return_content: true
+        use_proxy: false
+      register: page
+      until: page.status == 200 and '<script' in page.content and '<title>' in page.content
+      retries: 4
+      delay: 3

@@ -6,6 +6,7 @@ on:
       - hosts.json
       - terraform/**
       - deploy/proposal.sh
+      - deploy/validate-plan.jq
       - deploy/review.py
       - deploy/capacity.py
       - tests/proposal.sh

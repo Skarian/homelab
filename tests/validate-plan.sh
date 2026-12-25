@@ -20,6 +20,10 @@ validate() {
 }
 validate '.after.disk |= reverse'
 validate '.after.disk[1].size = 3'
+for field in '.after.name="management"' '.after.vm_id=9102' '.after.tags=["homelab-platform"]' '.after.tags=["guest-management"]'; do
+  if message=$(validate "$field" 2>&1); then exit 1; fi
+  grep -Fq "Platform VM identities are reserved" <<< "$message"
+done
 for change in 'del(.after.disk[1])' '.after.disk[0].size = 19' '.after.disk[1].serial = "other"' '.after.disk[1].datastore_id = "other"'; do
   if message=$(validate "$change" 2>&1); then exit 1; fi
   grep -Fq "Only disk growth" <<< "$message"
