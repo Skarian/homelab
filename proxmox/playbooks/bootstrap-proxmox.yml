@@ -6,7 +6,6 @@
     pve_user: terraform@pve
     pve_group: terraform-users
     pve_role: TerraformUser
-    vm_storage: "{{ lookup('env', 'PVE_VM_STORAGE') or 'local-lvm' }}"
 
   tasks:
     - name: Resolve current guest addresses through the guest agent
@@ -19,12 +18,6 @@
       ansible.builtin.script: ../storage.sh
       register: storage
       changed_when: "'Added data-' in storage.stdout"
-
-    - name: Prepare the guest template
-      ansible.builtin.script:
-        cmd: ../prepare-template.sh {{ vm_storage }}
-      register: template_prepare
-      changed_when: "'Created template 9001' in template_prepare.stdout"
 
     - name: Check existing roles
       ansible.builtin.command: pveum role list --output-format json

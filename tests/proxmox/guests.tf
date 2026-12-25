@@ -2,6 +2,11 @@ variable "owner_key" {
   type = string
 }
 
+variable "owner_user" {
+  type    = string
+  default = "debian"
+}
+
 moved {
   from = proxmox_virtual_environment_vm.debian["delphi"]
   to   = proxmox_virtual_environment_vm.workload["delphi"]
@@ -12,7 +17,7 @@ resource "proxmox_virtual_environment_vm" "workload" {
   name        = each.key
   node_name   = var.node_name
   description = "Managed by Terraform"
-  tags        = ["terraform", "debian", "guest-${each.key}"]
+  tags        = ["terraform", each.key == "ubuntu" ? "ubuntu" : "debian", "guest-${each.key}"]
   started     = true
   on_boot     = true
 
@@ -76,7 +81,7 @@ resource "proxmox_virtual_environment_vm" "workload" {
       }
     }
     user_account {
-      username = "debian"
+      username = var.owner_user
       keys     = each.key == "delphi" ? null : [var.owner_key]
     }
   }

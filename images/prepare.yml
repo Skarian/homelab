@@ -1,0 +1,18 @@
+---
+- name: Prepare templates requested by new VMs
+  hosts: proxmox
+  gather_facts: false
+  vars:
+    storage: "{{ lookup('env', 'PVE_VM_STORAGE') or 'local-lvm' }}"
+  tasks:
+    - name: Import the pinned image and install the guest agent
+      ansible.builtin.script:
+        cmd: >-
+          prepare-template.sh {{ storage | quote }} {{ image.id | int }}
+          {{ item | quote }} {{ image.url | quote }} {{ image.sha256 | quote }}
+      vars:
+        image: "{{ lookup('file', playbook_dir + '/' + item + '/template.yml') | from_yaml }}"
+      loop: [debian, ubuntu]
+      when: image.id in template_ids
+      register: prepared
+      changed_when: "'Created template' in prepared.stdout"

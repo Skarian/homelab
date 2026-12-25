@@ -477,6 +477,25 @@ echo 'PASS: failed final backup kept source data for retry with writer and timer
 )
 }
 
+ubuntu() (
+  export TF_VAR_guests='{}' TF_VAR_template_vm_id=9002 TF_VAR_owner_user=ubuntu TF_VAR_owner_key
+  ssh-keygen -q -t ed25519 -N '' -f "$workdir/ubuntu-key"
+  TF_VAR_owner_key=$(cat "$workdir/ubuntu-key.pub")
+  cp "$fixture/guests.tf" "$TF_DIR/host.tf"
+  echo 'locals { workloads = toset(["ubuntu"]) }' > "$TF_DIR/names.tf"
+  "$repo/deploy/node.sh"
+  id=$(terraform -chdir="$TF_DIR" output -json workload_ids | jq -er .ubuntu)
+  node qm guest exec "$id" --timeout 0 -- cloud-init status --wait | jq -e '.exitcode == 0'
+  node qm guest exec "$id" -- cat /etc/ssh/ssh_host_ed25519_key.pub |
+    jq -er 'select(.exitcode == 0) | "ubuntu " + ."out-data"' > "$workdir/ubuntu-known"
+  ip=$(node qm guest exec "$id" -- hostname -I | jq -er 'select(.exitcode == 0)."out-data" | split(" ")[0]')
+  ssh -F "$HOMELAB_SSH_CONFIG" -J "$HOMELAB_NODE" -i "$workdir/ubuntu-key" -o BatchMode=yes \
+    -o HostKeyAlias=ubuntu -o UserKnownHostsFile="$workdir/ubuntu-known" \
+    "ubuntu@$ip" '. /etc/os-release && test "$ID $VERSION_ID" = "ubuntu 24.04" && echo "$PRETTY_NAME"'
+  test ! -s "$workdir/guests.tsv"
+  destroy
+)
+
 destroy() {
 (
   pve_token "$HOMELAB_NODE"
@@ -488,6 +507,6 @@ tokens_gone
 }
 
 case "${1:-}" in
-  deploy|update|restore|native|workloads|move|destroy) "$1" ;;
-  *) echo "Usage: $0 deploy|update|restore|native|workloads|move|destroy" >&2; exit 2 ;;
+  deploy|update|restore|native|workloads|move|ubuntu|destroy) "$1" ;;
+  *) echo "Usage: $0 deploy|update|restore|native|workloads|move|ubuntu|destroy" >&2; exit 2 ;;
 esac
