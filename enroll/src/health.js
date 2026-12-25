@@ -13,6 +13,8 @@ function refresh(store, state, now) {
   for (const [name, config] of Object.entries(JSON.parse(store.env.HOSTS ?? '{}'))) {
     const host = store.kv.get('host:' + name)
     if (!host || host.generation !== config.generation || host.state !== 'verified') continue
+    const expiry = Date.parse(host.device_key_expiry)
+    if (Number.isFinite(expiry) && expiry - now < 14 * day) active.push(name + '/device-key')
     const report = state.reports[name]
     if (report?.generation !== host.generation) {
       state.reports[name] = { generation: host.generation, waiting: now }
@@ -27,11 +29,9 @@ function refresh(store, state, now) {
     if (report.failed) active.push(name + '/backup-failed')
     if (report.lastBackup !== undefined && (!report.lastBackup || now - report.lastBackup >= 30 * 60 * minute))
       active.push(name + '/backup-overdue')
-    const expiry = Date.parse(host.device_key_expiry)
-    if (Number.isFinite(expiry) && expiry - now < 14 * day) active.push(name + '/device-key')
   }
   for (const [name, job] of Object.entries(state.jobs)) if (!job.ok) active.push(name + '/failed')
-  if (now - (state.jobs.maintenance?.at ?? state.since) >= 35 * day) active.push('maintenance/overdue')
+  if (now - (state.jobs.maintenance?.lastSuccess ?? state.since) >= 35 * day) active.push('maintenance/overdue')
   for (const event of diff(state.active, active)) {
     state.history.push({ ...event, at: now, muted: !state.enabled })
   }
@@ -74,7 +74,8 @@ export async function event(request, name) {
   const body = await request.json().catch(() => null)
   if (typeof body?.ok !== 'boolean' || typeof body.run !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.run)) return invalid()
   const state = read(this), at = Date.now()
-  state.jobs[name] = { at, ok: body.ok, run: String(body.run) }
+  const lastSuccess = body.ok ? at : state.jobs[name]?.lastSuccess
+  state.jobs[name] = { at, ok: body.ok, run: body.run, lastSuccess }
   refresh(this, state, at)
   return new Response('ok')
 }

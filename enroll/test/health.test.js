@@ -92,6 +92,39 @@ test('missed host reports, actual backup time and a six-month GitHub gap', async
   expect(mail).toContain('Recovered maintenance/overdue')
 })
 
+test('device-key warnings do not depend on the host reporting', async () => {
+  const now = Date.now()
+  await session(store => store.kv.put('host:first', {
+    state: 'verified', generation: 1, device_key_expiry: new Date(now + 86400_000).toISOString(),
+  }))
+  await toggle(true)
+  expect(await deliver(now)).toEqual(['Alert first/device-key'])
+  expect(await deliver(now + 20 * 60_000)).toEqual(['Alert first/offline'])
+  await report(normal)
+  expect(await deliver()).toEqual(['Recovered first/offline'])
+  expect((await status()).active).toEqual(['first/device-key'])
+})
+
+test('only a successful maintenance review clears an overdue incident', async () => {
+  const maintenance = (ok, run) => call('POST', 'event/maintenance', admin, { ok, run })
+  await maintenance(true, '1')
+  await session(store => {
+    const state = store.kv.get('monitor')
+    state.jobs.maintenance.lastSuccess -= 36 * 86400_000
+    store.kv.put('monitor', state)
+  })
+  await toggle(true)
+  expect((await deliver())[0]).toContain('Alert maintenance/overdue')
+  await maintenance(false, '2')
+  expect(await deliver()).toEqual(['Alert maintenance/failed https://github.com/example/homelab/actions/runs/2'])
+  await maintenance(false, '3')
+  expect(await deliver()).toEqual([])
+  expect((await status()).active).toContain('maintenance/overdue')
+  await maintenance(true, '4')
+  expect((await deliver())[0]).toContain('Recovered maintenance/overdue')
+  expect((await status()).active).toEqual([])
+})
+
 test('failure messages link to the run and health events do not leak enrollment details', async () => {
   await toggle(true)
   await report({ ...normal, storage: 93, security: 2, diskErrors: 1, failed: true, lastBackup: 0 })
