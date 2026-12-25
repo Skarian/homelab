@@ -20,6 +20,7 @@ on:
       - "!proxmox/**/*.md"
       - "!tests/**/*.md"
       - "!tests/installer/**"
+      - "!tests/backup/**"
   workflow_dispatch:
     inputs:
       move:
