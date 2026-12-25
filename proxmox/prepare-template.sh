@@ -31,7 +31,14 @@ until qm guest cmd 9001 ping >/dev/null 2>&1; do
   qm status 9001 | grep -q running
   sleep 2
 done
-qm guest exec 9001 -- sh -c 'cloud-init status --wait && cloud-init clean --logs && truncate -s 0 /etc/machine-id && ln -sf /etc/machine-id /var/lib/dbus/machine-id && rm -f /etc/ssh/ssh_host_*' |
+qm guest exec 9001 -- sh -ec '
+  cloud-init status --wait
+  cloud-init clean --logs
+  rm -f /var/cache/apt/pkgcache.bin /var/cache/apt/srcpkgcache.bin
+  truncate -s 0 /etc/machine-id
+  ln -sf /etc/machine-id /var/lib/dbus/machine-id
+  rm -f /etc/ssh/ssh_host_*
+' |
   python3 -c 'import json,sys; result=json.load(sys.stdin); print(result); sys.exit(result["exitcode"])'
 qm shutdown 9001
 qm set 9001 --delete cicustom

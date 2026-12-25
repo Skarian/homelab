@@ -46,6 +46,7 @@ if [[ ${TRIAL_PASS:-} == interrupt ]]; then
 fi
 
 terraform output -json guests | jq -r 'to_entries[] | [.key,.value.id,.value.ip,.value.data_disk_gb,.value.app] | @tsv' > "$work/guests.tsv"
+[[ -s $work/guests.tsv ]] || exit 0
 bash "$repo/guests/ssh.sh"
 export ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config"
 failed=()

@@ -63,6 +63,15 @@ jobs:
           git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
           terraform -chdir=terraform init -backend=false -lockfile=readonly
           terraform -chdir=terraform validate
+          terraform fmt -check tests/proxmox/guests.tf
+          for host in terraform/hosts/*.tf; do
+            [[ -f $host ]] || continue
+            root=$(mktemp -d)
+            cp terraform/*.tf terraform/.terraform.lock.hcl "$root/"
+            cp "$host" "$root/host.tf"
+            terraform -chdir="$root" init -backend=false -lockfile=readonly
+            terraform -chdir="$root" validate
+          done
           ansible-playbook --syntax-check -i 'proxmox,app,' proxmox/playbooks/*.yml guests/compose.yml config/services/*/app.yml tests/services/*/app.yml
 
       - name: Cache Proxmox installation images

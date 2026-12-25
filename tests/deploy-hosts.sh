@@ -60,6 +60,12 @@ cat > deploy/node.sh <<'EOF'
 [[ -s $HOMELAB_SSH_CONFIG && -s $HOMELAB_INVENTORY && -s $PVE_CA_FILE ]] || exit 1
 [[ $TF_VAR_node_name == "$HOMELAB_NODE" && $TF_VAR_pve_endpoint == "https://$HOMELAB_NODE.lab.test:8006/" ]] || exit 1
 grep -Fxq "127.0.0.1 $HOMELAB_NODE.lab.test" "$tmp/pinned" || exit 1
+if [[ -f $tmp/terraform/hosts/$HOMELAB_NODE.tf ]]; then
+  cmp "$tmp/terraform/hosts/$HOMELAB_NODE.tf" "$TF_DIR/host.tf" || exit 1
+  [[ -f $TF_DIR/.terraform.lock.hcl && -f $TF_DIR/backend.tf && ! -d $TF_DIR/hosts ]] || exit 1
+  echo "$HOMELAB_NODE" >> "$tmp/native"
+  exit 0
+fi
 echo "$TF_CLI_ARGS_init $TF_VAR_guests" >> "$tmp/plans"
 [[ ! -v RESTIC_PASSWORD && ! -v RCLONE_DRIVE_CONFIG ]] || exit 1
 if [[ $(jq -r '.probe.app' <<< "$TF_VAR_guests") == probe ]]; then
@@ -102,6 +108,22 @@ grep -F '"hosts":["first"]' events | grep 'first failed at'
 grep -F 'first failed at' stage
 test "$(wc -l < verified)" = 1
 grep -q '/verified/second' verified
+(
+  mkdir -p terraform/hosts
+  touch terraform/{backend.tf,.terraform.lock.hcl}
+  echo 'locals { name = "delphi" }' > terraform/hosts/first.tf
+  echo 'locals { name = "other" }' > terraform/hosts/second.tf
+  jq '.first.guests = .second.guests | del(.second.guests)' hosts.json > mixed.json
+  export HOMELAB_WORKDIR=$tmp/fresh GITHUB_STEP_SUMMARY=$tmp/fresh/summary
+  mkdir "$HOMELAB_WORKDIR"
+  if HOSTS_FILE=$tmp/mixed.json bash deploy/hosts.sh >conflict 2>&1; then exit 1; fi
+  grep -F 'first has both Terraform and inventory guest declarations' conflict
+  grep -F 'first failed at Checking guest declarations for first' "$HOMELAB_WORKDIR/stage"
+  grep -F 'first at test-commit exited 1' "$GITHUB_STEP_SUMMARY"
+  grep -F 'second at test-commit exited 0' "$GITHUB_STEP_SUMMARY"
+  test "$(cat native)" = second
+  rm terraform/hosts/{first,second}.tf
+)
 echo '{"first":{"generation":1,"guests":{"probe":{"app":"probe"}}},"second":{"generation":1,"guests":{"probe":{"app":"probe"}}}}' > hosts.json
 if bash deploy/hosts.sh; then exit 1; fi
 test "$(wc -l < plans)" = 2

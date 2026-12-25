@@ -79,6 +79,20 @@ deploy_node() (
   ROLLOUT=$(jq -nc --arg node "$node" --arg commit "$commit" '{hosts:[$node],commit:$commit,run:env.GITHUB_RUN_ID}')
   export ROLLOUT
   trap 'if (( $? )); then progress "$node failed at $(cat "$work/stage")"; fi' EXIT
+  progress "Checking guest declarations for $node"
+  TF_VAR_guests=$(jq -c --arg node "$node" '.[$node].guests // {}' "$desired")
+  export TF_VAR_guests
+  if [[ -z ${TEST_HOST:-} && -f $tf/hosts/$node.tf ]]; then
+    if [[ $TF_VAR_guests != '{}' ]]; then
+      log_event "$node has both Terraform and inventory guest declarations"
+      exit 1
+    fi
+    TF_DIR=$(mktemp -d "$work/root.XXXXXX")
+    export TF_DIR
+    cp "$tf"/*.tf "$tf/.terraform.lock.hcl" "$TF_DIR/"
+    cp "$tf/hosts/$node.tf" "$TF_DIR/host.tf"
+    tf=$TF_DIR
+  fi
   progress "Configuring pinned SSH, Proxmox CA and DNS for $node.$domain"
   jq -r --arg h "$node" --arg n "$node.$domain" '.hosts[$h].host_keys | split("\n")[] | select(. != "")
     | "\($n) " + (split(" ")[0:2] | join(" "))' "$records" > "$work/known_hosts"
@@ -90,8 +104,6 @@ deploy_node() (
     printf '%s %s\n' "$address" "$node.$domain" | sudo tee -a /etc/hosts >/dev/null
   fi
   printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$work/known_hosts" >> "$work/ssh_config"
-  TF_VAR_guests=$(jq -c --arg node "$node" '.[$node].guests // {}' "$desired")
-  export TF_VAR_guests
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
   args=()
