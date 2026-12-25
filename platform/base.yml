@@ -29,6 +29,18 @@
         test "$(systemd-detect-virt --vm)" = qemu || test "$(systemd-detect-virt --vm)" = kvm
       changed_when: false
 
+    - name: Keep the subscription-only feed disabled across package installs and later refreshes
+      ansible.builtin.copy:
+        dest: "/etc/apt/sources.list.d/{{ suite }}-enterprise.sources"
+        mode: "0644"
+        content: |
+          Types: deb
+          URIs: https://enterprise.proxmox.com/debian/{{ suite }}
+          Suites: trixie
+          Components: {{ suite }}-enterprise
+          Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+          Enabled: no
+
     - name: Install firewall and package tools
       ansible.builtin.apt:
         name: [ca-certificates, curl, nftables, openssl, unzip]
@@ -92,6 +104,7 @@
     - name: Install the selected platform release
       ansible.builtin.apt:
         name: "{{ packages[suite] }}"
+        dpkg_options: force-confold
         install_recommends: false
         update_cache: "{{ repository.changed or indexes.matched == 0 }}"
         policy_rc_d: 101
