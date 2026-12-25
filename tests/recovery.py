@@ -10,7 +10,7 @@ import unittest
 VAULT = "v" * 26
 HOST = {"first": {"generation": 1}}
 CLI = '''#!/usr/bin/python3
-import json, os, sys
+import json, os, secrets, sys
 from pathlib import Path
 args = sys.argv[1:]
 assert args[0] == "item" and args[args.index("--vault") + 1] == "v" * 26
@@ -22,12 +22,17 @@ if args[1] == "list":
     assert "--include-archive" in args
     print(json.dumps(data))
 elif args[1] == "create":
-    assert "--generate-password=32,letters,digits" in args and "username=root" in args
     if mode == "readonly":
         sys.exit("secret error text")
-    item = {"id": chr(97 + len(data))*26, "title": args[args.index("--title")+1],
-            "vault": {"id":"v"*26}, "category":"LOGIN", "state":"ACTIVE",
-            "fields":[{"id":"username", "value":"root"}, {"id":"password", "value":"PrivateFixture0"*2+"AB"}]}
+    if "-" in args:
+        item = json.load(sys.stdin)
+        assert item["category"] == "LOGIN" and item["fields"][1]["type"] == "CONCEALED"
+        assert item["fields"][1]["value"] not in " ".join(args)
+    else:
+        assert "--generate-password=32,letters,digits" in args and "username=root" in args
+        item = {"title":args[args.index("--title")+1], "category":"LOGIN",
+                "fields":[{"id":"username", "value":"root"}, {"id":"password", "value":secrets.token_hex(16)}]}
+    item.update(id=chr(97 + len(data))*26, vault={"id":"v"*26}, state="ACTIVE")
     data.append(item)
     db.write_text(json.dumps(data))
     if mode == "interrupted":

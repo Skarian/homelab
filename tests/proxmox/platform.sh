@@ -46,6 +46,7 @@ for role in management backup; do
   if cmp -s "$workdir/$role.boot" "$workdir/$role.reboot"; then exit 1; fi
 done
 test_services
+source "$fixture/commission.sh"
 WORKLOAD_ONLY=1 "$repo/deploy/node.sh" | tee "$workdir/workloads"
 if grep -q 'Preparing platform machines' "$workdir/workloads"; then exit 1; fi
 node qm shutdown 9102 --timeout 180

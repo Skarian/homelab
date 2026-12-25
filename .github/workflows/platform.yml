@@ -12,6 +12,10 @@ on:
       - guests/ssh.sh
       - deploy/node.sh
       - deploy/hosts.sh
+      - deploy/commission.py
+      - deploy/recovery.py
+      - tests/recovery.py
+      - tests/proxmox/commission.sh
       - deploy/capacity.py
       - deploy/validate-plan.jq
       - proxmox/**

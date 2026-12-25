@@ -16,6 +16,8 @@ on:
       - tests/live/**
       - tests/deploy-hosts.sh
       - tests/recovery.py
+      - tests/commission.py
+      - platform/**
       - tests/validate-plan.sh
       - tests/capacity.py
       - .github/workflows/inventory.yml
@@ -41,4 +43,5 @@ jobs:
       - run: bash tests/validate-plan.sh
       - run: python3 -B tests/capacity.py
       - run: python3 -B tests/recovery.py
+      - run: python3 -B tests/commission.py
       - run: bash tests/deploy-hosts.sh

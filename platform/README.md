@@ -28,7 +28,7 @@ The base playbook installs the two native services and their web UIs and enables
 their daily maintenance timers. It blocks direct network connections to
 8443 and 8007 before either proxy starts. Loopback still works. Installing
 the packages alone provides no remote access, certificates for custom
-domains, single sign-on, fleet registration or working backup destination.
+domains, single sign-on or working backup destination.
 
 The monthly review compares the server, UI and backup client pins against
 the corresponding Proxmox package indexes. Review and update the pins
@@ -38,3 +38,41 @@ The **Private management and backup** test provisions both VMs on a disposable
 host, checks the private HTTPS endpoints and denied LAN connections, reboots
 both guests, checks a second deploy and destroys the local Terraform state.
 It uses no lab account.
+
+## Native fleet access
+
+The optional `LAB_PLATFORM=true` step uses the verified SSH sessions from
+a full deployment. It runs only for the physical lab on trusted main. It
+requires connectivity from management to the enrolled hosts on port 8006
+and the recovery vault writer. Keep it disabled until both are ready.
+The agent uses native APIs. It never needs to invoke commissioning itself.
+
+| Credential | Intended use | Effective permissions |
+| --- | --- | --- |
+| `operations@pdm!agent` | Agent reads the fleet | `ResourceAuditor` at `/resource` |
+| `homelab-agent@pve!gN` | Agent reads a node directly | `PVEAuditor` |
+| `homelab-pdm@pve!gN` | PDM connects to an enrolled host | `PVEAuditor`, `VM.PowerMgmt` and `Sys.PowerMgmt` |
+| `Proxmox management console` | Owner recovery in the VM console or dashboard | `root@pam` with SSH password login disabled |
+
+Grant the agent access only to the reader credentials. Never share the vault
+writer, management console login, backing PDM tokens or deployment credentials.
+No agent power privileges or `Sys.Modify` are granted. USB enumeration may
+require `Sys.Modify` on PVE. Even without propagation it permits datacenter
+writes. Leave that decision to the owner.
+
+Use `GET /api2/json/resources/list?max-age=0` to find a VM. A cached result
+can survive a disconnect. Confirm the chosen host through
+`GET /api2/json/pve/remotes/{id}/nodes` and require the expected online node.
+Use its native PVE endpoints `/nodes/{node}/status`, `/storage`, `/disks/list`,
+`/disks/lvmthin`, `/hardware/pci`, `/network` and `/qemu/{vmid}/config` under
+the node for placement details. Check pending settings as well as current
+ones. Missing evidence means unknown capacity. Terraform checks again
+immediately before applying.
+
+The recovery vault stores each node token once per generation, the dashboard
+reader by VM machine ID and a stable console login. The management VM can be
+rebuilt from the same enrolled nodes with a fresh reader. A lost create
+response is safe if the item was saved. If the provider issued a token but
+the vault never received it, reconcile that specific token with the owner.
+Deployment refuses to replace an unaccounted token or overwrite a foreign
+remote. Retire decommissioned remotes explicitly after fencing the old host.

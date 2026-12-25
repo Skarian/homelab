@@ -2,7 +2,8 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-work=$(mktemp -d)
+work=$(mktemp -d /tmp/homelab-XXXXXXXXXX)
+handoff=false
 export HOMELAB_WORKDIR=$work
 DOMAIN=${DOMAIN:-$(<config/domain)}
 export DOMAIN
@@ -40,7 +41,7 @@ cleanup() {
   if [[ -n ${TEST_HOST:-} ]]; then
     cleanup_trial "$status" || cleanup_status=$?
   fi
-  rm -rf -- "$work"
+  if [[ ${handoff:-} != true || $status != 0 ]]; then rm -rf -- "$work"; fi
   exit "$((status != 0 ? status : cleanup_status))"
 }
 trap cleanup EXIT
@@ -100,3 +101,9 @@ fi
 unset seed OPERATIONS_TOKEN ALERT_TO
 progress "Deploying enrolled hosts"
 deploy/hosts.sh
+if [[ ${LAB_PLATFORM:-} == true && -n ${GITHUB_OUTPUT:-} ]] &&
+   compgen -G "$work/nodes/*/platform/guest-ssh-config" >/dev/null; then
+  # Only the following trusted step has the vault writer. Its always() cleanup owns the directory.
+  echo "platform_work=$work" >> "$GITHUB_OUTPUT"
+  handoff=true
+fi

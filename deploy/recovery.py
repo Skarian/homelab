@@ -13,9 +13,10 @@ def require(condition):
         raise ValueError("Ambiguous or invalid emergency login")
 
 
-def op(vault, *args):
+def op(vault, *args, template=None):
     # Never relay the CLI response or its error text to the job log.
     result = subprocess.run(["op", "item", *args, "--vault", vault, "--format", "json"],
+                            input=json.dumps(template).encode() if template else b"",
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=True)
     return json.loads(result.stdout)
 
@@ -31,33 +32,48 @@ def find(vault, title):
     return matches[0]["id"]
 
 
-def password(item, vault, title, item_id):
+def password(item, vault, title, item_id, username, pattern):
     require(item["id"] == item_id and item["vault"]["id"] == vault and item["title"] == title
             and item["category"] == "LOGIN" and item.get("state", "ACTIVE") == "ACTIVE")
     login = {field["id"]: field.get("value") for field in item["fields"]}
-    require(login["username"] == "root" and re.fullmatch(r"[a-zA-Z0-9]{32}", login["password"]))
+    require(login["username"] == username and re.fullmatch(pattern, login["password"]))
     return login["password"]
 
 
+def login(vault, title, username="root", issue=None, pattern=r"[a-zA-Z0-9]{32}"):
+    """Reuse a unique login. When issuing a service token, save its only copy through stdin."""
+    require(re.fullmatch(r"[a-z0-9]{26}", vault) and os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"))
+    item_id = find(vault, title)
+    created = issued = None
+    if item_id is None:
+        if issue is None:
+            created = op(vault, "create", "--category=login", "--title", title,
+                         "--generate-password=32,letters,digits", "--reveal", "username=" + username)
+        else:
+            issued = issue()
+            require(re.fullmatch(pattern, issued))
+            template = {"category": "LOGIN", "title": title, "fields": [
+                {"id": "username", "type": "STRING", "purpose": "USERNAME", "value": username},
+                {"id": "password", "type": "CONCEALED", "purpose": "PASSWORD", "value": issued}]}
+            created = op(vault, "create", "--reveal", "-", template=template)
+        item_id = find(vault, title)
+        require(item_id == created["id"])
+    require(re.fullmatch(r"[a-z0-9]{26}", item_id))
+    item = op(vault, "get", item_id, "--reveal")
+    value = password(item, vault, title, item_id, username, pattern)
+    if created:
+        require(value == password(created, vault, title, item_id, username, pattern))
+    if issued:
+        require(value == issued)
+    return item_id, value
+
+
 def prepare(hosts, vault):
-    if hosts:
-        require(re.fullmatch(r"[a-z0-9]{26}", vault) and os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"))
     hashes = {}
     for host, machine in hosts.items():
         generation = machine["generation"]
         title = f"Proxmox {host} generation {generation}"
-        item_id = find(vault, title)
-        created = None
-        if item_id is None:
-            created = op(vault, "create", "--category=login", "--title", title,
-                         "--generate-password=32,letters,digits", "--reveal", "username=root")
-            item_id = find(vault, title)
-            require(item_id == created["id"])
-        require(re.fullmatch(r"[a-z0-9]{26}", item_id))
-        item = op(vault, "get", item_id, "--reveal")
-        value = password(item, vault, title, item_id)
-        if created:
-            require(value == password(created, vault, title, item_id))
+        item_id, value = login(vault, title)
         # A unique, stable salt lets a later run check the installed verifier without rotating it.
         hashed = subprocess.check_output(["openssl", "passwd", "-6", "-salt", item_id[:16], "-stdin"],
                                          input=value.encode(), env={"PATH": os.environ["PATH"]}).decode().strip()
