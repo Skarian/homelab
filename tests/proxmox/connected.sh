@@ -306,7 +306,7 @@ NODE
 native() {
   if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- config/services/factory/{app.yml,native} tests/proxmox/connected.sh; then return; fi
   local guests
-  guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests")
+  guests=$(jq -c '.factory={app:"factory",cores:1,data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests")
   workspace() { ssh -F "$workdir/guest-ssh-config" factory "sudo -Hu factory sh -ec 'cd /srv/factory && $1'"; }
   TF_VAR_guests="$guests" "$repo/deploy/node.sh"
   isolation factory

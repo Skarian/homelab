@@ -4,7 +4,7 @@ name: trial
 nodes:
   count: 1
   defaults:
-    cpus: 3
+    cpus: 2
     memory: 7G
     nested: true
     rootDisk:

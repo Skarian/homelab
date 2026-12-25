@@ -3,6 +3,8 @@ qm list
 pvesm status
 lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS
 free -h
+grep -H . /sys/kernel/mm/ksm/{run,pages_sharing}
+journalctl -k -b -p warning --no-pager | tail -30
 cat /proc/pressure/{memory,io}
 df -h
 pvesh get /nodes/pve1/tasks --output-format json |
@@ -17,6 +19,7 @@ for config in /etc/pve/qemu-server/*.conf; do
     pvesh get "/nodes/pve1/qemu/$vmid/status/current" --output-format json |
       python3 -c 'import json,sys; s=json.load(sys.stdin); print({k:s.get(k) for k in ("vmid","name","status","qmpstatus","uptime","mem","maxmem","cpu","diskread","diskwrite")})'
     qm guest cmd "$vmid" network-get-interfaces
+    qm guest exec "$vmid" -- sh -c 'journalctl -k -b -p warning --no-pager | tail -30'
     qm guest exec "$vmid" -- sh -c 'free -h; cat /proc/pressure/memory /proc/pressure/io; cloud-init status --long; ip address; systemctl status qemu-guest-agent; tail -80 /var/log/cloud-init-output.log'
   fi
 done
