@@ -18,15 +18,21 @@ backup servers open the same repository.
 
 On a full deployment the host verifies the VM ID, name, running state,
 cloud-init result and guest host key before Ansible connects. A stopped
-platform VM stays stopped. Start it explicitly to resume reconciliation.
+platform VM stays stopped and is skipped. Start it explicitly to resume
+reconciliation. Platform setup runs after workload configuration. A failed
+setup prevents marking the host verified and stops the multi-host rollout.
 An ordinary change confined to a verified host's workload file skips this
 access when the platform resources have no changes.
 
-The base playbook installs the two native services separately and enables
+The base playbook installs the two native services and their web UIs and enables
 their daily maintenance timers. It blocks direct network connections to
 8443 and 8007 before either proxy starts. Loopback still works. Installing
 the packages alone provides no remote access, certificates for custom
 domains, single sign-on, fleet registration or working backup destination.
+
+The monthly review compares the server, UI and backup client pins against
+the corresponding Proxmox package indexes. Review and update the pins
+together. Deployment refuses to downgrade an independently upgraded server.
 
 The **Private management and backup** test provisions both VMs on a disposable
 host, checks the private HTTPS endpoints and denied LAN connections, reboots

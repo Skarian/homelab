@@ -8,7 +8,11 @@ def growth_only:
 (.resource_changes // []) as $changes |
 ([$changes[] | select(.change.actions | index("delete")) | .address] - ($allowed | split(" "))) as $deletes |
 [$changes[] | select(.type == "proxmox_virtual_environment_vm" and .mode != "data")] as $vms |
-if any($vms[]; .previous_address != null) and any($vms[]; .change.actions != ["no-op"])
+if any($vms[]; (.address | startswith("proxmox_virtual_environment_vm.platform[") | not) and
+        (.change.after | .name == "management" or .name == "backup" or .vm_id == 9101 or .vm_id == 9102 or
+          any(.tags[]?; . == "homelab-platform" or . == "guest-management" or . == "guest-backup")))
+then error("Platform VM identities are reserved")
+elif any($vms[]; .previous_address != null) and any($vms[]; .change.actions != ["no-op"])
 then error("Move VM addresses separately from VM changes")
 elif any($vms[]; .previous_address != null) and .output_changes.guests.after == {} and
      any(.output_changes.guests.before[]?; .app)

@@ -7,9 +7,16 @@ on:
       - .github/workflows/platform.yml
       - platform/**
       - images/prepare*
+      - images/required.jq
       - images/trixie/**
       - guests/ssh.sh
+      - deploy/node.sh
+      - deploy/hosts.sh
+      - deploy/capacity.py
+      - deploy/validate-plan.jq
+      - proxmox/**
       - terraform/platform.tf
+      - tests/proxmox/connected.sh
       - tests/proxmox/platform.sh
       - tests/proxmox/cluster.yml
 

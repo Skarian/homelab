@@ -11,9 +11,13 @@ echo '[platform]' > "$work/hosts.ini"
 > "$work/guests.tsv"
 while read -r name id; do
   [[ $id =~ ^[0-9]+$ ]]
-  node qm config "$id" | grep -Fx "name: $name"
-  if ! node qm status "$id" | grep -Fxq 'status: running'; then
-    echo "$name (VM $id) is stopped. Start it explicitly to reconcile the platform." >&2
+  node qm config "$id" | grep -Fxq "name: $name"
+  status=$(node qm status "$id")
+  if [[ $status == 'status: stopped' ]]; then
+    echo "Leaving stopped $name (VM $id) untouched"
+    continue
+  elif [[ $status != 'status: running' ]]; then
+    echo "Cannot verify the state of $name (VM $id)" >&2
     exit 1
   fi
   deadline=$((SECONDS + 300))
@@ -28,5 +32,6 @@ while read -r name id; do
   echo "$address" >> "$work/guests.tsv"
   echo "$name" >> "$work/hosts.ini"
 done < "$work/ids"
+[[ -s $work/guests.tsv ]] || exit 0
 HOMELAB_WORKDIR=$work bash "$repo/guests/ssh.sh"
 ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" ansible-playbook -i "$work/hosts.ini" "$repo/platform/base.yml"

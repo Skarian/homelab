@@ -5,7 +5,7 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/terraform/hosts" "$work"/{deploy,config}
 cp terraform/*.tf terraform/.terraform.lock.hcl "$work/terraform/"
 cp config/validate-hosts.jq "$work/config/"
-cp deploy/proposal.sh "$work/deploy/"
+cp deploy/{proposal.sh,validate-plan.jq} "$work/deploy/"
 cd "$work"
 git init -q
 git config user.name fixture
