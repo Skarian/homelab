@@ -239,6 +239,11 @@ fi
       progress "Checking access to $name before rollout"
       check_access "$name" "$address" "$dir"
     fi
+    if [[ -n ${RECOVERY_HASHES:-} ]]; then
+      expected=$(jq -er --arg node "$name" '.[$node].hash' "$RECOVERY_HASHES" | sha256sum)
+      installed=$(ssh -n -F "$dir/ssh_config" -o BatchMode=yes "$name" 'getent shadow root | cut -d: -f2 | sha256sum')
+      [[ $installed == "$expected" ]] || { echo "Emergency login mismatch on $name" >&2; exit 1; }
+    fi
   done 3< "$work/hosts.tsv"
 )
 

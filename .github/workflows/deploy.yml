@@ -123,6 +123,21 @@ jobs:
           audience: ${{ vars.TAILSCALE_FEDERATED_AUDIENCE }}
           tags: tag:ci
 
+      - name: Install the 1Password CLI for emergency logins
+        if: ${{ !inputs.live_test && !inputs.trial }}
+        uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50
+        with:
+          version: 2.41.1
+
+      - name: Generate or reuse one verified recovery login per host and generation
+        if: ${{ !inputs.live_test && !inputs.trial }}
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+        run: |
+          jq -se -f config/validate-hosts.jq hosts.json >/dev/null
+          python3 deploy/recovery.py "$RUNNER_TEMP/recovery.json" < hosts.json
+
       - name: Read deployment credentials
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
@@ -161,11 +176,15 @@ jobs:
 
       - name: Publish enrollment and deploy
         env:
+          RECOVERY_HASHES: ${{ runner.temp }}/recovery.json
           LAB_MONITORING: ${{ vars.LAB_MONITORING }}
           PUSH_BASE: ${{ github.event.before }}
           TRIAL_PASS: ${{ matrix.pass }}
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
         run: bash deploy/run.sh
+      - name: Remove temporary recovery hashes
+        if: always() && !inputs.live_test && !inputs.trial
+        run: rm -f -- "$RUNNER_TEMP/recovery.json"
 
   report-deployment:
     needs: deploy

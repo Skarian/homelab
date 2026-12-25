@@ -11,10 +11,16 @@ api() { curl -fsS -H 'Authorization: Bearer deploy-test-token' "http://127.0.0.1
 ssh-keygen -q -t ed25519 -N '' -C recovery -f "$work/recovery"
 worker() {
   local generation=$1
+  (umask 077; openssl rand -hex 16 > "$work/root-$generation")
+  local roots
+  roots=$(openssl passwd -6 -stdin < "$work/root-$generation" |
+    jq -Rc --argjson generation "$generation" '{"enroll-test": {generation: $generation, hash: .}}')
+  jq -r '.["enroll-test"].hash' <<<"$roots" | sha256sum > "$work/verifier-$generation"
+  echo "::add-mask::$(jq -r '.["enroll-test"].hash' <<<"$roots")"
   port=$((8785 + 2 * generation))
   npx wrangler dev --ip 127.0.0.1 --port "$port" --inspector-port "$((9229 + generation))" \
     --persist-to "$work/state-$generation" --var "HOSTS:$(jq -c --argjson g "$generation" '.["enroll-test"].generation=$g' test/hosts.json)" \
-    --var "INSTALL_TOTP:$seed" --var DOMAIN:lab.test \
+    --var "INSTALL_TOTP:$seed" --var DOMAIN:lab.test --var "ROOT_HASHES:$roots" \
     --var DEPLOY_TOKEN:deploy-test-token --var "RECOVERY_SSH_KEY:$(cat "$work/recovery.pub")" \
     --var "PUBLIC_URL:http://10.0.2.2:$port" --var FAKE_TAILSCALE:1 >> "$work/worker.log" 2>&1 &
   local pid=$!
@@ -138,6 +144,11 @@ on() {
     -p "$1" root@127.0.0.1 "${@:3}"
 }
 vm=$work/enroll-test
+check_recovery() {
+  on 2221 "$vm/known_hosts" 'getent shadow root | cut -d: -f2 | sha256sum' | cmp - "$work/verifier-$1"
+  on 2221 "$vm/known_hosts" 'cat > /run/check-recovery.py' < ../tests/installer/recovery.py
+  on 2221 "$vm/known_hosts" python3 /run/check-recovery.py enroll-test.lab.test < "$work/root-$1"
+}
 echo '::group::Verify disk choice, preserved data, and host identity'
 known_hosts enroll-test 2221 > "$vm/known_hosts"
 ssh-keygen -q -t ed25519 -N '' -f "$work/impostor"
@@ -184,6 +195,7 @@ on 2221 "$vm/known_hosts" 'set -e
   iptables -D OUTPUT -p tcp --dport 8787 -j REJECT'
 check_key
 echo 'PASS: systemd recovered the same key when the Worker became reachable'
+check_recovery 1
 storage() { on 2221 "$vm/known_hosts" 'cat > /run/trial-storage && bash /run/trial-storage' < ../proxmox/storage.sh; }
 pool_sizes() { on 2221 "$vm/known_hosts" lvs --noheadings --units b --nosuffix -o lv_size,lv_metadata_size,chunk_size homelab/guests; }
 storage
@@ -274,6 +286,7 @@ until api hosts | jq -e --arg id "$partition" '.hosts["enroll-test"].os_partitio
 done
 api export > "$work/records.json"
 known_hosts enroll-test 2221 > "$vm/known_hosts"
+check_recovery 3
 on 2221 "$vm/known_hosts" lvs trial-pool/guests
 storage
 on 2221 "$vm/known_hosts" 'set -e
