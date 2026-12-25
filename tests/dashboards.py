@@ -23,13 +23,15 @@ class PrivateAccess(unittest.TestCase):
         issuer = "https://homelab-idp.lab.ts.net"
         owner = "owner@lab.test"
         for role in ("management", "backup"):
-            members, grants, registrations = [], [], []
+            members, grants, registrations, tokens = [], [], [], []
 
             def api(path, method="GET", data=None):
                 if path == "config/access/openid/tailscale":
                     return registrations[0]
                 if path == "access/domains":
                     return [{"realm": "pam"}]
+                if path == "access/users/owner%40lab.test%40tailscale/token":
+                    return tokens
                 rows = {"config/access/openid": registrations, "access/users": members,
                         "access/acl": grants}[path]
                 if method != "GET":
@@ -50,28 +52,34 @@ class PrivateAccess(unittest.TestCase):
             self.assertEqual([len(registrations), len(members), len(grants)], [1, 1, 1])
             self.assertFalse(registrations[0]["autocreate"])
             self.assertEqual(grants[0]["ugid"], "owner@lab.test@tailscale")
-            self.assertEqual(grants[0]["roleid"], "Administrator" if role == "management" else "Admin")
+            self.assertEqual(grants[0]["roleid"], "Administrator" if role == "management" else "Audit")
+            tokens.append({"tokenid": "unexpected"})
+            with self.assertRaisesRegex(ValueError, "owner API tokens"):
+                configure()
+            tokens.clear()
             with self.assertRaises(ValueError):
                 configure("other@lab.test")
             for item, delta in ((registrations, {"autocreate": True}), (members, {"enable": False}),
                                 (registrations, {"issuer-url": "https://other.lab.test"}),
-                                (registrations, {"client-key": "b"*32}), (grants, {"path": "/resource"})):
+                                (registrations, {"client-key": "b"*32}), (grants, {"path": "/resource"}),
+                                (grants, {"roleid": "Admin"})):
                 with patch.dict(item[0], delta), self.assertRaises(ValueError):
                     configure()
             members.append({"userid": "other@lab.test@tailscale"})
             with self.assertRaises(ValueError):
                 configure()
 
+    @patch("identity.public_key", return_value={"kid": "local"})
     @patch("identity.discovery")
-    def test_private_endpoint_must_be_this_instance(self, lookup):
+    def test_private_endpoint_must_be_this_instance(self, lookup, local_key):
         issuer = "https://homelab-idp.lab.ts.net"
         config = {"issuer": issuer, "token_endpoint": issuer + "/token",
                   "authorization_endpoint": issuer + "/authorize", "jwks_uri": issuer + "/.well-known/jwks.json"}
-        local = {"keys": ["local"]}
-        lookup.side_effect = [config, local, local]
+        local = {"keys": [local_key.return_value]}
+        lookup.side_effect = [config, local]
         identity.available(issuer, local=True)
         for other in ({"keys": ["retired"]}, {"keys": []}):
-            lookup.side_effect = [config, local, other]
+            lookup.side_effect = [config, other]
             with self.assertRaises(ValueError):
                 identity.available(issuer, local=True)
         lookup.side_effect = [{**config, "issuer": "https://unrelated.lab.test"}]

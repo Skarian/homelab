@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import quote
 
 from dashboard import Dashboard, require
 
@@ -20,7 +21,9 @@ MARK = "homelab-owner"
 CLIENTS = Path("/etc/homelab-idp.json")
 KEY = Path("/run/homelab-idp.join")
 UNIT = "homelab-idp.service"
-ROLES = {"management": ("home", "Administrator"), "backup": ("backup", "Admin")}
+# The issuer runs on management. A forged login there must not be able
+# to delete backups or change retention on the independent PBS appliance.
+ROLES = {"management": ("home", "Administrator"), "backup": ("backup", "Audit")}
 
 
 def registration(domain, role, secret):
@@ -31,17 +34,24 @@ def registration(domain, role, secret):
 
 
 def discovery(issuer, name):
-    if issuer:
-        conn = http.client.HTTPSConnection(issuer.removeprefix("https://"), timeout=8)
-    else:
-        conn = http.client.HTTPConnection("localhost", 19443, timeout=8)
+    conn = http.client.HTTPSConnection(issuer.removeprefix("https://"), timeout=8)
     try:
         conn.request("GET", "/.well-known/" + name)
         reply = conn.getresponse()
+        if reply.status in (502, 503, 504):
+            raise ConnectionError("Identity service starting")
         require(reply.status == 200, "Unexpected issuer response")
         return json.loads(reply.read(65536))
     finally:
         conn.close()
+
+
+def public_key():
+    # tsidp grants its optional localhost listener client administration
+    # rights. Leave it closed. Read the signing state as the service user.
+    return json.loads(subprocess.check_output(
+        ["/usr/bin/python3", "-I", "/usr/local/sbin/homelab-issuer-key"],
+        user="homelab-idp", group="homelab-idp", extra_groups=[], timeout=15))
 
 
 def available(issuer, local=False):
@@ -52,7 +62,7 @@ def available(issuer, local=False):
     if local:
         # Refuse a surviving older installation at the expected tailnet name.
         keys = discovery(issuer, "jwks.json")
-        require(keys["keys"] and keys == discovery(None, "jwks.json"), "Unexpected identity server")
+        require(keys["keys"] == [public_key()], "Unexpected identity server")
 
 
 def install(path, data, group=None):
@@ -104,7 +114,7 @@ def start(request, issuer):
                 try:
                     available(issuer, local=True)
                     return {"issuer": issuer}
-                except OSError:
+                except (OSError, http.client.HTTPException, json.JSONDecodeError):
                     pass
             time.sleep(2)
         raise TimeoutError("Identity provider unreachable")
@@ -134,6 +144,7 @@ def realm(api, role, issuer, owner, secret):
         users = owners()
     require(len(users) == 1 and users[0]["userid"] == uid and users[0].get("comment") == MARK
             and users[0].get("enable", True) and not users[0].get("expire"), "Unexpected dashboard owner")
+    require(api(f"access/users/{quote(uid, safe='')}/token") == [], "Unexpected owner API tokens")
     roleid = ROLES[role][1]
 
     def grants():

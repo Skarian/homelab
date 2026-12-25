@@ -89,7 +89,11 @@ Enable `LAB_SSO=true` only after private HTTPS works. Keep the owner on
 an untagged Tailscale device. Add the issuer grant from the
 [network policy](../docs/operations.md), and verify the owner's complete
 Tailscale email claim before saving it as `dashboards/owner` in the lab
-vault. This identity receives administrator access to both dashboards.
+vault. This identity receives administrator access in PDM and read-only
+`Audit` access in PBS. Management controls the issuer and can impersonate
+its users. Use the separate `Proxmox backup console` login (`root@pam`)
+for changes to backups, retention and permissions. Keep API tokens off
+the owner accounts. Setup rejects a token or an unexpected grant.
 Review email ownership before transferring an address or changing the
 tailnet account. Automatic user creation stays off.
 
@@ -111,11 +115,16 @@ tailnet account. Automatic user creation stays off.
    the independent backup console login. The appliances do not supply
    identity for personal applications.
 
-The deploy compares the issuer's public keys on the tailnet with the
-local service before trusting it. The verification listener on 19443 is
-loopback-only. Before moving management, fence the old VM and retire
-both its management and issuer devices. Retain the vault logins. After
-a rebuild, check both callback origins and log in again. The new issuer
+The deploy compares the issuer's public key on the tailnet with the
+local signing key's public half. The optional localhost listener gives
+local callers client administration rights and stays off. Before moving
+management, fence the old VM and retire
+both its management and issuer devices. Retain the vault logins. If an
+attempt registered a suffixed name like `homelab-idp-1`, retire that
+device too. Stop `homelab-idp` on the **new** VM, move its failed
+`/var/lib/homelab-idp` state aside and rerun Deploy. Reusing that
+state preserves the unwanted name even with a new join key.
+After a rebuild, check both callback origins and log in again. The new issuer
 has a fresh signing key. An unknown realm, different client, extra user
 or changed owner stops setup. Disable the old login and remove its grants
 explicitly before transferring ownership. A disabled deploy flag alone

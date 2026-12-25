@@ -31,6 +31,17 @@
     shell: /usr/sbin/nologin
     system: true
 
+- name: Install the Debian public-key reader
+  ansible.builtin.apt:
+    name: python3-cryptography
+    install_recommends: false
+
+- name: Verify the local issuer without opening its privileged localhost API
+  ansible.builtin.copy:
+    src: issuer-key.py
+    dest: /usr/local/sbin/homelab-issuer-key
+    mode: "0644"
+
 - name: Install the private tsnet service
   ansible.builtin.copy:
     src: homelab-idp.service
