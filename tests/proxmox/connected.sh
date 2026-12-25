@@ -38,6 +38,9 @@ printf '[proxmox]\npve1 ansible_host=%s ansible_user=root\n' "$HOMELAB_NODE" > "
 mkdir "$TF_DIR" "$HOMELAB_SERVICES"
 ln -s "$repo"/tests/services/{probe,web} "$repo/config/services/factory" "$HOMELAB_SERVICES/"
 cp "$repo"/terraform/{main.tf,provider.tf,versions.tf,.terraform.lock.hcl} "$TF_DIR/"
+# Nested runners expose a different extended CPU feature set from run to run.
+# Use a fixed guest model for this fixture, including the native address move.
+cp "$fixture/cpu_override.tf" "$TF_DIR/"
 }
 
 independent_vms() (

@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up workload VMs to the host's encrypted Proxmox Backup Server namespace
+Wants=network-online.target
+After=network-online.target pve-cluster.service tailscaled.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=18h
+TimeoutStopSec=5min
+UMask=0077
+ExecStart=/usr/local/sbin/homelab-vm-backup

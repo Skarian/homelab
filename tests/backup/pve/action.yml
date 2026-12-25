@@ -1,0 +1,18 @@
+name: Prepare the disposable backup source
+description: Install Ansible and boot one Proxmox node without using a shared cache
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        test -c /dev/kvm
+        python3 -m venv "$RUNNER_TEMP/ansible"
+        "$RUNNER_TEMP/ansible/bin/pip" install -r deploy/requirements.txt
+        echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
+    - uses: virtbase/proxbase@91b71286ff62482057c290d259747dabc584aabf
+      with:
+        version: v0.4.2
+        name: trial
+        config: tests/proxmox/cluster.yml
+        pve-version: "9.2-1"
+        cache: false
