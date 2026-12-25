@@ -4,11 +4,19 @@ on:
   pull_request:
     paths:
       - .github/workflows/backup-test.yml
+      - backups/vm/**
       - tests/backup/**
+      - images/debian/**
+      - images/prepare-template.sh
+      - tests/proxmox/cluster.yml
   workflow_dispatch:
     inputs:
       drive:
         description: Repeat against a disposable Google Drive directory on main
+        type: boolean
+        default: false
+      native:
+        description: Restore a running Debian guest onto a second Proxmox host
         type: boolean
         default: false
       retry_cleanup:
@@ -21,13 +29,28 @@ permissions:
 jobs:
   local:
     runs-on: ubuntu-24.04
+    env:
+      NATIVE: ${{ github.event_name == 'pull_request' || (inputs.native && !inputs.retry_cleanup) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Check backup coverage and rehearsal scripts
+        run: |
+          python3 -B tests/backup/coverage.py
+          for file in tests/backup/*.sh; do bash -n "$file"; done
       - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
       - name: Back up and recover with networking disabled
         run: bash tests/backup/run.sh
+      - if: env.NATIVE == 'true'
+        uses: ./tests/backup/pve
+      - name: Boot the selected encrypted restore on another isolated node
+        if: env.NATIVE == 'true'
+        timeout-minutes: 70
+        run: bash tests/backup/run.sh local vm
+      - name: Remove disposable Proxmox nodes
+        if: always() && env.NATIVE == 'true'
+        run: bash tests/backup/destroy.sh
 
   drive:
     needs: local
@@ -40,6 +63,7 @@ jobs:
     concurrency: backup-drive-rehearsal
     env:
       VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
+      NATIVE: ${{ inputs.native && !inputs.retry_cleanup }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -66,6 +90,8 @@ jobs:
           [[ $prefix =~ ^homelab-pbs-$PREVIOUS-$attempt-[a-f0-9]{32}$ ]] ||
             { echo 'Expected one test directory for this run and attempt' >&2; exit 1; }
           echo "PBS_PREVIOUS=$prefix" >> "$GITHUB_ENV"
+      - if: env.NATIVE == 'true'
+        uses: ./tests/backup/pve
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
           export-env: true
@@ -73,11 +99,22 @@ jobs:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           RCLONE_DRIVE_CONFIG: op://${{ env.VAULT }}/backup/rclone-config
       - name: Measure storage growth and prove recovery without the first cache
-        if: ${{ !inputs.retry_cleanup }}
+        if: ${{ !inputs.retry_cleanup && !inputs.native }}
+        timeout-minutes: 60
         run: bash tests/backup/run.sh drive
+      - name: Run the nightly timer and boot a cold restore from Drive
+        if: env.NATIVE == 'true'
+        timeout-minutes: 115
+        run: bash tests/backup/run.sh drive vm
       - name: Remove the previous rehearsal's marked directory
         if: inputs.retry_cleanup
         run: bash tests/backup/run.sh retry
       - name: Stop remaining writers and remove only this run's marked test directory
         if: always() && env.PBS_TRIAL != ''
+        timeout-minutes: 30
         run: bash tests/backup/run.sh clean
+      - name: Remove disposable Proxmox nodes
+        if: always() && env.NATIVE == 'true'
+        env:
+          RCLONE_DRIVE_CONFIG: ''
+        run: bash tests/backup/destroy.sh

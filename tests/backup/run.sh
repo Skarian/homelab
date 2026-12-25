@@ -13,7 +13,6 @@ if [[ $mode == drive || $mode == clean || $mode == retry ]]; then
   base=homelab-pbs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
   if [[ $mode == drive ]]; then
     prefix=$base-$(openssl rand -hex 16)
-    echo "PBS_TRIAL=$prefix" >> "$GITHUB_ENV"
   elif [[ $mode == retry ]]; then
     prefix=${PBS_PREVIOUS:?}
     [[ $prefix =~ ^homelab-pbs-[0-9]+-[0-9]+-[0-9a-f]{32}$ ]]
@@ -22,20 +21,29 @@ if [[ $mode == drive || $mode == clean || $mode == retry ]]; then
     prefix=${PBS_TRIAL:?}
     [[ $prefix =~ ^$base-[0-9a-f]{32}$ ]]
   fi
-  echo "Disposable path $prefix"
+  if [[ $mode == clean ]]; then echo "Disposable path $prefix"; fi
 elif [[ $mode != local ]]; then
   exit 2
 fi
 unset RCLONE_DRIVE_CONFIG
 volume=$(docker volume create)
+server=
+tunnel=
+options=()
 phase() {
-  printf %s "$config" | docker run --rm --init -i --network "$network" \
+  if [[ $mode == drive && $1 == seed ]]; then
+    echo "PBS_TRIAL=$prefix" >> "$GITHUB_ENV"
+    echo "Disposable path $prefix"
+  fi
+  printf %s "$config" | docker run --rm --init -i --network "$network" "${options[@]}" \
     --label "homelab.pbs=$prefix" \
     --mount "type=volume,source=$volume,target=/fixture" --mount "type=bind,source=$PWD,target=/test,readonly" \
-    --tmpfs /srv/cache:size=256m "$image" "$1" "$prefix"
+    --tmpfs /srv/cache:size=256m "$image" "$1" "$prefix" "${2:-}"
 }
 cleanup() {
   local status=$?
+  if [[ $tunnel ]]; then ssh -F "$HOMELAB_SSH_CONFIG" -S "$tunnel" -O exit pve1 || true; fi
+  if [[ $server ]]; then docker stop "$server" >/dev/null || true; fi
   if ! docker volume rm "$volume" >/dev/null && (( status == 0 )); then status=1; fi
   exit "$status"
 }
@@ -46,6 +54,12 @@ if [[ $mode == clean ]]; then
     if [[ -n $id ]]; then docker stop "$id"; fi
   done <<< "$running"
   phase clean
+  exit
+fi
+if [[ ${2:-} == vm ]]; then
+  # Publish PBS only to the runner. Forward it over the verified PVE SSH session.
+  network=bridge
+  source vm.sh
   exit
 fi
 if [[ $mode == local ]]; then phase check-cleanup; fi

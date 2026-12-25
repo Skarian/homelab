@@ -1,0 +1,38 @@
+---
+- name: Install independent VM backups on a prepared Proxmox host
+  hosts: proxmox
+  gather_facts: false
+  tasks:
+    - name: Protect backup configuration
+      ansible.builtin.file:
+        path: /etc/homelab
+        state: directory
+        mode: "0700"
+
+    - name: Install namespace and generation-specific report credential
+      ansible.builtin.copy:
+        src: "{{ lookup('env', 'HOMELAB_WORKDIR') }}/vm-backup.json"
+        dest: /etc/homelab/vm-backup.json
+        mode: "0600"
+      no_log: true
+
+    - name: Install the VM backup command
+      ansible.builtin.copy:
+        src: backup.py
+        dest: /usr/local/sbin/homelab-vm-backup
+        mode: "0755"
+
+    - name: Install backup timer and service
+      ansible.builtin.copy:
+        src: "homelab-vm-backup.{{ item }}"
+        dest: "/etc/systemd/system/homelab-vm-backup.{{ item }}"
+        mode: "0644"
+      loop: [service, timer]
+      register: units
+
+    - name: Enable the backup timer across reboots
+      ansible.builtin.systemd_service:
+        name: homelab-vm-backup.timer
+        enabled: true
+        state: "{{ 'restarted' if units.changed else 'started' }}"
+        daemon_reload: "{{ units.changed }}"
