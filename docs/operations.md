@@ -144,9 +144,34 @@ reinstall, retire the old device in Tailscale after confirming its identity.
 To retire a host, remove its alias and deploy while the host is still reachable.
 Removing the inventory entry alone leaves its DNS and Tailscale names behind.
 
-An omitted `guests` map means no VMs. Adding another host does not move
-the application. Removed or superseded enrollment
-records are retained for recovery but are not deployment targets.
+With multiple hosts, set `"canary_order": 1` on a low-impact first host in
+`hosts.json`. Give another host a higher number if it should lead a rollout
+that excludes the first. Only the lowest numbered target goes first. A
+single-target change skips this selection.
+
+Deploy checks SSH and HTTPS on every selected host before a multi-host
+rollout. If the designated host is unavailable, fix that host and rerun
+Deploy. A failed deployment stops the remaining hosts. The Actions summary
+shows the order and results. A probe move must stop its old writer first.
+
+Adding another host does not move a VM. Superseded enrollment records stay
+available for recovery.
+
+Before applying a VM create or update, Deploy checks the saved Terraform plan
+against the host's current Proxmox API. Reserve 2 GiB of RAM for Proxmox, at
+most one vCPU per logical CPU, and 10% free per datastore. Count stopped and
+unmanaged guests, detached disks, templates on disk and a full disk allowance
+for each snapshot. A thin pool also needs metadata usage below 90%. These are
+conservative admission limits. Other tools can still change the host during
+an apply. Avoid concurrent edits.
+
+The trusted deploy job runs `python3 deploy/capacity.py plan.json` using
+its temporary Terraform identity. PVE 9.2 can return a successful but empty
+volume list to PVEAuditor. The guard requires Datastore.Allocate to see
+detached volumes. Keep that permission away from the agent. Missing
+readings, shared storage and unknown storage types block admission. Correct
+the shortfall or missing reading, then plan again. The automated check runs
+after storage discovery and template preparation, just before VM apply.
 
 For the first installation of the sample app with **no previous data**, add
 `"initialize_backup": true` beside `"generation": 1` on its host. This permits
@@ -312,14 +337,23 @@ also checked DNS cutover. Unexpected host loss is a separate recovery test.
 
 ## Additional storage
 
-Bootstrap skips containers and checks unpartitioned internal disks after installation.
-It reads a candidate end to end before formatting it. Large blank drives can take
-hours. A nonzero byte or read error leaves the disk alone. The script creates a
-separate ext4 filesystem per blank disk and registers it as `data-<UUID>` on its
-owning node. Existing guests stay in place. Large scans can exceed the runner's
-job limit. The disks are independent and provide no redundancy.
+Bootstrap reads unpartitioned internal drives end to end. A nonzero byte or read
+error leaves the disk alone. Large scans can take hours. Blank drives extend the
+host's `homelab` LVM group. Its `guests` thin pool uses 90% of the group. The
+remaining extents provide space for metadata and repairs. The OS disk stays separate.
 
-Reserve the label `homelab-data` for these filesystems. Bootstrap remounts them
+Set `datastore_id = "homelab"` in a native Terraform disk block to use the pool.
+Legacy guest declarations use `datastore: homelab`. Increasing
+that disk's size can use space from several drives. The guest sees one disk.
+Check the filesystem size after growing it. A lost member can cost the whole
+pool. Restore from an independent backup before resuming service.
+
+If a run stops with a missing or foreign volume group, check `pvs`, `vgs -o +vg_tags`
+and `lvs -a -o +devices` before reconnecting any missing drives. A physical volume
+left without a group after an interrupted addition is preserved for inspection.
+An end-to-end scan of a very large drive can exceed the Actions job limit.
+
+Existing ext4 drives labeled `homelab-data` remain separate. Bootstrap remounts them
 by UUID after reinstall. Rebuild the USB before using this feature. Older images
 can erase a smaller data disk. Reinstalling still erases everything on the
 confirmed OS disk, including any guests on its local storage.

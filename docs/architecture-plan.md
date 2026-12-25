@@ -224,7 +224,7 @@ Implemented as [`deploy.yml`](../.github/workflows/deploy.yml) and
 [`deploy/hosts.sh`](../deploy/hosts.sh). The live trial used a manual trigger. The plan check refuses unlisted deletions (`ALLOW_DELETE` names
 exact addresses such as `proxmox_virtual_environment_vm.debian["probe"]`).
 Each enrolled host has its own guest declarations, R2 state key and verification
-result. A failed host leaves the run red while the other hosts continue.
+result. A failed host stops the rollout before the next host changes.
 
 1. An agent edits declared configuration and opens a PR. PR checks run without lab
    credentials or access to the private lab network; describe expected downtime

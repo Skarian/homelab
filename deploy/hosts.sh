@@ -76,16 +76,31 @@ enroll hosts > "$work/records.json"
 enroll export > "$work/enroll-export.json"
 save "enroll/$(date -u +%Y%m%dT%H%M%SZ).json" "$work/enroll-export.json"
 jq -e .open "$work/records.json" > /dev/null || echo "Enrollment is closed until restored records are confirmed." >> "$report"
-jq -r --slurpfile desired "$desired" -f "$repo/deploy/order-hosts.jq" \
-  "$work/records.json" > "$work/hosts.tsv"
-if [[ ! -s $work/hosts.tsv ]]; then echo "No enrolled hosts; nothing to deploy." >> "$report"; exit 0; fi
+
+prepare_access() {
+  local name=$1 address=$2 dir=$3
+  mkdir -p "$dir"
+  jq -er --arg h "$name" '.hosts[$h].ca' "$work/records.json" > "$dir/pve-ca.pem"
+  jq -er --arg h "$name" --arg fqdn "$name.$domain" '
+    .hosts[$h].host_keys | split("\n")[] | select(. != "") |
+    $fqdn + " " + (split(" ")[0:2] | join(" "))' "$work/records.json" > "$dir/known_hosts"
+  printf 'Host %s\n  HostName %s\n  HostKeyAlias %s.%s\n  User root\n' "$name" "$address" "$name" "$domain" > "$dir/ssh_config"
+  printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$dir/known_hosts" >> "$dir/ssh_config"
+}
+
+check_access() {
+  local name=$1 address=$2 dir=$3 actual
+  actual=$(ssh -n -F "$dir/ssh_config" -o BatchMode=yes "$name" hostname -s)
+  [[ $actual == "$name" ]] || { echo "Wrong host identity for $name" >&2; exit 1; }
+  curl -fsS --noproxy '*' --resolve "$name.$domain:8006:$address" --cacert "$dir/pve-ca.pem" \
+    "https://$name.$domain:8006/api2/json/access/domains" | jq -e 'any(.data[]; .realm == "pam")' >/dev/null
+}
 
 deploy_node() (
   set -e
   node=$1 address=$2 role=$3 records=$work/records.json
   if [[ -z ${TEST_HOST:-} ]]; then
     work=$work/nodes/$node
-    mkdir -p "$work"
     export HOMELAB_WORKDIR=$work TF_DATA_DIR=$work/terraform TF_CLI_ARGS_init="-backend-config=key=production/$node/terraform.tfstate"
   fi
   ROLLOUT=$(jq -nc --arg node "$node" --arg commit "$commit" '{hosts:[$node],commit:$commit,run:env.GITHUB_RUN_ID}')
@@ -105,17 +120,12 @@ deploy_node() (
     cp "$tf/hosts/$node.tf" "$TF_DIR/host.tf"
     tf=$TF_DIR
   fi
-  progress "Configuring pinned SSH, Proxmox CA and DNS for $node.$domain"
-  jq -r --arg h "$node" --arg n "$node.$domain" '.hosts[$h].host_keys | split("\n")[] | select(. != "")
-    | "\($n) " + (split(" ")[0:2] | join(" "))' "$records" > "$work/known_hosts"
-  jq -r --arg h "$node" '.hosts[$h].ca' "$records" > "$work/pve-ca.pem"
-  printf 'Host %s\n  HostName %s\n  HostKeyAlias %s.%s\n  User root\n' "$node" "$address" "$node" "$domain" > "$work/ssh_config"
+  progress "Configuring DNS for $node.$domain"
   printf '[proxmox]\n%s ansible_host=%s\n' "$node" "$node" > "$work/inventory.ini"
   publish_address "$node.$domain" "$address"
   if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
     printf '%s %s\n' "$address" "$node.$domain" | sudo tee -a /etc/hosts >/dev/null
   fi
-  printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$work/known_hosts" >> "$work/ssh_config"
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
   args=()
@@ -151,6 +161,10 @@ deploy_node() (
     exit "$status"
   fi
 
+  if (( multiple )); then
+    progress "Rechecking access after deployment on $node"
+    check_access "$node" "$address" "$work"
+  fi
   backups=false
   if [[ $role == probe ]]; then
     progress "Routing app.${TEST_HOST:-probe}.$domain to $node"
@@ -173,8 +187,9 @@ deploy_node() (
 unaffected() {
   local previous
   [[ ${GITHUB_EVENT_NAME:-} == push && $role == - ]] || return 1
-  previous=$(jq -er --arg name "$name" '.hosts[$name] |
-    select(.state == "verified" and .deployment.stage == "Verified" and .deployment.commit == .verified_commit) |
+  previous=$(jq -er --arg name "$name" --slurpfile desired "$desired" '.hosts[$name] |
+    select(.name == $name and .address and .generation == $desired[0][$name].generation and
+      .state == "verified" and .deployment.stage == "Verified" and .deployment.commit == .verified_commit) |
     .verified_commit' "$work/records.json") || return 1
   bash "$repo/deploy/changed-targets.sh" "$previous" |
     jq -e --arg name "$name" --slurpfile desired "$desired" '
@@ -182,15 +197,40 @@ unaffected() {
       (.hosts | index($name)) == null and all(.services[]; . as $app | ($apps | index($app)) == null)' >/dev/null
 }
 
-failed=0
-blocked=false
-while read -r name address role <&3; do
+> "$work/skipped"
+jq -r 'to_entries[] | [.key, .value.guests.probe.app // "-"] | @tsv' "$desired" > "$work/desired.tsv"
+while read -r name role <&3; do
   if unaffected; then
     log_event "Skipping $name because only other hosts or services changed"
-    continue
+    echo "$name" >> "$work/skipped"
   fi
-  if [[ $role == probe && $blocked == true ]]; then
-    log_event "Skipping $name because the source did not confirm its final backup"
+done 3< "$work/desired.tsv"
+jq -r --slurpfile desired "$desired" --rawfile skipped "$work/skipped" -f "$repo/deploy/order-hosts.jq" \
+  "$work/records.json" > "$work/hosts.tsv"
+if [[ ! -s $work/hosts.tsv ]]; then log_event "No enrolled targets need deployment"; exit 0; fi
+
+multiple=$(( $(wc -l < "$work/hosts.tsv") > 1 ))
+if (( multiple )); then
+  [[ -z ${TEST_HOST:-} ]] || { echo "A live trial uses a single host workspace" >&2; exit 1; }
+  log_event "Rollout order: $(cut -f1 "$work/hosts.tsv" | paste -sd ' ')"
+fi
+(
+  trap 'if (( $? )); then log_event "Access check failed for $name. All selected hosts remain untouched."; fi' EXIT
+  while read -r name address role <&3; do
+    dir=$work/nodes/$name
+    if [[ -n ${TEST_HOST:-} ]]; then dir=$work; fi
+    prepare_access "$name" "$address" "$dir"
+    if (( multiple )); then
+      progress "Checking access to $name before rollout"
+      check_access "$name" "$address" "$dir"
+    fi
+  done 3< "$work/hosts.tsv"
+)
+
+failed=0
+while read -r name address role <&3; do
+  if (( failed )); then
+    log_event "Skipping $name after a failed deployment. No changes attempted."
     continue
   fi
   set +e
@@ -199,7 +239,6 @@ while read -r name address role <&3; do
   set -e
   if (( status )); then
     failed=$status
-    if [[ $role == probe-stopped ]]; then blocked=true; fi
     if [[ -z ${TEST_HOST:-} ]]; then cp "$work/nodes/$name/stage" "$work/stage"; fi
   fi
   echo "- $name at ${commit:0:12} exited $status" >> "$report"

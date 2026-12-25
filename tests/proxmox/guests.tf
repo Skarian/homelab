@@ -2,11 +2,6 @@ variable "owner_key" {
   type = string
 }
 
-variable "owner_user" {
-  type    = string
-  default = "debian"
-}
-
 moved {
   from = proxmox_virtual_environment_vm.debian["delphi"]
   to   = proxmox_virtual_environment_vm.workload["delphi"]
@@ -80,9 +75,13 @@ resource "proxmox_virtual_environment_vm" "workload" {
         address = "dhcp"
       }
     }
-    user_account {
-      username = var.owner_user
-      keys     = each.key == "delphi" ? null : [var.owner_key]
+    user_data_file_id = each.key == "ubuntu" ? "local:snippets/ubuntu-owner.yaml" : null
+    dynamic "user_account" {
+      for_each = each.key == "ubuntu" ? [] : [each.key]
+      content {
+        username = "debian"
+        keys     = each.key == "delphi" ? null : [var.owner_key]
+      }
     }
   }
 }

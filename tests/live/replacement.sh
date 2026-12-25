@@ -24,11 +24,11 @@ boot_test_host() {
   progress "Enrollment open, starting QEMU as $(id -u):$(id -g)"
   mkdir "$vm"
   : > "$vm/serial"
-  truncate -s 64G "$work/os-$1.raw"
+  truncate -s 160G "$work/os-$1.raw"
   cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$work/vars.fd"
   sudo setfacl -m "u:$(id -u):rw" /dev/kvm
   getfacl -p /dev/kvm
-  qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu host -smp 3 -m 5G -display none \
+  qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu host -smp 3 -m 6G -display none \
     -global driver=cfi.pflash01,property=secure,value=on \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
     -drive if=pflash,format=raw,file="$work/vars.fd" -drive if=virtio,format=raw,file="$work/os-$1.raw" \
@@ -43,7 +43,7 @@ boot_test_host() {
   if [[ $1 == 2 ]]; then expect_old_nic_refused; fi
   enter_code "boot-$1"
   grep -aFx "iso-test:Host $TEST_HOST, generation $1" <(tr -d '\r' < "$vm/serial")
-  grep -aF '/dev/vda (65536 MiB)' "$vm/serial"
+  grep -aF '/dev/vda (163840 MiB)' "$vm/serial"
   send_keys "boot-$1" erase Authorized
   while kill -0 "$vm_pid" 2>/dev/null; do
     trial_api hosts |

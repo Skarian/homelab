@@ -44,6 +44,8 @@ if [[ $templates != '[]' ]]; then
   ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \
     "$repo/images/prepare.yml" -e "{\"template_ids\":$templates}"
 fi
+progress "Checking current capacity for the saved plan on $HOMELAB_NODE"
+python3 "$repo/deploy/capacity.py" "$work/plan.json"
 progress "Applying guest changes on $HOMELAB_NODE"
 terraform apply -input=false -no-color "$work/plan"
 if [[ ${TRIAL_PASS:-} == interrupt ]]; then

@@ -4,13 +4,13 @@ name: trial
 nodes:
   count: 1
   defaults:
-    cpus: 2
-    memory: 6G
+    cpus: 3
+    memory: 7G
     nested: true
     rootDisk:
-      size: 64G
+      size: 160G
       filesystem: ext4
-    dataDisks: [{size: 24G}]
+    dataDisks: [{size: 12G}, {size: 12G}, {size: 12G}]
 storage:
   zfs: []
 access:

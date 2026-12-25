@@ -14,10 +14,10 @@
         dest: /usr/local/bin/homelab-ip
         mode: "0755"
 
-    - name: Register blank internal disks and remount previously managed storage
+    - name: Pool blank internal drives and remount previous data stores
       ansible.builtin.script: ../storage.sh
       register: storage
-      changed_when: "'Added data-' in storage.stdout"
+      changed_when: "'Added ' in storage.stdout or 'Extended ' in storage.stdout"
 
     - name: Check existing roles
       ansible.builtin.command: pveum role list --output-format json
