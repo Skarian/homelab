@@ -55,7 +55,7 @@ if [[ -n $prefix ]]; then
   export RCLONE_DRIVE_USE_TRASH=false
   if [[ $phase == seed ]]; then
     echo 'Deletes in this disposable prefix bypass Drive trash'
-    rclone about gdrive: --json | jq -e '.free > 1073741824' >/dev/null
+    rclone about gdrive: --json | jq -e '.free > 4294967296' >/dev/null
     printf %s "$prefix" | rclone rcat "$root/owner" --immutable
   fi
   if [[ $phase == clean ]]; then
@@ -176,7 +176,16 @@ for node in first second; do
   issue "$node" DatastoreBackup "/$node"
 done
 
-if [[ $phase == seed ]]; then
+if [[ ${3:-} == vm ]]; then
+  printf '%s\n' "$PBS_FINGERPRINT" > /tmp/fingerprint
+  touch /tmp/ready
+  until [[ -e /tmp/finish ]]; do
+    kill -0 "$bridge" "$api" "$proxy"
+    sleep 2
+  done
+  cold_gc
+  measure "Native VM $phase"
+elif [[ $phase == seed ]]; then
   for node in first second; do
     dd if=/dev/urandom of=/tmp/disk bs=1M count=160 status=none
     echo "name: $node" > /tmp/vm.conf
