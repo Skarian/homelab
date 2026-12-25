@@ -9,6 +9,7 @@ on:
       - backups/**
       - deploy/**
       - guests/**
+      - images/**
       - tests/**
       - terraform/**
       - "!backups/compose.sh"
@@ -66,7 +67,7 @@ jobs:
           git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
           terraform -chdir=terraform init -backend=false -lockfile=readonly
           terraform -chdir=terraform validate
-          terraform fmt -check tests/proxmox/guests.tf
+          terraform fmt -check tests/proxmox
           for host in terraform/hosts/*.tf; do
             [[ -f $host ]] || continue
             root=$(mktemp -d)
@@ -75,7 +76,7 @@ jobs:
             terraform -chdir="$root" init -backend=false -lockfile=readonly
             terraform -chdir="$root" validate
           done
-          ansible-playbook --syntax-check -i 'proxmox,app,' proxmox/playbooks/*.yml guests/compose.yml config/services/*/app.yml tests/services/*/app.yml
+          ansible-playbook --syntax-check -i 'proxmox,app,' proxmox/playbooks/*.yml images/prepare.yml guests/compose.yml config/services/*/app.yml tests/services/*/app.yml
 
       - name: Cache Proxmox installation images
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -117,6 +118,13 @@ jobs:
 
       - name: Destroy the application VMs with Terraform
         run: bash tests/proxmox/connected.sh destroy
+
+      - name: Verify an Ubuntu clone with a separate owner login
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || ! git diff --quiet HEAD^ HEAD -- \
+              images deploy/node.sh terraform proxmox/playbooks tests/proxmox/{connected.sh,guests.tf} .github/workflows/integration.yml; then
+            bash tests/proxmox/connected.sh ubuntu
+          fi
 
       - name: Collect Proxmox diagnostics on failure
         if: failure()

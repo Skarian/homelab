@@ -38,6 +38,12 @@ if [[ ${TRIAL_PASS:-} == resume ]]; then
   bash "$repo/tests/check-resume.sh"
 fi
 jq -e --arg allowed "${ALLOW_DELETE:-}" -f "$repo/deploy/validate-plan.jq" "$work/plan.json"
+templates=$(jq -c -f "$repo/images/required.jq" "$work/plan.json")
+if [[ $templates != '[]' ]]; then
+  progress "Preparing guest templates on $HOMELAB_NODE"
+  ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \
+    "$repo/images/prepare.yml" -e "{\"template_ids\":$templates}"
+fi
 progress "Checking current capacity for the saved plan on $HOMELAB_NODE"
 python3 "$repo/deploy/capacity.py" "$work/plan.json"
 progress "Applying guest changes on $HOMELAB_NODE"
