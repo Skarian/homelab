@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 import zipfile
 
 from capacity import assess as check_resources, changes, positive, require
+from devices import host_links
 
 
 def proposal(path, base, head):
@@ -87,11 +88,13 @@ def read_host(host, record, work):
     def get(path):
         parsed = urlsplit(path)
         command = ["pvesh", "get", "/" + parsed.path, "--output-format", "json"]
-        if parsed.query:
-            command.extend(["--path", parse_qs(parsed.query)["path"][0]])
-        return json.loads(subprocess.check_output([*ssh, shlex.join(command)]))
+        for key, values in parse_qs(parsed.query, keep_blank_values=True).items():
+            require(key in {"path", "pci-class-blacklist", "current", "check-node"}, "Invalid query")
+            command.extend(["--" + key, values[0]])
+        return json.loads(subprocess.check_output([*ssh, shlex.join(command)], timeout=60))
 
-    require(subprocess.check_output([*ssh, "hostname -s"], text=True).strip() == name, "Wrong host")
+    require(subprocess.check_output([*ssh, "hostname -s"], timeout=30, text=True).strip() == name, "Wrong host")
+    get.links = lambda: host_links(ssh)
     return get
 
 

@@ -15,9 +15,20 @@ echo 'invalid other root' > terraform/hosts/second.tf
 git add hosts.json terraform
 git commit -qm baseline
 cat > terraform/hosts/first.tf <<'TF'
+resource "proxmox_virtual_environment_hardware_mapping_usb" "board" {
+  name = "board"
+  map = [{
+    node = var.node_name
+    id = "0403:6001"
+    path = "1-2"
+    comment = "secret-field-comment"
+  }]
+}
 resource "proxmox_virtual_environment_vm" "sample" {
   name = "sample"
   node_name = var.node_name
+  usb { mapping = proxmox_virtual_environment_hardware_mapping_usb.board.name }
+  network_device { bridge = "vmbr0" }
   disk {
     interface = "scsi0"
     size = 36
@@ -37,7 +48,9 @@ git commit -qm add
 bash deploy/proposal.sh hosts.json "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)" > proposal
 jq -e '
   (.hosts | length == 1) and .hosts[0].node == "first" and
-  (.hosts[0].resources[0].after |
+  (.hosts[0].resources | map(.after) | any(.map == [{id:"0403:6001",path:"1-2",node:"first",iommu_group:null,subsystem_id:null}])) and
+  (.hosts[0].resources[] | select(.type=="proxmox_virtual_environment_vm") | .after |
+    .usb[0].mapping == "board" and .network_device[0].bridge=="vmbr0" and
     .name == "sample" and .disk[0].size == 36 and .initialization == [{datastore_id:"local-lvm"}]) and
   (tostring | contains("secret-field") | not)' proposal >/dev/null
 echo 'Checked an offline proposal for a single changed host with a real provider plan'
