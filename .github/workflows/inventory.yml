@@ -15,6 +15,7 @@ on:
       - tests/live/**
       - tests/deploy-hosts.sh
       - tests/validate-plan.sh
+      - tests/capacity.py
       - .github/workflows/inventory.yml
       - .github/workflows/deploy.yml
 
@@ -36,4 +37,5 @@ jobs:
           jq -se --slurpfile previous "$RUNNER_TEMP/previous.json" -f config/validate-hosts.jq --args terraform/hosts/*.tf < hosts.json
       - run: for script in backups/*.sh deploy/*.sh guests/*.sh proxmox/api-token.sh tests/live/*.sh; do bash -n "$script" || exit 1; done
       - run: bash tests/validate-plan.sh
+      - run: python3 -B tests/capacity.py
       - run: bash tests/deploy-hosts.sh

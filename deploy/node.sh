@@ -38,6 +38,8 @@ if [[ ${TRIAL_PASS:-} == resume ]]; then
   bash "$repo/tests/check-resume.sh"
 fi
 jq -e --arg allowed "${ALLOW_DELETE:-}" -f "$repo/deploy/validate-plan.jq" "$work/plan.json"
+progress "Checking current capacity for the saved plan on $HOMELAB_NODE"
+python3 "$repo/deploy/capacity.py" "$work/plan.json"
 progress "Applying guest changes on $HOMELAB_NODE"
 terraform apply -input=false -no-color "$work/plan"
 if [[ ${TRIAL_PASS:-} == interrupt ]]; then

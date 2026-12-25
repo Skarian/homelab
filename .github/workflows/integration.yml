@@ -17,6 +17,7 @@ on:
       - "!deploy/wait-dns.sh"
       - "!tests/deploy-hosts.sh"
       - "!tests/validate-plan.sh"
+      - "!tests/capacity.py"
       - "!proxmox/**/*.md"
       - "!tests/**/*.md"
       - "!tests/installer/**"
@@ -60,6 +61,7 @@ jobs:
 
       - name: Validate infrastructure before booting Proxmox
         run: |
+          python3 -B tests/capacity.py
           git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
           terraform -chdir=terraform init -backend=false -lockfile=readonly
           terraform -chdir=terraform validate
