@@ -185,7 +185,10 @@ on 2221 "$vm/known_hosts" 'set -e
 check_key
 echo 'PASS: systemd recovered the same key when the Worker became reachable'
 storage() { on 2221 "$vm/known_hosts" 'cat > /run/trial-storage && bash /run/trial-storage' < ../proxmox/storage.sh; }
+pool_sizes() { on 2221 "$vm/known_hosts" lvs --noheadings --units b --nosuffix -o lv_size,lv_metadata_size,chunk_size homelab/guests; }
 storage
+before=$(pool_sizes)
+echo "Pool data, metadata and chunk size in bytes before growth: $before"
 on 2221 "$vm/known_hosts" 'set -e
   test "$(grep -c "^dir: data-" /etc/pve/storage.cfg)" = 1
   grep -Fx before-install /mnt/pve/data-*/original
@@ -210,7 +213,14 @@ on 2221 "$vm/known_hosts" 'set -e
 check_key
 echo 'PASS: SSH identity, node name and Proxmox HTTPS survived a new DHCP lease'
 storage
-storage
+after=$(pool_sizes)
+echo "Pool data, metadata and chunk size in bytes after growth: $after"
+read -r old_data old_meta old_chunk <<< "$before"
+read -r data meta chunk <<< "$after"
+(( data > old_data && data > 22*1024*1024*1024 && meta >= old_meta && old_meta > 0 && chunk == old_chunk ))
+storage | tee "$vm/repeat"
+if grep -Eq 'Added |Extended ' "$vm/repeat"; then exit 1; fi
+test "$(pool_sizes)" = "$after"
 on 2221 "$vm/known_hosts" 'set -e
   test "$(grep -c "^UUID=.* /mnt/pve/data-" /etc/fstab)" = 1
   test "$(vgs --noheadings -o pv_count homelab | xargs)" = 3

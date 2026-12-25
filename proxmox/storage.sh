@@ -49,11 +49,12 @@ while read -r disk type ro removable; do
       continue
     fi
     [[ $(cat "/sys/class/block/${disk##*/}/diskseq") == "$sequence" && $(lsblk -nr -o TYPE "$disk") == disk &&
-       $(awk '{print $5, $7, $12, $14}' "/sys/class/block/${disk##*/}/stat") == "$writes" ]]
+       $(awk '{print $5, $7, $12, $14}' "/sys/class/block/${disk##*/}/stat") == "$writes" ]] ||
+      { echo "Drive $disk changed during the blank check" >&2; exit 1; }
     if (( extents == 0 )); then
-      vgcreate --addtag "$owner" homelab "$disk"
+      vgcreate --addtag "$owner" homelab "$disk" </dev/null
     else
-      vgextend homelab "$disk"
+      vgextend homelab "$disk" </dev/null
     fi
     inspect_pool
     echo 'Added a blank drive to homelab'
