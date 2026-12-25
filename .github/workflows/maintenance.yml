@@ -1,0 +1,87 @@
+name: Maintenance review
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/maintenance.yml
+      - maintenance/**
+  schedule:
+    - cron: '37 16 1 * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Update the rolling issue and record the review in private monitoring
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -B maintenance/test_review.py
+      - name: Preview the release check
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 maintenance/review.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+  review:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency: monthly-maintenance
+    permissions:
+      contents: read
+      issues: write
+    env:
+      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
+      DOMAIN: ${{ vars.LAB_DOMAIN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: monitoring
+        if: vars.LAB_ENABLED == 'true' && vars.LAB_MONITORING == 'true'
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
+          OPERATIONS_TOKEN: op://${{ env.VAULT }}/monitoring/password
+      - name: Summarize current infrastructure reports
+        id: fleet
+        if: steps.monitoring.outcome == 'success'
+        shell: bash
+        env:
+          OPERATIONS_TOKEN: ${{ steps.monitoring.outputs.OPERATIONS_TOKEN }}
+        run: |
+          url="https://enroll.${DOMAIN:-$(<config/domain)}/alerts"
+          fleet=$(printf 'Authorization: Bearer %s\n' "${OPERATIONS_TOKEN:?}" |
+            curl -fsS -H @- "$url" | jq -er --argjson now "$(date +%s%3N)" -f maintenance/fleet.jq)
+          echo "status=$fleet" >> "$GITHUB_OUTPUT"
+      - name: Refresh the rolling issue
+        if: "!cancelled()"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLEET: ${{ steps.fleet.outputs.status || 'unknown' }}
+        run: python3 maintenance/review.py --publish
+      - name: Notify private monitoring of the review outcome
+        if: always() && steps.monitoring.outcome == 'success'
+        env:
+          DEPLOY_TOKEN: ${{ steps.monitoring.outputs.DEPLOY_TOKEN }}
+          OK: ${{ job.status == 'success' }}
+        run: |
+          url="https://enroll.${DOMAIN:-$(<config/domain)}/event/maintenance"
+          printf 'Authorization: Bearer %s\n' "${DEPLOY_TOKEN:?}" |
+            curl -fsS -H @- -o /dev/null "$url" \
+              --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID}')"
+        shell: bash
