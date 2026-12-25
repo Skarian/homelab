@@ -155,10 +155,18 @@ repository still stops initialization. Omit the flag for restores and moves.
 - The Worker recognizes any recorded NIC before considering pending names. An
   existing or retired machine cannot take a new name. Missing or duplicate firmware
   identifiers do not matter; a request matching two different NIC bindings is refused.
-- The new USB helper chooses the smallest writable internal disk by total capacity,
-  excluding USB/removable drives and disks labeled `homelab-data`. Equal sizes use device-name order without prompting.
-  This also applies to authorized reinstalls. No per-host disk selector is used.
-  Rebuild the USB for this version: older images cannot resolve the disk placeholder.
+- A new machine or replacement needs a completely blank internal disk. The installer
+  checks candidates from smallest to largest before asking for the code. A full
+  zero scan can take a while. USB, removable and partitioned drives are skipped.
+  Check the model, serial, size and generation before typing `erase`.
+- First boot records the system partition UUID. On a reinstall the installer
+  requires that partition and the original Proxmox layout. A missing or duplicated
+  target, extra partition, device change or write during confirmation stops the install.
+  A machine enrolled without a recorded partition needs a blank disk.
+- If the first boot never registered, bump the generation. The retry must match
+  the confirmed disk's hardware identity and capacity. It accepts a blank disk
+  or the expected installer layout. Missing or duplicate identifiers stop the retry.
+  Use current media. Earlier installers cannot send the disk confirmation.
 - Omit `network` for automatic installer networking. The [ISO test](https://github.com/Skarian/homelab/actions/runs/49431011496/job/152155846575)
   found `iface vmbr0 inet static` after DHCP installation. First boot now switches
   the bridge to DHCP and updates the local hostname when the lease changes.
@@ -309,8 +317,8 @@ job limit. The disks are independent and provide no redundancy.
 
 Reserve the label `homelab-data` for these filesystems. Bootstrap remounts them
 by UUID after reinstall. Rebuild the USB before using this feature. Older images
-can erase a smaller data disk. Other internal disks remain eligible as OS targets
-on an authorized install, even when they contain data.
+can erase a smaller data disk. Reinstalling still erases everything on the
+confirmed OS disk, including any guests on its local storage.
 
 ## Watching progress
 

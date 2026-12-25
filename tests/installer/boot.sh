@@ -6,14 +6,21 @@ mkdir -p "$work"
 marker=homelab-data-disk-marker
 seed=$(openssl rand 20 | base32)
 echo "::add-mask::$seed"
-api() { curl -fsS -H 'Authorization: Bearer deploy-test-token' "http://127.0.0.1:8787/$1" "${@:2}"; }
+api() { curl -fsS -H 'Authorization: Bearer deploy-test-token' "http://127.0.0.1:$port/$1" "${@:2}"; }
 
 ssh-keygen -q -t ed25519 -N '' -C recovery -f "$work/recovery"
-npx wrangler dev --ip 127.0.0.1 --port 8787 --var "HOSTS:$(jq -c . test/hosts.json)" \
-  --var "INSTALL_TOTP:$seed" --var DOMAIN:lab.test \
-  --var DEPLOY_TOKEN:deploy-test-token --var "RECOVERY_SSH_KEY:$(cat "$work/recovery.pub")" \
-  --var PUBLIC_URL:http://10.0.2.2:8787 --var FAKE_TAILSCALE:1 > "$work/worker.log" 2>&1 &
-until api hosts >/dev/null; do sleep 1; done
+worker() {
+  local generation=$1
+  port=$((8785 + 2 * generation))
+  npx wrangler dev --ip 127.0.0.1 --port "$port" --inspector-port "$((9229 + generation))" \
+    --persist-to "$work/state-$generation" --var "HOSTS:$(jq -c --argjson g "$generation" '.["enroll-test"].generation=$g' test/hosts.json)" \
+    --var "INSTALL_TOTP:$seed" --var DOMAIN:lab.test \
+    --var DEPLOY_TOKEN:deploy-test-token --var "RECOVERY_SSH_KEY:$(cat "$work/recovery.pub")" \
+    --var "PUBLIC_URL:http://10.0.2.2:$port" --var FAKE_TAILSCALE:1 >> "$work/worker.log" 2>&1 &
+  local pid=$!
+  until api hosts >/dev/null; do kill -0 "$pid" || { tail "$work/worker.log"; exit 1; }; sleep 1; done
+}
+worker 1
 api import -d '{}'
 tail -f "$work/worker.log" | grep --line-buffered -v '^\s*$' &
 
@@ -22,7 +29,12 @@ prepare_test_installer
 cert=$work/build/src/test-ca.pem
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" -out "$cert" \
   -subj /CN=installer-test -addext subjectAltName=IP:10.0.2.2
-socat "OPENSSL-LISTEN:8788,bind=127.0.0.1,reuseaddr,fork,cert=$cert,key=$work/key.pem,verify=0" TCP:127.0.0.1:8787 &
+route() {
+  if [[ -n ${proxy:-} ]]; then kill "$proxy"; wait "$proxy" || true; fi
+  socat "OPENSSL-LISTEN:8788,bind=127.0.0.1,reuseaddr,fork,cert=$cert,key=$work/key.pem,verify=0" "TCP:127.0.0.1:$port" &
+  proxy=$!
+}
+route
 (umask 077; "$work/build/build-iso.sh" "$work/enroll.iso" https://10.0.2.2:8788/answer)
 
 boot() {
@@ -30,9 +42,12 @@ boot() {
   if [[ ! -d $vm ]]; then
     mkdir -p "$vm"
     truncate -s 32G "$vm/large.raw"
-    truncate -s 16G "$vm/tie-nvme.raw" "$vm/tie-sata.raw"
+    truncate -s 16G "$vm/tie-sata.raw"
     truncate -s 4G "$vm/usb-data.raw"
     for disk in "$vm"/*.raw; do printf %s "$marker" | dd of="$disk" conv=notrunc status=none; done
+    truncate -s 16G "$vm/tie-nvme.raw"
+    truncate -s 2G "$vm/pool.raw"
+    printf X | dd of="$vm/pool.raw" bs=1 seek=$((2*1024*1024*1024-1)) conv=notrunc status=none
     truncate -s 18G "$vm/blank.raw"
     mkdir "$vm/existing"
     echo before-install > "$vm/existing/original"
@@ -40,10 +55,15 @@ boot() {
     mkfs.ext4 -q -L homelab-data -d "$vm/existing" "$vm/managed.raw"
     cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$vm/vars.fd"
   fi
-  local extra=()
-  if [[ $# == 4 ]]; then
+  local extra=() usb=
+  if (( $# >= 4 )); then
     truncate -s 1G "$vm/new.raw"
     extra=(-drive "if=virtio,format=raw,file=$vm/new.raw")
+  fi
+  if [[ ${5:-} == reinstall ]]; then
+    cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$vm/vars.fd"
+    extra+=(-no-reboot)
+    usb=,bootindex=1
   fi
   : > "$vm/serial"
   qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu host -smp 2 -m 3G -display none \
@@ -52,10 +72,11 @@ boot() {
     -drive if=pflash,format=raw,file="$vm/vars.fd" \
     "${extra[@]}" -drive if=virtio,format=raw,file="$vm/blank.raw" \
     -drive if=virtio,format=raw,file="$vm/managed.raw" \
+    -drive if=none,id=pool,format=raw,file="$vm/pool.raw" -device virtio-blk-pci,drive=pool,serial=trial-pool \
     -drive if=none,id=large,format=raw,file="$vm/large.raw" -device nvme,drive=large,serial=LARGE \
     -drive if=none,id=small,format=raw,file="$vm/tie-nvme.raw" -device nvme,drive=small,serial=TIE-NVME \
     -device ahci,id=ahci -drive if=none,id=sata,format=raw,file="$vm/tie-sata.raw" -device ide-hd,drive=sata,bus=ahci.0,serial=TIE-SATA \
-    -device qemu-xhci -drive if=none,id=usb,format=raw,readonly=on,file="$work/enroll.iso" -device usb-storage,drive=usb \
+    -device qemu-xhci -drive if=none,id=usb,format=raw,readonly=on,file="$work/enroll.iso" -device "usb-storage,drive=usb$usb" \
     -drive if=none,id=usb-data,format=raw,file="$vm/usb-data.raw" -device usb-storage,drive=usb-data \
     -netdev user,id=net,dhcpstart="$lease",hostfwd=tcp:127.0.0.1:"$2"-"$lease":22 \
     -device virtio-net-pci,netdev=net,mac="$3",romfile= \
@@ -71,7 +92,8 @@ send_keys enroll-test '' Cancelled
 kill "$(cat "$work/enroll-test/pid")"
 wait "$(cat "$work/enroll-test/pid")" || true
 api hosts | jq -e '.hosts == {}'
-for disk in "$work/enroll-test"/{large,tie-nvme,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
+for disk in "$work/enroll-test"/{large,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
+cmp -s -n $((16*1024*1024*1024)) "$work/enroll-test/tie-nvme.raw" /dev/zero
 echo 'PASS: cancelled before claiming a generation or overwriting disk markers'
 boot enroll-test 2221 52:54:00:00:00:11
 console_wait "$work/enroll-test" 'Installer code'
@@ -98,7 +120,7 @@ boot unreserved 2220 52:54:00:00:00:10
 console_wait "$work/unreserved" 'No eligible install'
 echo '::group::Refuse a second machine after the reservation is consumed'
 until grep -q 'refused new machine: 0 pending names' "$work/worker.log"; do kill -0 "$(cat "$work/unreserved/pid")"; sleep 5; done
-for disk in "$work/unreserved"/{large,tie-nvme,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
+for disk in "$work/unreserved"/{large,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
 kill "$(cat "$work/unreserved/pid")"
 echo '::endgroup::'
 
@@ -124,14 +146,16 @@ if on 2221 "$vm/wrong_known_hosts" true 2> "$vm/ssh.err"; then echo 'SSH accepte
 grep 'Host key verification failed' "$vm/ssh.err"
 # shellcheck disable=SC2016
 selected=$(on 2221 "$vm/known_hosts" 'lsblk -dno SERIAL "/dev/$(lsblk -dno PKNAME "$(pvs --noheadings -o pv_name | tr -d " ")")"')
-case $selected in TIE-NVME) chosen=tie-nvme;; TIE-SATA) chosen=tie-sata;; *) echo "Wrong disk: $selected"; exit 1;; esac
-for disk in large tie-nvme tie-sata usb-data; do
-  if [[ $disk == "$chosen" ]]; then
-    test "$(head -c ${#marker} "$vm/$disk.raw")" != "$marker"
-  else
-    test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
-  fi
+test "$selected" = TIE-NVME
+for disk in large tie-sata usb-data; do
+  test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
 done
+test "$(tail -c 1 "$vm/pool.raw")" = X
+on 2221 "$vm/known_hosts" 'set -e
+  disk=/dev/disk/by-id/virtio-trial-pool
+  test "$(blockdev --getsize64 "$disk")" = 2147483648
+  vgcreate trial-pool "$disk"
+  lvcreate --type thin-pool -L 512M -n guests trial-pool'
 # shellcheck disable=SC2016
 on 2221 "$vm/known_hosts" 'test "$(od -An -j4 -N1 -tu1 /sys/firmware/efi/efivars/SecureBoot-* | tr -d " ")" = 1'
 echo "PASS: $selected selected; other disks preserved; Secure Boot enabled"
@@ -188,11 +212,51 @@ on 2221 "$vm/known_hosts" 'set -e
   test "$(pvesm status | grep -c "^data-.*[[:space:]]active[[:space:]]")" = 3
   grep -Fx before-install /mnt/pve/data-*/original
   grep -Fx persistent /mnt/pve/data-*/marker'
-for disk in large tie-nvme tie-sata usb-data; do
-  [[ $disk == "$chosen" ]] || test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
+for disk in large tie-sata usb-data; do
+  test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
 done
 echo 'PASS: blank disks added once, existing data preserved across device reordering'
-target=/dev/$(on 2221 "$vm/known_hosts" sh -s < ../installer/src/select-disk.sh)
-test "$(on 2221 "$vm/known_hosts" lsblk -dno SERIAL "$target")" = "$selected"
+partition=$(jq -er '.["host:enroll-test"].os_partition' "$work/records.json")
+[[ $partition =~ ^[a-f0-9-]{36}$ ]]
+on 2221 "$vm/known_hosts" lvs trial-pool/guests
+target=$(on 2221 "$vm/known_hosts" sh -s -- "$partition" < ../installer/src/select-disk.sh)
+test "$(on 2221 "$vm/known_hosts" lsblk -dno SERIAL "/dev/${target%% *}")" = "$selected"
+if on 2221 "$vm/known_hosts" sh -s -- 00000000-0000-0000-0000-000000000000 < ../installer/src/select-disk.sh; then exit 1; fi
+echo 'PASS: reinstall requires the enrolled OS partition and excludes the smaller thin pool'
+on 2221 "$vm/known_hosts" poweroff || true
+wait "$(cat "$vm/pid")"
+for generation in 2 3; do
+  api export > "$work/previous.json"
+  worker "$generation"
+  api import --data-binary "@$work/previous.json"
+  api open -X POST
+  route
+  boot enroll-test 2221 52:54:00:00:00:11 10.0.2.45 reinstall
+  console_wait "$vm" 'Installer code'
+  enter_code enroll-test
+  grep -F "Host enroll-test, generation $generation" "$vm/serial"
+  grep -F 'TIE-NVME' "$vm/serial"
+  send_keys enroll-test erase Authorized
+  wait "$(cat "$vm/pid")"
+  api hosts | jq -e --argjson g "$generation" '.hosts["enroll-test"] | .state == "answered" and .generation == $g'
+  current=$(sfdisk --json "$vm/tie-nvme.raw" | jq -er '.partitiontable.partitions[] | select(.type | ascii_downcase == "e6d6d379-f507-44c2-a23c-238f2a3df928") | .uuid | ascii_downcase')
+  test "$partition" != "$current"
+  partition=$current
+  echo "PASS: generation $generation repartitioned only the confirmed system disk before registration"
+done
+boot enroll-test 2221 52:54:00:00:00:11 10.0.2.45
+until api hosts | jq -e --arg id "$partition" '.hosts["enroll-test"].os_partition == $id' >/dev/null; do
+  kill -0 "$(cat "$vm/pid")"
+  sleep 5
+done
+api export > "$work/records.json"
+known_hosts enroll-test 2221 > "$vm/known_hosts"
+on 2221 "$vm/known_hosts" lvs trial-pool/guests
+storage
+on 2221 "$vm/known_hosts" 'grep -Fx before-install /mnt/pve/data-*/original && grep -Fx persistent /mnt/pve/data-*/marker'
+for disk in large tie-sata usb-data; do
+  test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
+done
+echo 'PASS: same-machine reinstall and interrupted first boot recovered without losing data'
 if grep 'refused enroll-test' "$work/worker.log"; then exit 1; fi
 echo '::endgroup::'
