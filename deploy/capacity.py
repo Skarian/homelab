@@ -218,18 +218,36 @@ def check(edits, demands, current):
     require(not short, "Insufficient capacity. Short by " + ", ".join(short))
 
 
-def validate(plan, get):
+def assess(edits, node, get, preparing=False):
+    if not edits:
+        return
+    demands = requests(node, edits)
+    for name in demands:
+        require(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9._-]*", name), "Invalid storage ID")
+    # Both pinned cloud disks fit in 4 GiB. Include their cloud-init drives too.
+    # Preparation boots one temporary guest at a time, before any new workloads.
+    sources = {c["vm_id"] for e in edits if "create" in e["actions"] for c in e["after"].get("clone") or []}
+    templates = sources.intersection({9001, 9002}) if preparing else set()
+    if templates:
+        storage = os.environ.get("PVE_VM_STORAGE") or "local-lvm"
+        demands[storage] += 0
+    current = inventory(get, node, demands)
+    for vmid in templates - current["guests"].keys():
+        demands[storage] += 4 * GiB + 4 * MiB
+        check([{"actions": ["create"], "after": {"memory": [{"dedicated": 2048}]}}], {}, current)
+        current["guests"][vmid] = {"template": True, "config": {"memory": 2048, "scsi0": storage + ":image"}}
+    check(edits, demands, current)
+
+
+def validate(plan, get, preparing=False):
     edits = changes(plan)
     if edits:
-        node = plan["variables"]["node_name"]["value"]
-        demands = requests(node, edits)
-        current = inventory(get, node, demands)
-        check(edits, demands, current)
+        assess(edits, plan["variables"]["node_name"]["value"], get, preparing)
 
 
 if __name__ == "__main__":
     try:
         with open(sys.argv[1], encoding="utf-8") as file:
-            validate(json.load(file), reader())
+            validate(json.load(file), reader(), preparing="--prepare" in sys.argv[2:])
     except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError) as exc:
         sys.exit(f"Capacity check refused the plan. {exc}")

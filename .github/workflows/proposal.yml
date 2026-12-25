@@ -8,7 +8,7 @@ on:
       - deploy/review.py
       - deploy/capacity.py
       - tests/proposal.sh
-      - tests/review.py
+      - tests/capacity.py
       - .github/workflows/proposal.yml
       - .github/workflows/capacity.yml
 
@@ -27,7 +27,7 @@ jobs:
         with:
           terraform_version: 1.14.0
           terraform_wrapper: false
-      - run: python3 -B tests/review.py
+      - run: python3 -B tests/capacity.py
       - run: bash tests/proposal.sh
       - run: bash deploy/proposal.sh hosts.json "$(git rev-parse HEAD^)" "$(git rev-parse HEAD^2)" > "$RUNNER_TEMP/proposal.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

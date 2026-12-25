@@ -1,0 +1,82 @@
+name: Live capacity
+on:
+  workflow_run:
+    workflows: [VM proposal]
+    types: [completed]
+
+permissions: {}
+jobs:
+  review:
+    if: >-
+      vars.LAB_ENABLED == 'true' && github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/proposal.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      statuses: write
+    env:
+      PR_HEAD: ${{ github.event.workflow_run.head_sha }}
+      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
+      AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      AWS_DEFAULT_REGION: auto
+    steps:
+      - name: Bind the status and proposal to this exact run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          RESULT: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$PR_HEAD" -f context='Live capacity' -f state=pending >/dev/null
+          test "$RESULT" = success
+          root=repos/$GITHUB_REPOSITORY/actions
+          id=$(gh api "$root/runs/$RUN/artifacts" | jq -er '
+            select(.total_count == 1) | .artifacts[] |
+            select(.name == "vm-proposal" and (.expired | not) and .size_in_bytes <= 1100000) | .id')
+          gh api "$root/artifacts/$id/zip" > "$RUNNER_TEMP/request.zip"
+      # No PR checkout, artifact extraction, caches or execution of PR Terraform here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ vars.TAILSCALE_FEDERATED_CLIENT_ID }}
+          audience: ${{ vars.TAILSCALE_FEDERATED_AUDIENCE }}
+          tags: tag:ci
+      - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
+          AWS_ACCESS_KEY_ID: op://${{ env.VAULT }}/terraform/access-key-id
+          AWS_SECRET_ACCESS_KEY: op://${{ env.VAULT }}/terraform/secret-access-key
+      - name: Compare the request to verified state and fresh allocations
+        env:
+          DOMAIN: ${{ vars.LAB_DOMAIN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/records" "$RUNNER_TEMP/shortfall"' EXIT
+          curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "https://enroll.${DOMAIN:-$(<config/domain)}/hosts" > "$RUNNER_TEMP/records"
+          unset DEPLOY_TOKEN
+          if ! python3 -B deploy/review.py "$RUNNER_TEMP/request.zip" "$RUNNER_TEMP/records" 2>"$RUNNER_TEMP/shortfall"; then
+            aws s3api put-object --bucket homelab-state --key "diagnostics/capacity/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              --body "$RUNNER_TEMP/shortfall" >/dev/null
+            echo 'Capacity could not be verified. See the private diagnostic for this run.' >&2
+            exit 1
+          fi
+      - name: Report only the decision on the pull request
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERDICT: ${{ job.status == 'success' && 'success' || 'failure' }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$PR_HEAD" -f context='Live capacity' -f state="$VERDICT" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
