@@ -165,9 +165,10 @@ for each snapshot. A thin pool also needs metadata usage below 90%. These are
 conservative admission limits. Other tools can still change the host during
 an apply. Avoid concurrent edits.
 
-For a private planning check use `python3 deploy/capacity.py plan.json` with a
-fresh `terraform show -json` result, `PVE_CA_FILE`, `TF_VAR_pve_endpoint` and an
-audit token in `TF_VAR_pve_api_token`. Keep the plan and token private. Missing
+The trusted deploy job runs `python3 deploy/capacity.py plan.json` using
+its temporary Terraform identity. PVE 9.2 can return a successful but empty
+volume list to PVEAuditor. The guard requires Datastore.Allocate to see
+detached volumes. Keep that permission away from the agent. Missing
 readings, shared storage and unknown storage types block admission. Correct
 the shortfall or missing reading, then plan again. The automated check runs
 after storage discovery and template preparation, just before VM apply.

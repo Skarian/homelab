@@ -34,6 +34,7 @@ class Capacity(unittest.TestCase):
             "nodes/trial/lxc": [],
             "nodes/trial/qemu/201/config": {"scsi0": "pool:vm-201-disk-0,size=10G"},
             "nodes/trial/qemu/201/snapshot": [{"name": "current"}],
+            "access/permissions?path=/storage/pool": {"/storage/pool": {"Datastore.Allocate": 1}},
             "nodes/trial/storage": [self.store],
             "nodes/trial/disks/lvmthin": [self.thin],
             "nodes/trial/storage/pool/content": [self.volume],
@@ -124,6 +125,37 @@ class Capacity(unittest.TestCase):
             self.api.clear()
             self.check()
         validate({}, None)
+
+    def test_incomplete_storage_rights_or_listing(self):
+        acl = self.api["access/permissions?path=/storage/pool"]["/storage/pool"]
+        acl.clear()
+        with self.assertRaisesRegex(ValueError, "Cannot verify all volumes"):
+            self.check()
+        acl["Datastore.Allocate"] = 1
+        self.api["nodes/trial/storage/pool/content"].clear()
+        with self.assertRaisesRegex(ValueError, "Incomplete disk listing"):
+            self.check()
+
+    def test_native_defaults_and_clone_inheritance(self):
+        self.after.update(cpu=[], memory=[])
+        self.check()
+        self.after["clone"] = [{"vm_id": 201}]
+        self.guest["template"] = 1
+        self.api["nodes/trial/qemu/201/config"]["memory"] = "4096"
+        with self.assertRaisesRegex(ValueError, "bytes of RAM"):
+            self.check()
+
+    def test_disk_growth_does_not_need_spare_cpu(self):
+        edit = self.plan["resource_changes"][0]["change"]
+        edit["actions"] = ["update"]
+        edit["before"] = dict(create(10)["change"]["after"], vm_id=201, name="existing")
+        self.guest["cpus"] = 5
+        self.check()
+
+    def test_unaccounted_container_creation(self):
+        self.plan["resource_changes"][0]["type"] = "proxmox_virtual_environment_container"
+        with self.assertRaisesRegex(ValueError, "Cannot verify space"):
+            self.check()
 
 
 if __name__ == "__main__":

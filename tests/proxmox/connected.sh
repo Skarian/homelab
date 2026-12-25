@@ -12,7 +12,7 @@ workdir=$RUNNER_TEMP/homelab-$1
 export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=$1-pve HOMELAB_SERVICES=$workdir/services
 export HOMELAB_SSH_CONFIG=$workdir/ssh_config HOMELAB_INVENTORY=$workdir/inventory.ini
 export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
-export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local
+export PVE_VM_STORAGE=local-lvm TF_VAR_vm_datastore_id=local-lvm
 export TF_VAR_guests='{"probe":{"app":"probe","cores":1}}'
 mkdir -p "$workdir"
 proxbase env "$1" --format json > "$workdir/proxbase.json"
@@ -32,6 +32,8 @@ Host *
   UserKnownHostsFile ${XDG_DATA_HOME:-$HOME/.local/share}/proxbase/clusters/$1/run/known_hosts
 EOF
 cp "$(jq -r .caCert "$workdir/proxbase.json")" "$PVE_CA_FILE"
+# Keep the root directory available for the separate qcow2 and data-disk tests.
+node pvesm set local --content iso,vztmpl,backup,images,snippets
 printf '[proxmox]\npve1 ansible_host=%s ansible_user=root\n' "$HOMELAB_NODE" > "$HOMELAB_INVENTORY"
 mkdir "$TF_DIR" "$HOMELAB_SERVICES"
 ln -s "$repo"/tests/services/{probe,web} "$repo/config/services/factory" "$HOMELAB_SERVICES/"
@@ -103,7 +105,7 @@ independent_vms
 echo '::group::Refuse an oversized VM before apply'
 if TF_VAR_guests='{"oversize":{"memory_mb":16384,"os_disk_gb":256}}' \
     "$repo/deploy/node.sh" > "$workdir/oversize.log" 2>&1; then exit 1; fi
-grep 'Insufficient capacity.*bytes of RAM.*bytes on local' "$workdir/oversize.log" ||
+grep 'Insufficient capacity.*bytes of RAM.*bytes on local-lvm' "$workdir/oversize.log" ||
   { tail -30 "$workdir/oversize.log"; exit 1; }
 terraform -chdir="$TF_DIR" state list > "$workdir/still-empty"
 test ! -s "$workdir/still-empty"
