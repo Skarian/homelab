@@ -3,6 +3,7 @@ if length != 1 or (.[0] | type) != "object" then error("Expected one host invent
 [(keys[]), (.[] | select(has("alias")) | .alias)] as $names |
 [$ARGS.positional[] | split("/")[-1] | rtrimstr(".tf")] as $native |
 if any($names[]; test("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?\\z") | not) then error("Invalid host name")
+elif any($names[]; . == "enroll" or . == "home" or . == "backup") then error("Reserved management name")
 elif ($names | unique | length) != ($names | length) then error("Duplicate node ID or alias")
 elif ($native - keys | length) > 0 then error("Terraform file without a matching host: \($native - keys)")
 elif any(. as $hosts | $native[] | $hosts[.]; (.guests // {}) != {}) then error("Declare guests in Terraform or inventory, never both")

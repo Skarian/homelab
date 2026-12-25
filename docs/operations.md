@@ -133,6 +133,10 @@ and deploy. Use a unique lowercase DNS label. This changes the Tailscale name
 and removes the managed CNAME. Allow for DNS caching. Use the permanent
 `node01.skaria.cloud` for Proxmox HTTPS, certificates and recovery records.
 The status page shows the requested alias alongside the ID.
+Reserve `enroll`, `home` and `backup` for enrollment, management and backups.
+An address record must carry its full name as the Cloudflare comment before
+Deploy can update it. Review any existing record before marking it as managed.
+Aliases use `homelab-<node>` and must point at the permanent node name.
 
 Check the Actions summary for alias warnings after verification. If Tailscale
 assigns a suffix, check for a naming conflict or a stale device. Before a
