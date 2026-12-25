@@ -178,8 +178,8 @@ state, lab access or secrets. It publishes sizing and placement fields only.
 With `LAB_ENABLED=true`, a separate workflow on `main` checks same-repository
 proposals. It reads the deployed state and queries the verified Tailscale host
 with `pvesh get` over pinned SSH. It never runs pull request code. A missing
-state file, stale base commit, changed generation or offline target blocks
-that review. Enroll and verify an empty host before adding workloads. Refresh
+state file, stale base commit, changed generation or offline target at review
+time blocks that review. Enroll and verify an empty host before adding workloads. Refresh
 the PR against main if the base has moved.
 
 Once enabled, wait for **Live capacity** on VM changes. Other PRs can skip
@@ -189,7 +189,8 @@ on R2. The check charges a full create for an unfamiliar resource address
 and gives no credit for pending deletes. For a first clone it reserves
 4 GiB plus a cloud-init drive per missing pinned template. The saved deploy
 plan and fresh measurements remain authoritative, including on a manual
-reconciliation. A successful review reserves no capacity.
+reconciliation. The PR supplies its own resource requests. Approval reflects
+the measurements and base at review time only, and reserves no capacity.
 
 For the first installation of the sample app with **no previous data**, add
 `"initialize_backup": true` beside `"generation": 1` on its host. This permits

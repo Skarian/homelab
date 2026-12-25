@@ -41,3 +41,13 @@ jq -e '
     .name == "sample" and .disk[0].size == 36 and .initialization == [{datastore_id:"local-lvm"}]) and
   (tostring | contains("secret-field") | not)' proposal >/dev/null
 echo 'Checked an offline proposal for a single changed host with a real provider plan'
+rm terraform/hosts/second.tf
+echo '{"first":{"generation":1,"canary_order":1},"second":{"generation":2,"guests":{"example":{}}}}' > hosts.json
+git add hosts.json terraform
+git commit -qm inventory
+bash deploy/proposal.sh hosts.json "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)" > both
+jq -e '
+  (.hosts | map(.node) == ["first","second"]) and
+  (.hosts[1].resources[0].after | .clone[0].vm_id==9001 and .disk[0].size==20 and
+    .initialization[0].datastore_id=="local-lvm")' both >/dev/null
+echo 'Checked shared changes against both native and earlier inventory guests'

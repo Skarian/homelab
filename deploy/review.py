@@ -43,7 +43,8 @@ def addresses(state):
                 address = resource["module"] + "." + address
             if "index_key" in instance:
                 address += "[" + json.dumps(instance["index_key"], ensure_ascii=False) + "]"
-            require(not instance.get("deposed") and address not in result, "Unsettled VM state")
+            require(not instance.get("deposed") and instance.get("status") != "tainted"
+                    and address not in result, "Unsettled VM state")
             result[address] = instance["attributes"]
     return result
 
@@ -56,13 +57,15 @@ def edits_for(host, state):
         after = item["after"]
         old = current.get(item["address"])
         if old is not None:
-            require(after["name"] == old["name"] and old["node_name"] == host["node"] and
+            require(old["node_name"] == host["node"] and
                     after.get("vm_id") in (None, old["vm_id"]), "Existing VM identity differs")
+            require([c["vm_id"] for c in after.get("clone") or []] ==
+                    [c["vm_id"] for c in old.get("clone") or []], "Clone source changed")
             disks = {disk["interface"]: disk for disk in after["disk"]}
             require(len(disks) == len(old["disk"]) and all(
-                disks[d["interface"]]["size"] >= d["size"] and
+                d["interface"] in disks and disks[d["interface"]]["size"] >= d["size"] and
                 disks[d["interface"]]["datastore_id"] == d["datastore_id"] for d in old["disk"]),
-                "Disk removal, move or shrink requires a separate migration")
+                "Only disk growth is supported in place")
         resources.append({"mode": "managed", "type": item["type"], "change": {
             "actions": ["update" if old else "create"], "before": old, "after": after}})
     return changes({"resource_changes": resources})
@@ -98,6 +101,9 @@ def assess(host, state, get):
 
 def main(archive, records):
     hosts = proposal(archive, os.environ["GITHUB_SHA"], os.environ["PR_HEAD"])
+    if records == "--check":
+        print("needed=" + ("true" if any(h["resources"] for h in hosts) else "false"))
+        return
     ledger = json.loads(Path(records).read_text())["hosts"]
     for host in hosts:
         if not host["resources"]:

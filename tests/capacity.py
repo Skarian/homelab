@@ -206,12 +206,27 @@ class Review(unittest.TestCase):
         new["name"] = "existing"
         new["disk"][0]["size"] = 36
         self.assess()
-        new["name"] = "wrong"
+        new["name"] = "new-alias"
+        self.assess()
+        new["vm_id"] = 222
         with self.assertRaisesRegex(ValueError, "identity"):
             self.assess()
-        new["name"] = "existing"
+        del new["vm_id"]
+        new["clone"] = [{"vm_id": 9001}]
+        with self.assertRaisesRegex(ValueError, "Clone source"):
+            self.assess()
+        del new["clone"]
+        instance = self.state["resources"][0]["instances"][0]
+        instance["status"] = "tainted"
+        with self.assertRaisesRegex(ValueError, "Unsettled VM"):
+            self.assess()
+        del instance["status"]
+        new["disk"].append(dict(interface="scsi1", size=1, datastore_id="pool"))
+        with self.assertRaisesRegex(ValueError, "disk growth"):
+            self.assess()
+        new["disk"].pop()
         new["disk"][0]["size"] = 9
-        with self.assertRaisesRegex(ValueError, "shrink"):
+        with self.assertRaisesRegex(ValueError, "disk growth"):
             self.assess()
         new["disk"][0]["size"] = 36
         self.host["resources"][0]["address"] = "other"
@@ -235,8 +250,10 @@ class Review(unittest.TestCase):
     def test_first_clone_reserves_one_template_until_it_exists(self):
         vm = self.host["resources"][0]["after"]
         vm["clone"] = [{"vm_id": 9001}]
-        self.api.api["nodes/trial/status"]["memory"]["total"] = 6 * GiB
         vm["disk"][0]["size"] = 21
+        with self.assertRaisesRegex(ValueError, "bytes of RAM"):
+            self.assess()
+        self.api.api["nodes/trial/status"]["memory"]["total"] = 6 * GiB
         self.assess()
         vm["disk"][0]["size"] = 22
         with self.assertRaisesRegex(ValueError, "4194304 bytes on pool"):

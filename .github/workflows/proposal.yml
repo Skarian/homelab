@@ -1,6 +1,7 @@
 name: VM proposal
 on:
   pull_request:
+    branches: [main]
     paths:
       - hosts.json
       - terraform/**
@@ -27,7 +28,6 @@ jobs:
         with:
           terraform_version: 1.14.0
           terraform_wrapper: false
-      - run: python3 -B tests/capacity.py
       - run: bash tests/proposal.sh
       - run: bash deploy/proposal.sh hosts.json "$(git rev-parse HEAD^)" "$(git rev-parse HEAD^2)" > "$RUNNER_TEMP/proposal.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

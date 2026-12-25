@@ -38,18 +38,24 @@ jobs:
           id=$(gh api "$root/runs/$RUN/artifacts" | jq -er '
             select(.total_count == 1) | .artifacts[] |
             select(.name == "vm-proposal" and (.expired | not) and .size_in_bytes <= 1100000) | .id')
-          gh api "$root/artifacts/$id/zip" > "$RUNNER_TEMP/request.zip"
+          printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+            curl -q -fsSL --proto '=https' -H @- "$GITHUB_API_URL/$root/artifacts/$id/zip" -o "$RUNNER_TEMP/request.zip"
       # No PR checkout, artifact extraction, caches or execution of PR Terraform here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Check both revisions and the archive before loading credentials
+        id: proposal
+        run: python3 -B deploy/review.py "$RUNNER_TEMP/request.zip" --check >> "$GITHUB_OUTPUT"
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        if: steps.proposal.outputs.needed == 'true'
         with:
           oauth-client-id: ${{ vars.TAILSCALE_FEDERATED_CLIENT_ID }}
           audience: ${{ vars.TAILSCALE_FEDERATED_AUDIENCE }}
           tags: tag:ci
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        if: steps.proposal.outputs.needed == 'true'
         with:
           export-env: true
         env:
@@ -58,6 +64,7 @@ jobs:
           AWS_ACCESS_KEY_ID: op://${{ env.VAULT }}/terraform/access-key-id
           AWS_SECRET_ACCESS_KEY: op://${{ env.VAULT }}/terraform/secret-access-key
       - name: Compare the request to verified state and fresh allocations
+        if: steps.proposal.outputs.needed == 'true'
         env:
           DOMAIN: ${{ vars.LAB_DOMAIN }}
         run: |
