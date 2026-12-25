@@ -38,6 +38,31 @@ ln -s "$repo"/tests/services/{probe,web} "$repo/config/services/factory" "$HOMEL
 cp "$repo"/terraform/{main.tf,provider.tf,versions.tf,.terraform.lock.hcl} "$TF_DIR/"
 }
 
+independent_vms() (
+  export TF_VAR_guests='{}' TF_VAR_owner_key
+  ssh-keygen -q -t ed25519 -N '' -f "$workdir/owner"
+  TF_VAR_owner_key=$(cat "$workdir/owner.pub")
+  cp "$fixture/guests.tf" "$TF_DIR/host.tf"
+  echo 'locals { workloads = toset(["delphi"]) }' > "$TF_DIR/names.tf"
+  "$repo/deploy/node.sh"
+  id=$(terraform -chdir="$TF_DIR" output -json workload_ids | jq -er .delphi)
+  identity() {
+    node qm guest exec "$id" -- cat /etc/machine-id /etc/ssh/ssh_host_ed25519_key.pub /home/debian/.ssh/authorized_keys |
+      jq -er 'select(.exitcode == 0)."out-data"'
+  }
+  node qm guest exec "$id" -- cloud-init status --wait | jq -e '.exitcode == 0'
+  identity > "$workdir/before"
+  grep -F "$(cut -d' ' -f2 "$workdir/owner.pub")" "$workdir/before"
+  echo 'locals { workloads = toset(["delphi", "experiments"]) }' > "$TF_DIR/names.tf"
+  "$repo/deploy/node.sh"
+  jq -e '[.resource_changes[] | select(.change.actions != ["no-op"]) |
+    [.address,.change.actions]] == [["proxmox_virtual_environment_vm.workload[\"experiments\"]",["create"]]]' "$workdir/plan.json"
+  identity | cmp "$workdir/before" -
+  test ! -s "$workdir/guests.tsv"
+  destroy
+  rm "$TF_DIR"/{names,host}.tf
+)
+
 deploy() {
 setup_node trial
 echo '::group::Reject a node presenting a different SSH host key'
@@ -50,6 +75,7 @@ echo '::endgroup::'
 
 TF_VAR_guests='{}' "$repo/deploy/node.sh"
 terraform -chdir="$TF_DIR" output -json guests | jq -e '. == {}'
+independent_vms
 
 proxbase cp "$fixture/serial-console.py" trial:pve1:/tmp/serial-console.py
 proxbase ssh trial pve1 -- python3 /tmp/serial-console.py > "$workdir/guest-console.log" 2>&1 &

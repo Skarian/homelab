@@ -71,10 +71,23 @@ if [[ ! -s $work/hosts.tsv ]]; then echo "No enrolled hosts; nothing to deploy."
 deploy_node() (
   set -e
   node=$1 address=$2 role=$3 records=$work/records.json
+  TF_VAR_guests=$(jq -c --arg node "$node" '.[$node].guests // {}' "$desired")
+  export TF_VAR_guests
   if [[ -z ${TEST_HOST:-} ]]; then
     work=$work/nodes/$node
     mkdir -p "$work"
     export HOMELAB_WORKDIR=$work TF_DATA_DIR=$work/terraform TF_CLI_ARGS_init="-backend-config=key=production/$node/terraform.tfstate"
+    if [[ -f $tf/hosts/$node.tf ]]; then
+      if [[ $TF_VAR_guests != '{}' ]]; then
+        log_event "$node has both Terraform and inventory guest declarations"
+        exit 1
+      fi
+      TF_DIR=$(mktemp -d "$work/root.XXXXXX")
+      export TF_DIR
+      cp "$tf"/*.tf "$tf/.terraform.lock.hcl" "$TF_DIR/"
+      cp "$tf/hosts/$node.tf" "$TF_DIR/host.tf"
+      tf=$TF_DIR
+    fi
   fi
   ROLLOUT=$(jq -nc --arg node "$node" --arg commit "$commit" '{hosts:[$node],commit:$commit,run:env.GITHUB_RUN_ID}')
   export ROLLOUT
@@ -90,8 +103,6 @@ deploy_node() (
     printf '%s %s\n' "$address" "$node.$domain" | sudo tee -a /etc/hosts >/dev/null
   fi
   printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$work/known_hosts" >> "$work/ssh_config"
-  TF_VAR_guests=$(jq -c --arg node "$node" '.[$node].guests // {}' "$desired")
-  export TF_VAR_guests
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
   args=()
