@@ -197,9 +197,17 @@ deploy_node() (
   fi
 )
 
+# An enrollment dispatch normally runs the full fleet. A push that reaches
+# a newly joined host first must also include its management VM.
+register=false
+if [[ ${LAB_PLATFORM:-} == true ]]; then
+  register=$(jq -r --slurpfile declared "$desired" '
+    any(.hosts | to_entries[]; .value.state == "joined" and .value.address and
+      .value.generation == $declared[0][.key].generation)' "$work/records.json")
+fi
 unaffected() {
   local previous targets
-  [[ ${GITHUB_EVENT_NAME:-} == push && $role == - ]] || return 1
+  [[ ${GITHUB_EVENT_NAME:-} == push && $role == - && $register == false ]] || return 1
   previous=$(jq -er --arg name "$name" --slurpfile desired "$desired" '.hosts[$name] |
     select(.name == $name and .address and .generation == $desired[0][$name].generation and
       .state == "verified" and .deployment.stage == "Verified" and .deployment.commit == .verified_commit) |

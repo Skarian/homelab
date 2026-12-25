@@ -41,29 +41,39 @@ def password(item, vault, title, item_id, username, pattern):
 
 
 def login(vault, title, username="root", issue=None, pattern=r"[a-zA-Z0-9]{32}"):
-    """Reuse a unique login. When issuing a service token, save its only copy through stdin."""
+    """Reserve each service login before asking the provider for a one-time value."""
     require(re.fullmatch(r"[a-z0-9]{26}", vault) and os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"))
     item_id = find(vault, title)
-    created = issued = None
+    created = None
+    pending = "pending:homelab"
+    accepted = f"(?:{pattern}|{pending})" if issue else pattern
     if item_id is None:
         if issue is None:
             created = op(vault, "create", "--category=login", "--title", title,
                          "--generate-password=32,letters,digits", "--reveal", "username=" + username)
         else:
-            issued = issue()
-            require(re.fullmatch(pattern, issued))
             template = {"category": "LOGIN", "title": title, "fields": [
-                {"id": "username", "type": "STRING", "purpose": "USERNAME", "value": username},
-                {"id": "password", "type": "CONCEALED", "purpose": "PASSWORD", "value": issued}]}
-            created = op(vault, "create", "--reveal", "-", template=template)
+                {"id": "username", "label": "username", "type": "STRING", "purpose": "USERNAME", "value": username},
+                {"id": "password", "label": "password", "type": "CONCEALED", "purpose": "PASSWORD", "value": pending}]}
+            created = op(vault, "create", "-", "--reveal", template=template)
         item_id = find(vault, title)
         require(item_id == created["id"])
     require(re.fullmatch(r"[a-z0-9]{26}", item_id))
     item = op(vault, "get", item_id, "--reveal")
-    value = password(item, vault, title, item_id, username, pattern)
+    value = password(item, vault, title, item_id, username, accepted)
     if created:
-        require(value == password(created, vault, title, item_id, username, pattern))
-    if issued:
+        require(value == password(created, vault, title, item_id, username, accepted))
+    if issue and value == pending:
+        # The serialized deploy may recover only a token bearing this reservation's ID.
+        # A deleted/recreated login has another ID. Never replace its predecessor.
+        require(item["version"] == 1)
+        issued = issue("homelab-" + item_id)
+        require(re.fullmatch(pattern, issued))
+        field, = [f for f in item["fields"] if f["id"] == "password"]
+        field["value"] = issued
+        op(vault, "edit", item_id, "--reveal", template=item)
+        require(find(vault, title) == item_id)
+        value = password(op(vault, "get", item_id, "--reveal"), vault, title, item_id, username, pattern)
         require(value == issued)
     return item_id, value
 

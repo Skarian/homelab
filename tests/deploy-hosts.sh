@@ -351,6 +351,11 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
   : > plans
   GITHUB_EVENT_NAME=push bash deploy/hosts.sh
   test "$(wc -l < plans)" = 2
+  jq '.second.state="joined"' verified.json > records.json.in
+  : > plans
+  LAB_PLATFORM=true GITHUB_EVENT_NAME=push bash deploy/hosts.sh
+  test "$(wc -l < plans)" = 2
+  test ! -s scoped
   cp verified.json records.json.in
   : > plans
   GITHUB_EVENT_NAME=workflow_dispatch bash deploy/hosts.sh

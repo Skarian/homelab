@@ -37,7 +37,7 @@ class Machine:
 
     def script(self, script, **data):
         program = (SCRIPTS / script).read_text()
-        prefix = "sudo -n " if self.guest else ""
+        prefix = 'sudo -n env HOMELAB_CLIENT="${SSH_CONNECTION%% *}" ' if self.guest else ""
         return json.loads(self.run(prefix + "python3 -c " + shlex.quote(program), data))
 
 
@@ -65,8 +65,8 @@ def pve_access(host, generation, domain, vault):
     def call(action, **data):
         return host.script("pve-access.py", node=host.name, action=action, **data)
 
-    def issue(authid):
-        reply = call("issue", authid=authid)
+    def issue(authid, reservation):
+        reply = call("issue", authid=authid, reservation=reservation)
         require(reply["full-tokenid"] == authid, "Wrong PVE token identity")
         return reply["value"]
 
@@ -75,7 +75,7 @@ def pve_access(host, generation, domain, vault):
     tokens = {}
     for auth in (manager, f"homelab-agent@pve!g{generation}"):
         title = f"Proxmox {host.name} {auth}"
-        _, tokens[auth] = login(vault, title, auth, lambda: issue(auth), TOKEN)
+        _, tokens[auth] = login(vault, title, auth, lambda marker: issue(auth, marker), TOKEN)
     fingerprint = call("verify", tokens=tokens)["fingerprint"]
     require(re.fullmatch(r"(?:[0-9A-F]{2}:){31}[0-9A-F]{2}", fingerprint), "Invalid PVE fingerprint")
     return {"address": f"{host.name}.{domain}:8006", "fingerprint": fingerprint, "authid": manager,
@@ -91,8 +91,8 @@ def manage(machine, hosts, domain, vault):
     def dashboard(action, **kwargs):
         return machine.script("dashboard.py", action=action, password=password, **kwargs)
 
-    def issue():
-        token = dashboard("issue")
+    def issue(reservation):
+        token = dashboard("issue", reservation=reservation)
         require(token["tokenid"] == "operations@pdm!agent", "Wrong dashboard token identity")
         return token["value"]
 
@@ -101,15 +101,18 @@ def manage(machine, hosts, domain, vault):
     for name, (host, generation) in hosts.items():
         print(f"Verifying dashboard access to {name} generation {generation}", flush=True)
         remotes[name] = pve_access(host, generation, domain, vault)
-    counts = dashboard("configure", remotes=remotes, agent=agent)
+    result = dashboard("configure", remotes=remotes, agent=agent)
+    counts = result["counts"]
     require(counts.keys() == hosts.keys() and all(counts.values()), "Incomplete management inventory")
-    print(f"Verified fresh inventory for {len(counts)} hosts with the dashboard audit token")
+    print(f"Verified fresh inventory for {len(counts)} hosts. Updated {len(result['updated'])} remotes.")
 
 
 def commission(work):
     hosts, services = connections(work)
     if "management" in services:
         manage(services["management"], hosts, os.environ["DOMAIN"], os.environ["RECOVERY_VAULT_ID"])
+    else:
+        print("No running management VM in this deployment. Run a full Deploy after starting it.")
 
 
 if __name__ == "__main__":

@@ -71,7 +71,7 @@ publish_enrollment() {
 }
 
 if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
-  unset OPERATIONS_TOKEN ALERT_TO LAB_MONITORING RECOVERY_HASHES
+  unset OPERATIONS_TOKEN ALERT_TO LAB_MONITORING RECOVERY_HASHES LAB_PLATFORM
   source tests/live/run.sh
   exit 0
 fi
@@ -106,4 +106,6 @@ if [[ ${LAB_PLATFORM:-} == true && -n ${GITHUB_OUTPUT:-} ]] &&
   # Only the following trusted step has the vault writer. Its always() cleanup owns the directory.
   echo "platform_work=$work" >> "$GITHUB_OUTPUT"
   handoff=true
+elif [[ ${LAB_PLATFORM:-} == true ]]; then
+  log_event "No running platform VMs in this rollout. Registration waits for the next full Deploy."
 fi
