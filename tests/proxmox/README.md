@@ -7,10 +7,10 @@ provider 0.91.0. It needs no repository secrets and never reaches the lab.
 
 1. Trust comes from the fixture: Proxbase pins the node's SSH host key during its own
    install and exports the node CA. A different host key is rejected.
-2. [`deploy/node.sh`](../../deploy/node.sh) runs as in production: host
-   configuration (template and RBAC), a per-run API token, a Terraform plan that
-   refuses unlisted deletions, apply, then the sample app (v1 writes a SQLite record
-   over HTTP). The guest's host key comes from the guest agent through the verified
+2. [`deploy/node.sh`](../../deploy/node.sh) configures host storage and permissions,
+   requests a per-run API token, checks the Terraform plan for unapproved deletions,
+   prepares requested templates and applies the plan. The sample app (v1 writes a SQLite record
+   over HTTP) runs in a legacy guest. The guest's host key comes from the guest agent through the verified
    node, and Ansible uses an expiring per-run key installed the same way.
 3. Terraform rejects the API certificate when the CA is untrusted and when the
    endpoint name is not in the certificate.

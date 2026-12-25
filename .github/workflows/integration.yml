@@ -118,7 +118,8 @@ jobs:
 
       - name: Verify an Ubuntu clone with a separate owner login
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || ! git diff --quiet HEAD^ HEAD -- images deploy/node.sh; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || ! git diff --quiet HEAD^ HEAD -- \
+              images deploy/node.sh terraform proxmox/playbooks tests/proxmox/{connected.sh,guests.tf} .github/workflows/integration.yml; then
             bash tests/proxmox/connected.sh ubuntu
           fi
 

@@ -13,9 +13,8 @@ curl --proto '=https' -fsSLo "$image" "$url"
 printf '%s  %s\n' "$sha256" "$image" | sha256sum -c -
 mkdir -p /var/lib/vz/snippets
 content=$(pvesh get /storage/local --output-format json | python3 -c 'import json, sys; print(json.load(sys.stdin)["content"])')
-for type in images snippets; do
-  [[ ,$content, == *,$type,* ]] || content+=,$type
-done
+[[ ,$content, == *,snippets,* ]] || content+=,snippets
+if [[ $storage == local && ,$content, != *,images,* ]]; then content+=,images; fi
 pvesm set local --content "$content"
 cat > /var/lib/vz/snippets/install-agent.yml <<'YAML'
 #cloud-config
@@ -32,12 +31,13 @@ rm "$image"
 trap - EXIT
 fi
 if ! qm status "$id" | grep -q running; then qm start "$id"; fi
+trap 'qm shutdown "$id" || true' EXIT
 until qm guest cmd "$id" ping >/dev/null 2>&1; do
   qm status "$id" | grep -q running
   sleep 2
 done
 qm guest exec "$id" --timeout 0 -- sh -ec '
-  cloud-init status --wait
+  cloud-init status --wait --long
   cloud-init clean --logs
   rm -f /var/cache/apt/pkgcache.bin /var/cache/apt/srcpkgcache.bin
   truncate -s 0 /etc/machine-id
@@ -46,6 +46,7 @@ qm guest exec "$id" --timeout 0 -- sh -ec '
 ' |
   python3 -c 'import json,sys; result=json.load(sys.stdin); print(result); sys.exit(result["exitcode"])'
 qm shutdown "$id"
+trap - EXIT
 qm set "$id" --delete cicustom
 qm template "$id"
 echo "Created template $id"
