@@ -53,10 +53,15 @@ publish_enrollment() {
   jq --arg name "$worker" --arg tag "$tag" \
     --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c 'map_values({generation,replace_generation,network,alias})' "$HOSTS_FILE")" '
     .name=$name | .routes=[{pattern:(env.ENROLL_URL | sub("^https://"; "")), custom_domain:true}] |
-    .vars += {PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
+    .triggers.crons = (if env.OPERATIONS_TOKEN then ["*/5 * * * *"] else [] end) |
+    (if env.ALERT_TO then .send_email = [{name:"MAIL",destination_address:env.ALERT_TO}] else . end) |
+    .vars += {MONITORING:(env.LAB_MONITORING // "false"), PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
               TAILSCALE_TAG:$tag, WORKER_COMMIT:(env.GITHUB_SHA // ""), GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' enroll/wrangler.jsonc > "$work/wrangler.json"
-  INSTALL_TOTP=${seed:?} jq -n '
-    {INSTALL_TOTP:env.INSTALL_TOTP,
+  INSTALL_TOTP=${seed:?} jq -ne --slurpfile declared "$HOSTS_FILE" --slurpfile roots "${RECOVERY_HASHES:?}" '
+    if ($roots | length) != 1 or ($roots[0] | map_values(.generation)) != ($declared[0] | map_values(.generation))
+      then error("Check recovery login generations") else . end |
+    {INSTALL_TOTP:env.INSTALL_TOTP, ROOT_HASHES:($roots[0] | tojson),
+     OPERATIONS_TOKEN:env.OPERATIONS_TOKEN, ALERT_TO:env.ALERT_TO,
      DEPLOY_TOKEN:env.DEPLOY_TOKEN, TAILSCALE_CLIENT_ID:env.TAILSCALE_CLIENT_ID,
      TAILSCALE_CLIENT_SECRET:env.TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN:env.DISPATCH_TOKEN} |
     with_entries(select(.value != null and .value != ""))' > "$work/secrets.json"
@@ -65,11 +70,17 @@ publish_enrollment() {
 }
 
 if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
+  unset OPERATIONS_TOKEN ALERT_TO LAB_MONITORING RECOVERY_HASHES
   source tests/live/run.sh
   exit 0
 fi
 
 export HOSTS_FILE=$PWD/hosts.json ENROLL_URL=https://enroll.$DOMAIN
+if [[ ${LAB_MONITORING:-} == true ]]; then
+  : "${OPERATIONS_TOKEN:?missing monitoring credential}" "${ALERT_TO:?missing email destination}"
+else
+  unset OPERATIONS_TOKEN ALERT_TO
+fi
 (shopt -s nullglob; jq -se -f config/validate-hosts.jq --args terraform/hosts/*.tf < "$HOSTS_FILE" >/dev/null)
 worker=homelab-enroll tag=tag:homelab
 [[ ${INSTALLER_OTP:-} =~ ^(otpauth://totp/[^?]*[?]secret=)?([A-Za-z2-7]{32})$ ]] || {
@@ -86,6 +97,6 @@ if [[ ${GITHUB_EVENT_NAME:-} == push ]] &&
 else
   publish_enrollment
 fi
-unset seed
+unset seed OPERATIONS_TOKEN ALERT_TO
 progress "Deploying enrolled hosts"
 deploy/hosts.sh

@@ -64,6 +64,8 @@ jobs:
         run: |
           python3 -B tests/capacity.py
           git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
+          python3 -B tests/host-reports.py
+          ansible-playbook --syntax-check -i 'proxmox,' proxmox/health/configure.yml
           terraform -chdir=terraform init -backend=false -lockfile=readonly
           terraform -chdir=terraform validate
           terraform fmt -check tests/proxmox/guests.tf

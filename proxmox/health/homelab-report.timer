@@ -1,0 +1,9 @@
+[Unit]
+Description=Check in with the enrollment Worker every five minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

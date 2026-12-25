@@ -12,8 +12,13 @@ const a = '52:54:ab:cd:ef:11', b = '52:54:ab:cd:ef:22', c = '52:54:ab:cd:ef:33'
 const answer = (mac = a, token = 'usb-test-token', dmi = {}, install_disk = 'a'.repeat(64)) => call('POST', '/answer', token, {
   $schema: { version: '1.0' }, dmi, install_disk, network_interfaces: mac ? [{ link: 'enp1s0', mac }] : [],
 })
-const declare = hosts => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
-  instance => { instance.env.HOSTS = JSON.stringify(hosts) })
+const rootHash = '$6$fixture$' + 'x'.repeat(86)
+const declare = (hosts, roots = JSON.stringify(Object.fromEntries(Object.entries(hosts)
+  .map(([name, { generation }]) => [name, { generation, hash: rootHash }])))) =>
+  runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), instance => {
+    instance.env.HOSTS = JSON.stringify(hosts)
+    instance.env.ROOT_HASHES = roots
+  })
 const nonceOf = answerText => answerText.match(/first-boot\/([0-9a-f]+)"/)[1]
 const keys = (nonce, host_keys = 'ssh-ed25519 AAAAHOST root@enroll-test\n') =>
   call('POST', '/enroll/keys', nonce, { host_keys, ca: 'CA', disks: [] })
@@ -56,6 +61,28 @@ test('boot before Git reveals only readiness and cannot use up attempts', async 
   const grant = await (await authorize(code)).json()
   expect((await answer(a, grant.token)).status).toBe(200)
   expect((await ready()).status).toBe(409)
+})
+
+test('a verified recovery hash for this generation must still exist when erase is confirmed', async () => {
+  const code = new TOTP({ secret: seed }).generate()
+  for (const invalid of [null, '{', '{}', '[]',
+    JSON.stringify({ 'enroll-test': { generation: 1, hash: '!' } }),
+    JSON.stringify({ 'enroll-test': { generation: 2, hash: rootHash } })]) {
+    await declare(hosts, invalid)
+    expect((await ready()).status).toBe(500)
+    expect((await authorize(code)).status).toBe(500)
+  }
+  await declare(hosts)
+  const grant = await (await authorize(code)).json()
+  expect(JSON.stringify(grant)).not.toContain(rootHash)
+  await declare(hosts, '{}')
+  expect((await answer(a, grant.token)).status).toBe(500)
+  expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual({})
+  await declare(hosts)
+  const body = await (await answer(a, grant.token)).text()
+  expect(body).toContain(`root-password-hashed = "!${rootHash}"`)
+  for (const path of ['/hosts', '/export'])
+    expect(await (await deploy('GET', path)).text()).not.toContain(rootHash)
 })
 
 test('one code previews a target without claiming it and permits one matching install', async () => {

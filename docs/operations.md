@@ -6,7 +6,7 @@ How the implemented pieces are set up and used. Status and evidence live in the
 ## One-time setup
 
 The `production` environment allows only `main`. Its one secret,
-`OP_SERVICE_ACCOUNT_TOKEN`, reads only the `skaria.cloud` vault. The deploy
+`OP_SERVICE_ACCOUNT_TOKEN`, currently reads only the `skaria.cloud` vault. The deploy
 and restic passwords have been generated and their references verified. The
 [disposable live trial](https://github.com/Skarian/homelab/actions/runs/49210793683)
 passed through guest deployment, Drive restore and cleanup. The [second trial](https://github.com/Skarian/homelab/actions/runs/49433037461)
@@ -218,6 +218,32 @@ the Worker starts the deploy workflow. That workflow verifies the host, adds
 `<name>.skaria.cloud`, applies the declared configuration, and retires the install
 credential. Then `ssh root@<name>` works over Tailscale SSH. Over the LAN, the recovery
 key logs in as root.
+
+### Emergency login
+
+Before physical enrollment, prepare a separate recovery vault. The one
+deployment service account needs read access to the lab vault and read/write
+access only to that recovery vault. [Service account permissions are
+immutable](https://developer.1password.com/docs/service-accounts/get-started/).
+Replacing the existing account and updating the environment secret require
+owner approval. Set `RECOVERY_VAULT_ID` to the recovery vault's ID. Leave
+`LAB_ENABLED` off until readiness and recovery have been checked.
+
+The serialized Deploy job creates a Login named `Proxmox node01 generation 1`
+for that host and generation. It reads the item back by ID before publishing
+its salted password hash as a Worker secret. The clear password stays in
+1Password and the short-lived provisioning process. A retry reuses the same
+item. A new generation gets its own Login. Keep prior entries. If creation was
+interrupted, retry Deploy. If a duplicate or archived item blocks deployment,
+check the generation and vault history before changing anything.
+
+The installer writes a locked password. First boot checks and reloads the
+key-only SSH policy before unlocking the password for the local console and
+Proxmox `root@pam` login. Use the matching generation from the enrollment
+ledger. If the vault entry and host disagree, deployment stops before host
+changes. Use the pinned LAN recovery key to investigate. No password is
+reset on an installed machine. Rehearsals use disposable passwords and have
+no recovery-vault step.
 
 ## Guests on a node
 
