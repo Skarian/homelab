@@ -203,3 +203,7 @@
             name: tailscaled.service
             state: started
             enabled: true
+
+    - name: Prepare the private identity service on the management VM
+      ansible.builtin.include_tasks: identity.yml
+      when: dashboard and lookup('env', 'LAB_SSO') == 'true'

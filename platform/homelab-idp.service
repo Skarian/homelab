@@ -1,0 +1,24 @@
+[Unit]
+Description=Private Tailscale login for Proxmox dashboards
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/homelab-idp.json
+
+[Service]
+User=homelab-idp
+StateDirectory=homelab-idp
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/homelab-idp
+UMask=0077
+LoadCredential=clients:/etc/homelab-idp.json
+ExecStartPre=/usr/bin/ln -sfn %d/clients /var/lib/homelab-idp/oidc-funnel-clients.json
+ExecStart=/usr/local/bin/tsidp -hostname homelab-idp -dir /var/lib/homelab-idp -authkey-file /run/homelab-idp.join -local-port 19443
+Restart=on-failure
+RestartSec=30
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

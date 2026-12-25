@@ -17,7 +17,7 @@
   echo '{"hosts":{"pve1":{"name":"pve1","address":"127.0.0.1","generation":1,"state":"joined"}}}' > records.json
   echo '[]' > db.json
   export PATH=$PWD:$PATH DOMAIN=lab.test OP_SERVICE_ACCOUNT_TOKEN=fake MODE="" LAB_PLATFORM=true
-  unset LAB_VM_BACKUP
+  unset LAB_VM_BACKUP LAB_DASHBOARDS LAB_SSO
   export RECOVERY_VAULT_ID=vvvvvvvvvvvvvvvvvvvvvvvvvv
   # Simulate disconnection after the provider issued its one-time value.
   if MODE=before-save python3 -B "$repo/deploy/commission.py" "$PWD"; then exit 1; fi

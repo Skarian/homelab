@@ -29,9 +29,10 @@ elif args[1] == "create":
         assert item["category"] == "LOGIN" and item["fields"][1]["type"] == "CONCEALED"
         assert item["fields"][1]["value"] not in " ".join(args)
     else:
-        assert "--generate-password=32,letters,digits" in args and "username=root" in args
+        user, = [a.removeprefix("username=") for a in args if a.startswith("username=")]
+        assert "--generate-password=32,letters,digits" in args and user in ("root","homelab-management","homelab-backup")
         item = {"title":args[args.index("--title")+1], "category":"LOGIN",
-                "fields":[{"id":"username", "value":"root"}, {"id":"password", "value":secrets.token_hex(16)}]}
+                "fields":[{"id":"username", "value":user}, {"id":"password", "value":secrets.token_hex(16)}]}
     item.update(id=chr(97 + len(data))*26, vault={"id":"v"*26}, state="ACTIVE", version=1)
     data.append(item)
     db.write_text(json.dumps(data))

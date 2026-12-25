@@ -56,3 +56,26 @@ def connect(machine, role, domain, vault):
     env = {k: os.environ[k] for k in ("PATH", "HOME", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ZONE_ID")}
     subprocess.run(["bash", Path(__file__).with_name("dashboard-dns.sh"), fqdn, str(address)],
                    env=env, timeout=1800, check=True)
+
+
+def single_sign_on(services, domain, vault):
+    """Recover both client registrations from the vault without copying one to the other."""
+    if "management" not in services:
+        print("Management is stopped or outside this deployment. Login setup waits for a full Deploy.")
+        return
+    suffix = os.environ["PLATFORM_TAILNET"]
+    owner = os.environ["DASHBOARD_OWNER"]
+    require(re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", owner))
+    clients = {role: login(vault, f"Proxmox {role} OpenID client", f"homelab-{role}")[1] for role in ROLES}
+    machine = services["management"]
+    config = {"suffix": suffix, "domain": domain, "clients": clients}
+    reply = machine.script("identity.py", **config)
+    if reply == {"needs_login": True}:
+        reply = machine.script("identity.py", **config, key=one_use_key("tag:homelab-idp"))
+    require(reply == {"issuer": f"https://homelab-idp.{suffix}"})
+    for role, service in services.items():
+        _, password = login(vault, f"Proxmox {role} console")
+        reply = service.script("identity.py", role=role, suffix=suffix, owner=owner,
+                               secret=clients[role], password=password)
+        require(reply == {"realm": "tailscale"})
+        print(f"Configured owner login for {role}. Automatic user creation is disabled.")

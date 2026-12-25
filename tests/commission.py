@@ -19,6 +19,28 @@ spec.loader.exec_module(dashboard)
 
 
 class Commission(unittest.TestCase):
+    def test_both_openid_clients_survive_a_management_rebuild(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            cli = directory / "op"
+            cli.write_text(CLI)
+            cli.chmod(0o700)
+            db = directory / "db.json"
+            db.write_text("[]")
+            code = """
+from recovery import login
+def client(role):
+    return login('v'*26, f'Proxmox {role} OpenID client', 'homelab-'+role)
+assert client('management')[1] != client('backup')[1]
+"""
+            for mode in ("", "readonly"):
+                subprocess.run([sys.executable, "-B", "-c", code], cwd=directory, capture_output=True, check=True,
+                               env={"PATH": f"{folder}:/usr/bin:/bin", "PYTHONPATH": str(ROOT / "deploy"),
+                                    "MODE": mode, "OP_SERVICE_ACCOUNT_TOKEN": "fake"})
+                if not mode:
+                    first = db.read_bytes()
+                self.assertEqual(db.read_bytes(), first)
+
     def test_token_saved_through_stdin_and_reused_after_lost_reply(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)

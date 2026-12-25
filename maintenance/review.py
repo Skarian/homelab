@@ -80,6 +80,8 @@ def sources():
     platform = Path("platform/base.yml").read_text()
     agent = re.search(r"pkgs\.tailscale\.com/stable/debian/pool/tailscale_([\d.]+)_amd64\.deb", platform)[1]
     yield "Tailscale", agent, lambda: release("tailscale/tailscale")
+    idp = re.search(r'^    version: "([\d.]+)"$', Path("platform/identity.yml").read_text(), re.M)[1]
+    yield "tsidp", idp, lambda: release("tailscale/tsidp")
     for package, pin in re.findall(r"^ +- (proxmox-[a-z-]+)=([\d.-]+)$", platform, re.M):
         yield package, pin, lambda package=package: proxmox_release(package)
     yield "PVE installer", iso, lambda: newest("https://enterprise.proxmox.com/iso/",

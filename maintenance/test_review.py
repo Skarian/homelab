@@ -34,7 +34,7 @@ class Review(unittest.TestCase):
     def test_expected_pin_sources(self):
         entries = list(review.sources())
         expected = {"Terraform", "PVE installer", "ansible-core", "Proxmox provider", "wrangler", "actions/checkout",
-                    "Tailscale",
+                    "Tailscale", "tsidp",
                     "proxmox-datacenter-manager", "proxmox-datacenter-manager-ui", "proxmox-backup-server"}
         self.assertTrue(expected.issubset(name for name, _, _ in entries))
         self.assertTrue(all(pin for _, pin, _ in entries))
