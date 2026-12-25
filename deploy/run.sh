@@ -70,6 +70,7 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
 fi
 
 export HOSTS_FILE=$PWD/hosts.json ENROLL_URL=https://enroll.$DOMAIN
+(shopt -s nullglob; jq -se -f config/validate-hosts.jq --args terraform/hosts/*.tf < "$HOSTS_FILE" >/dev/null)
 worker=homelab-enroll tag=tag:homelab
 [[ ${INSTALLER_OTP:-} =~ ^(otpauth://totp/[^?]*[?]secret=)?([A-Za-z2-7]{32})$ ]] || {
   echo 'Expected a 32-character Base32 installer seed or its default TOTP URI' >&2
@@ -78,10 +79,10 @@ worker=homelab-enroll tag=tag:homelab
 seed=${BASH_REMATCH[2]}
 unset INSTALLER_OTP
 if [[ ${GITHUB_EVENT_NAME:-} == push ]] &&
-   bash deploy/changed-services.sh "${PUSH_BASE:-}" >/dev/null &&
+   bash deploy/changed-targets.sh "${PUSH_BASE:-}" >/dev/null &&
    previous=$(curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" | jq -er '.worker_commit') &&
-   bash deploy/changed-services.sh "$previous" >/dev/null; then
-  progress "Keeping enrollment Worker at $previous for service-only changes"
+   bash deploy/changed-targets.sh "$previous" >/dev/null; then
+  progress "Keeping enrollment Worker at $previous for VM or service changes"
 else
   publish_enrollment
 fi
