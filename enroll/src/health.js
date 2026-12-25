@@ -1,0 +1,137 @@
+const minute = 60_000, day = 1440 * minute
+const key = 'monitor'
+const read = store => store.kv.get(key) ?? {
+  enabled: false, since: Date.now(), reports: {}, jobs: {}, active: [], mailed: [], history: [],
+}
+const diff = (from, to) => [
+  ...to.filter(id => !from.includes(id)).map(id => ({ id, open: true })),
+  ...from.filter(id => !to.includes(id)).map(id => ({ id, open: false })),
+]
+
+export const overdue = (b, now) => b &&
+  now - Math.min(Date.parse(b.at), Date.parse(b.lastSuccess ?? b.since ?? b.at)) >= 30 * 60 * minute
+
+const jobId = id => ['maintenance/overdue', 'maintenance/failed', 'deployment/failed'].includes(id)
+
+function refresh(store, state, now) {
+  const active = []
+  const hosts = JSON.parse(store.env.HOSTS ?? '{}')
+  // Retirement is not a recovery. Drop the old report and its pending mail.
+  const tracked = id => jobId(id) || Object.hasOwn(hosts, id.split('/')[0])
+  state.active = state.active.filter(tracked)
+  state.mailed = state.mailed.filter(tracked)
+  for (const name of Object.keys(state.reports)) if (!Object.hasOwn(hosts, name)) delete state.reports[name]
+  state.backups = {}
+  for (const [name, config] of Object.entries(hosts)) {
+    const host = store.kv.get('host:' + name)
+    if (!host && !state.reports[name]) continue
+    if (state.reports[name]?.generation !== config.generation)
+      state.reports[name] = { generation: config.generation, waiting: now }
+    const report = state.reports[name]
+    if (host?.generation !== config.generation || host?.state !== 'verified') {
+      // Preserve incidents until a replacement has actually been verified.
+      active.push(...state.active.filter(id => !jobId(id) && id.startsWith(name + '/') && id !== name + '/enrollment'))
+      report.waiting ??= now
+      if (now - report.waiting >= 15 * minute) active.push(name + '/enrollment')
+      continue
+    }
+    const expiry = Date.parse(host.device_key_expiry)
+    if (Number.isFinite(expiry) && expiry - now < 14 * day) active.push(name + '/device-key')
+    if (host.backup) {
+      state.backups[name] = host.backup
+      if (host.backup.failed) active.push(name + '/backup-failed')
+      if (overdue(host.backup, now)) active.push(name + '/backup-overdue')
+    }
+    if (now - (report.at ?? report.waiting) >= 15 * minute) active.push(name + '/offline')
+    if (!report.at) continue
+    delete report.waiting
+    if (report.storage >= 90) active.push(name + '/storage')
+    if (report.metadata >= 90) active.push(name + '/metadata')
+    if (report.diskErrors) active.push(name + '/disk')
+    if (report.updates === null || report.security === null) active.push(name + '/updates-unknown')
+    if (report.security || (report.security === null && state.active.includes(name + '/security')))
+      active.push(name + '/security')
+  }
+  for (const [name, job] of Object.entries(state.jobs)) if (!job.ok) active.push(name + '/failed')
+  if (now - (state.jobs.maintenance?.lastSuccess ?? state.since) >= 35 * day) active.push('maintenance/overdue')
+  for (const event of diff(state.active, active)) {
+    state.history.push({ ...event, at: now, muted: !state.enabled })
+  }
+  state.active = active
+  state.history = state.history.slice(-100)
+  store.kv.put(key, state)
+  return state
+}
+
+const validCount = n => Number.isSafeInteger(n) && n >= 0
+const percent = n => Number.isFinite(n) && n >= 0 && n <= 100
+const invalid = () => new Response('invalid report', { status: 400 })
+const refused = () => new Response('unauthorized', { status: 401 })
+
+export async function report(request, name) {
+  if (this.env.MONITORING !== 'true') return refused()
+  const host = this.kv.get('host:' + name)
+  const generation = host?.generation
+  if (!generation || !await this.reporter(request, name, generation)) return refused()
+  const body = await request.json().catch(() => null)
+  if (!body) return invalid()
+  const { storage, metadata, diskErrors, diskUnknown, updates, security } = body
+  const at = Date.now()
+  if (![storage, metadata].every(percent) || !validCount(diskErrors) ||
+      (diskUnknown !== undefined && !validCount(diskUnknown)) ||
+      ![updates, security].every(n => n === null || validCount(n))) return invalid()
+  const current = this.kv.get('host:' + name)
+  if (current?.generation !== generation || !['joined', 'verified'].includes(current.state)) return refused()
+  const state = read(this)
+  const previous = state.reports[name]
+  const waiting = previous?.generation === generation ? previous.waiting : undefined
+  state.reports[name] = { at, generation, waiting, storage, metadata, diskErrors, diskUnknown, updates, security }
+  refresh(this, state, at)
+  return new Response('ok')
+}
+
+export async function event(request, name) {
+  if (this.env.MONITORING !== 'true') return refused()
+  if (!['deployment', 'maintenance'].includes(name)) return invalid()
+  const body = await request.json().catch(() => null)
+  if (typeof body?.ok !== 'boolean' || typeof body.run !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.run)) return invalid()
+  const state = read(this), at = Date.now()
+  if (state.jobs[name] && BigInt(body.run) < BigInt(state.jobs[name].run)) return new Response('superseded')
+  const lastSuccess = body.ok ? at : state.jobs[name]?.lastSuccess
+  state.jobs[name] = { at, ok: body.ok, run: body.run, lastSuccess }
+  refresh(this, state, at)
+  return new Response('ok')
+}
+
+export async function alerts(request) {
+  if (this.env.MONITORING !== 'true' || !this.env.OPERATIONS_TOKEN ||
+      request.headers.get('Authorization') !== 'Bearer ' + this.env.OPERATIONS_TOKEN) return refused()
+  const body = request.method === 'PUT' ? await request.json().catch(() => null) : null
+  const state = read(this)
+  if (request.method === 'PUT') {
+    if (typeof body?.enabled !== 'boolean') return invalid()
+    if (body.enabled && !this.env.ALERT_TO) return new Response('email is not configured', { status: 409 })
+    state.enabled = body.enabled
+  }
+  const { enabled, reports, backups, jobs, active, history } = refresh(this, state, Date.now())
+  return Response.json({ enabled, reports, backups, jobs, active, history }, { headers: { 'Cache-Control': 'no-store' } })
+}
+
+// Only the scheduled handler can send. A refused handoff leaves the delta pending.
+export async function tick(store, now, send) {
+  if (store.env.MONITORING !== 'true') return
+  const state = refresh(store, read(store), now)
+  if (!state.enabled || !store.env.ALERT_TO) return
+  const changes = diff(state.recipient === store.env.ALERT_TO ? state.mailed : [], state.active)
+  if (!changes.length) return
+  const text = changes.map(({ open, id }) => {
+    const job = jobId(id) && state.jobs[id.split('/')[0]]
+    const run = job ? ' https://github.com/' + store.env.GITHUB_REPO + '/actions/runs/' + job.run : ''
+    return (open ? 'Alert ' : 'Recovered ') + id + run
+  }).join('\n')
+  await send({ from: 'alerts@' + store.env.DOMAIN, to: store.env.ALERT_TO, subject: 'Home Lab status', text })
+  const latest = read(store)
+  latest.recipient = store.env.ALERT_TO
+  latest.mailed = state.active
+  store.kv.put(key, latest)
+}

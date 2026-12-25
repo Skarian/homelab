@@ -6,6 +6,47 @@ phase=${1:?}
 prefix=${2:-}
 root=/fixture/objects
 export RCLONE_CONFIG=/tmp/rclone.conf
+clean() {
+  [[ $prefix =~ ^homelab-pbs-[0-9]+-[0-9]+-[a-f0-9]{32}$ && $root == "gdrive:$prefix" ]]
+  [[ $(rclone cat "$root/owner") == "$prefix" ]]
+  local children
+  children=$(rclone lsjson "$root")
+  jq -e '
+    all(.[]; (.Name == "owner" and (.IsDir | not)) or (.Name == "rehearsal" and .IsDir)) and
+    ([.[].Name] | length == (unique | length))' <<< "$children" >/dev/null
+  # Drive can refuse recursive folder deletion with appNotAuthorizedToChild.
+  # Delete individual files first and leave the ownership marker until last.
+  if jq -e 'any(.[]; .Name=="rehearsal")' <<< "$children" >/dev/null; then
+    rclone delete "$root/rehearsal" --rmdirs --drive-use-trash=false
+    rclone rmdir "$root/rehearsal" --drive-use-trash=false
+  fi
+  [[ $(rclone lsf "$root") == owner && $(rclone cat "$root/owner") == "$prefix" ]]
+  rclone deletefile "$root/owner" --drive-use-trash=false
+  rclone rmdir "$root" --drive-use-trash=false
+  local status=0
+  rclone lsf "$root" >/dev/null 2>/tmp/removed || status=$?
+  [[ $status == 3 ]] || { echo 'Unable to verify removal of the test directory' >&2; exit 1; }
+  echo 'Removed disposable Drive objects'
+}
+if [[ $phase == check-cleanup ]]; then
+  printf '[gdrive]\ntype = alias\nremote = /tmp/fake\n' > "$RCLONE_CONFIG"
+  prefix=homelab-pbs-1-1-$(openssl rand -hex 16)
+  root=gdrive:$prefix
+  dir=/tmp/fake/$prefix
+  mkdir -p "$dir/rehearsal/.chunks/abcd"
+  touch "$dir/rehearsal/.chunks/abcd/data" /tmp/fake/unrelated
+  echo wrong > "$dir/owner"
+  config=$(<"$RCLONE_CONFIG")
+  if bash /test/rehearse.sh clean "$prefix" <<<"$config" 2>/dev/null; then exit 1; fi
+  touch "$dir/foreign"
+  printf %s "$prefix" > "$dir/owner"
+  if bash /test/rehearse.sh clean "$prefix" <<<"$config" 2>/dev/null; then exit 1; fi
+  [[ -e $dir/rehearsal/.chunks/abcd/data ]]
+  rm "$dir/foreign"
+  clean
+  [[ ! -e $dir && -e /tmp/fake/unrelated ]]
+  exit
+fi
 if [[ -n $prefix ]]; then
   [[ $prefix =~ ^homelab-pbs-[0-9]+-[0-9]+-[a-f0-9]{32}$ ]]
   cat > "$RCLONE_CONFIG"
@@ -17,15 +58,11 @@ if [[ -n $prefix ]]; then
     rclone about gdrive: --json | jq -e '.free > 1073741824' >/dev/null
     printf %s "$prefix" | rclone rcat "$root/owner" --immutable
   fi
-  [[ $(rclone cat "$root/owner") == "$prefix" ]]
   if [[ $phase == clean ]]; then
-    rclone purge "$root" --drive-use-trash=false
-    status=0
-    rclone lsf "$root" >/dev/null 2>/tmp/removed || status=$?
-    [[ $status == 3 ]] || { echo 'Unable to verify removal of the test directory' >&2; exit 1; }
-    echo 'Removed disposable Drive objects'
+    clean
     exit
   fi
+  [[ $(rclone cat "$root/owner") == "$prefix" ]]
 else
   : > "$RCLONE_CONFIG"
 fi
