@@ -161,15 +161,15 @@ deploy_node() (
     exit "$status"
   fi
 
+  if (( multiple )); then
+    progress "Rechecking access after deployment on $node"
+    check_access "$node" "$address" "$work"
+  fi
   backups=false
   if [[ $role == probe ]]; then
     progress "Routing app.${TEST_HOST:-probe}.$domain to $node"
     publish_address "app.${TEST_HOST:-probe}.$domain" "$address"
     backups=true
-  fi
-  if (( multiple )); then
-    progress "Rechecking access after deployment on $node"
-    check_access "$node" "$address" "$work"
   fi
   progress "Recording verified deployment on $node"
   enroll "verified/$node" -X POST --data "{\"commit\":\"$commit\",\"backups\":$backups}" > /dev/null
@@ -211,6 +211,7 @@ if [[ ! -s $work/hosts.tsv ]]; then log_event "No enrolled targets need deployme
 
 multiple=$(( $(wc -l < "$work/hosts.tsv") > 1 ))
 if (( multiple )); then
+  [[ -z ${TEST_HOST:-} ]] || { echo "A live trial uses a single host workspace" >&2; exit 1; }
   log_event "Rollout order: $(cut -f1 "$work/hosts.tsv" | paste -sd ' ')"
 fi
 (

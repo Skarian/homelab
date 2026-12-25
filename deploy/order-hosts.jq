@@ -13,11 +13,12 @@ elif any($hosts | to_entries[]; .key as $k | .value.backup and ($owners + $stopp
   then error("Declare the previous probe as probe-stopped")
 elif ($stopped | length) > 0 and (($stopped + $owners) - $ready | length) > 0
   then error("Both sides of a probe move must be enrolled")
-elif ($targets | length) > 0 and $first and ($targets | index($first)) == null
+elif ($targets | length) > 1 and $first and ($targets | index($first)) == null
   then error("Designated first host \($first) is not enrolled at the requested generation")
 elif ($targets | length) > 1 and $first == null
   then error("No named canary in this group of hosts. Set canary_order on a target before rolling out.")
 elif ($stopped | length) > 0 and $first and $first == $owners[0]
   then error("The probe destination cannot run before its source")
-else ($targets | sort_by(. != $first, . == $owners[0]))[] as $name |
+else ($targets | sort_by(. != $first,
+    (. as $n | ($stopped + $owners | index($n)) == null), . == $owners[0]))[] as $name |
   [$name, $hosts[$name].address, $d[$name].guests.probe.app // "-"] | @tsv end

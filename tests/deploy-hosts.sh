@@ -43,7 +43,8 @@ getent() {
 }
 curl() {
   case "$*" in
-    *:8006/api2/json/access/domains) echo '{"data":[{"realm":"pam"}]}' ;;
+    *:8006/api2/json/access/domains)
+      if [[ $* == *"https://${nopam:-none}.lab.test:"* ]]; then echo '{"data":[]}'; else echo '{"data":[{"realm":"pam"}]}'; fi ;;
     */hosts) jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",ca:"ca",state:(.state // "joined")})}' records.json.in ;;
     *dns_records\?type=CNAME*) echo "${aliases:-[]}" | jq '{success:true,result:.}' ;;
     *dns_records\?name.exact=app.*) echo "${existing:-null}" | jq '{success:true,result:[select(.) | {name:"app.probe.lab.test",type:"A"} + .]}' ;;
@@ -61,6 +62,7 @@ ssh() {
     local host=${@: -3:1}
     if [[ $host == "${offline:-}" ]]; then return 255; fi
     if [[ $host == "${lost:-}" && -s $tmp/plans ]]; then return 255; fi
+    if [[ $host == "${wrong:-}" ]]; then echo unexpected; return; fi
     echo "$host"
     return
   fi
@@ -114,10 +116,22 @@ chmod +x deploy/node.sh
 )
 echo '{"first":{"name":"first","generation":1},"second":{"name":"second","generation":1}}' > records.json.in
 echo '{"first":{"generation":1,"canary_order":1},"second":{"generation":1,"guests":{"web":{"app":"web"}}}}' > hosts.json
-for invalid in 'del(.first.canary_order)' '.first.canary_order=0' '.second.canary_order=1' '.first.canary_order="first"' '.first.generation=2'; do
+for invalid in 'del(.first.canary_order)' '.first.canary_order=0' '.second.canary_order=1' '.first.canary_order="first"'; do
   jq "$invalid" hosts.json > invalid.json
   if HOSTS_FILE=$tmp/invalid.json bash deploy/hosts.sh; then exit 1; fi
 done
+if wrong=second bash deploy/hosts.sh 2>refusal; then exit 1; fi
+grep -F 'Wrong host identity for second' refusal
+if nopam=first bash deploy/hosts.sh; then exit 1; fi
+(
+  jq '.third=.second | .third.name="third"' records.json.in > three.json
+  cp records.json.in original.json
+  mv three.json records.json.in
+  jq '.third=.second | .first.generation=2' hosts.json > invalid.json
+  if HOSTS_FILE=$tmp/invalid.json bash deploy/hosts.sh 2> refusal; then exit 1; fi
+  grep -F 'Designated first host first is not enrolled at the requested generation' refusal
+  mv original.json records.json.in
+)
 for host in first second; do
   if offline=$host bash deploy/hosts.sh; then exit 1; fi
   grep -F "Access check failed for $host. All selected hosts remain untouched." summary
@@ -173,6 +187,22 @@ reject_move '.second.initialize_backup=true' 'A moved probe must restore its bac
 reject_move 'del(.first.canary_order) | .second.canary_order=1' 'The probe destination cannot run before its source'
 reject_move '.first.generation=2' 'Both sides of a probe move must be enrolled'
 reject_move '.second.generation=2' 'Both sides of a probe move must be enrolled'
+(
+  cp records.json.in original.json
+  jq '.third=.second | .third.name="third"' original.json > records.json.in
+  jq '.third={generation:1}' hosts.json > three.json
+  jq '{hosts:map_values(.address="127.0.0.1")}' records.json.in > ready.json
+  jq -r --slurpfile desired three.json --arg skipped '' -f deploy/order-hosts.jq ready.json > order
+  test "$(cut -f1 order | paste -sd ' ')" = 'first second third'
+  jq 'del(.first.canary_order) | .third.canary_order=1' three.json > canary.json
+  mv plans before
+  if HOSTS_FILE=$tmp/canary.json bash deploy/hosts.sh; then exit 1; fi
+  test "$(cut -f1 hosts.tsv | paste -sd ' ')" = 'third first second'
+  test "$(wc -l < plans)" = 1
+  grep -F 'production/third/' plans
+  mv before plans
+  mv original.json records.json.in
+)
 jq '.first.backup=true' records.json.in > previous.json
 mv previous.json records.json.in
 reject_move 'del(.first)' 'Declare the previous probe as probe-stopped'
@@ -277,6 +307,11 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
   bash deploy/changed-targets.sh "$base" | jq -e '. == {services:["web"], hosts:[]}'
   : > plans
   GITHUB_EVENT_NAME=push bash deploy/hosts.sh
+  test "$(wc -l < plans)" = 1
+  grep -F 'production/second/' plans
+  jq '.first.generation=2' hosts.json > pending.json
+  : > plans
+  HOSTS_FILE=$tmp/pending.json GITHUB_EVENT_NAME=push bash deploy/hosts.sh
   test "$(wc -l < plans)" = 1
   grep -F 'production/second/' plans
   (
