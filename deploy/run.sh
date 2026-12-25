@@ -19,12 +19,6 @@ cleanup() {
   local status=$? cleanup_status=0
   set +e
   log_event "Deployment exited $status at $(cat "$work/stage")"
-  if [[ ${LAB_MONITORING:-} == true && -z ${TEST_HOST:-} && -n ${GITHUB_RUN_ID:-} && -n ${ENROLL_URL:-} ]]; then
-    printf 'Authorization: Bearer %s\n' "$DEPLOY_TOKEN" |
-      curl -fsS -H @- -o /dev/null "$ENROLL_URL/event/deployment" \
-        --data "$(jq -nc --arg run "$GITHUB_RUN_ID" --argjson code "$status" '{run:$run,ok:($code == 0)}')" ||
-      log_event "Could not report the deployment result"
-  fi
   if (( status != 0 )); then
     [[ ! -s $work/hosts.tsv ]] || while read -r host _; do
       dir=$work/nodes/$host
@@ -61,7 +55,7 @@ publish_enrollment() {
     .name=$name | .routes=[{pattern:(env.ENROLL_URL | sub("^https://"; "")), custom_domain:true}] |
     .triggers.crons = (if env.OPERATIONS_TOKEN then ["*/5 * * * *"] else [] end) |
     (if env.ALERT_TO then .send_email = [{name:"MAIL",destination_address:env.ALERT_TO}] else . end) |
-    .vars += {PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
+    .vars += {MONITORING:(env.LAB_MONITORING // "false"), PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
               TAILSCALE_TAG:$tag, WORKER_COMMIT:(env.GITHUB_SHA // ""), GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' enroll/wrangler.jsonc > "$work/wrangler.json"
   INSTALL_TOTP=${seed:?} jq -n '
     {INSTALL_TOTP:env.INSTALL_TOTP,

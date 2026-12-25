@@ -1,10 +1,12 @@
 [Unit]
-Description=Report Proxmox storage, updates and VM backup health
+Description=Report Proxmox storage and update health
 After=network-online.target pve-cluster.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Release a stuck disk probe before the next scheduled sample.
+TimeoutStartSec=5min
 ExecStart=/usr/local/sbin/homelab-report
 UMask=0077
 PrivateTmp=yes

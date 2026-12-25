@@ -23,9 +23,11 @@ Use the email switch below to mute mail while keeping the checks running.
 Each report contains the fullest local store, the highest thin metadata usage,
 the counts of failed and unknown disk health readings, and the pending package
 and security update counts. Stale or absent package lists give null counts.
-No packages are installed by this check. When VM backup reporting is configured,
-`/var/lib/homelab/backup.json` supplies `lastBackup` in UTC milliseconds and a
-boolean `failed` for the latest attempt. A previous success must survive a failure.
+No packages are installed by this check. An unknown package count raises an
+incident until a current result arrives. A host report cannot mark a backup
+successful. The status page and the monitor both use the separate authenticated
+backup callback. The current probe sends it on every run. Backup alerts cover
+only jobs connected to this callback. An error preserves the previous success.
 
 Email starts muted. Use the operations credential only on the private client.
 From the repository root with `OPERATIONS_TOKEN` loaded, inspect alerts and
@@ -51,6 +53,13 @@ minutes, a required backup older than 30 hours and a missed monthly review
 after 35 days are separate conditions. An enrollment-time Tailscale expiry
 within 14 days is a warning. Deployment outcomes link to the Actions run.
 Email contains incident names and links, never VM settings, tokens or logs.
+
+Unverified enrollments that remain in progress for 15 minutes raise an
+enrollment incident. The monitor preserves earlier incidents through a reinstall
+until the new generation verifies. Removing a host retires its incidents silently.
+The deployment outcome comes from a separate Actions job, so a setup failure can
+also be reported. Loss of access to the vault, GitHub or Cloudflare can prevent
+delivery. Check the run itself if the last event has not advanced.
 
 At five hosts on a five-minute interval, normal traffic is 1,440 reports and
 288 scheduled checks per day, before operator reads and other Worker traffic.
