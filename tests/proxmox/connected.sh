@@ -39,25 +39,47 @@ cp "$repo"/terraform/{main.tf,provider.tf,versions.tf,.terraform.lock.hcl} "$TF_
 }
 
 independent_vms() (
-  export TF_VAR_guests='{}' TF_VAR_owner_key
+  echo 'Migrating the existing Delphi VM to native Terraform'
+  TF_VAR_guests='{"delphi":{"cores":1,"memory_mb":1024}}' "$repo/deploy/node.sh"
+  id=$(terraform -chdir="$TF_DIR" output -json guests | jq -er .delphi.id)
+  node qm guest exec "$id" --timeout 0 -- cloud-init status --wait | jq -e '.exitcode == 0'
   ssh-keygen -q -t ed25519 -N '' -f "$workdir/owner"
+  ssh -F "$workdir/guest-ssh-config" delphi 'cat >> .ssh/authorized_keys && echo owner-data > marker' < "$workdir/owner.pub"
+  owner() {
+    ssh -F "$HOMELAB_SSH_CONFIG" -J "$HOMELAB_NODE" -i "$workdir/owner" -o BatchMode=yes \
+      -o HostKeyAlias="$1" -o UserKnownHostsFile="$workdir/guest_known_hosts" \
+      "debian@$(node homelab-ip "$1")" "$2"
+  }
+  identity() {
+    node qm config "$id"
+    owner delphi 'cat /proc/sys/kernel/random/boot_id /etc/machine-id /etc/ssh/ssh_host_ed25519_key.pub .ssh/authorized_keys marker'
+  }
+  identity > "$workdir/before"
+  grep -Fx owner-data "$workdir/before"
+  export TF_VAR_guests='{}' TF_VAR_owner_key
   TF_VAR_owner_key=$(cat "$workdir/owner.pub")
   cp "$fixture/guests.tf" "$TF_DIR/host.tf"
   echo 'locals { workloads = toset(["delphi"]) }' > "$TF_DIR/names.tf"
   "$repo/deploy/node.sh"
-  id=$(terraform -chdir="$TF_DIR" output -json workload_ids | jq -er .delphi)
-  identity() {
-    node qm config "$id"
-    node qm guest exec "$id" -- cat /proc/sys/kernel/random/boot_id /etc/machine-id /etc/ssh/ssh_host_ed25519_key.pub /home/debian/.ssh/authorized_keys |
-      jq -er 'select(.exitcode == 0)."out-data"'
-  }
-  node qm guest exec "$id" --timeout 0 -- cloud-init status --wait | jq -e '.exitcode == 0'
-  identity > "$workdir/before"
-  grep -F "$(cut -d' ' -f2 "$workdir/owner.pub")" "$workdir/before"
+  jq -e --arg id "$id" '[.resource_changes[] | select(.type == "proxmox_virtual_environment_vm")] |
+    length == 1 and (.[0] | .previous_address == "proxmox_virtual_environment_vm.debian[\"delphi\"]" and
+      .address == "proxmox_virtual_environment_vm.workload[\"delphi\"]" and .change.actions == ["no-op"] and
+      (.change.after.vm_id | tostring) == $id)' "$workdir/plan.json"
+  identity | cmp "$workdir/before" -
+  test ! -s "$workdir/guests.tsv"
+  echo 'Adding experiments with a second NIC and its own cloud-init login'
   echo 'locals { workloads = toset(["delphi", "experiments"]) }' > "$TF_DIR/names.tf"
   "$repo/deploy/node.sh"
   jq -e '[.resource_changes[] | select(.change.actions != ["no-op"]) |
     [.address,.change.actions]] == [["proxmox_virtual_environment_vm.workload[\"experiments\"]",["create"]]]' "$workdir/plan.json"
+  second=$(terraform -chdir="$TF_DIR" output -json workload_ids | jq -er .experiments)
+  node qm guest exec "$second" --timeout 0 -- cloud-init status --wait | jq -e '.exitcode == 0'
+  node qm config "$second" | grep -E '^net1: .*link_down=1'
+  node qm guest exec "$second" -- cat /etc/ssh/ssh_host_ed25519_key.pub |
+    jq -er 'select(.exitcode == 0) | "experiments " + ."out-data"' >> "$workdir/guest_known_hosts"
+  owner experiments 'test "$(id -un)" = debian && cat /etc/machine-id' > "$workdir/experiments-id"
+  grep -Exq '[0-9a-f]{32}' "$workdir/experiments-id"
+  if grep -Fxf "$workdir/experiments-id" "$workdir/before"; then exit 1; fi
   identity | cmp "$workdir/before" -
   test ! -s "$workdir/guests.tsv"
   destroy

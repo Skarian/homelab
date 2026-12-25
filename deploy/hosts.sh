@@ -164,17 +164,17 @@ unaffected() {
   previous=$(jq -er --arg name "$name" '.hosts[$name] |
     select(.state == "verified" and .deployment.stage == "Verified" and .deployment.commit == .verified_commit) |
     .verified_commit' "$work/records.json") || return 1
-  bash "$repo/deploy/changed-services.sh" "$previous" |
+  bash "$repo/deploy/changed-targets.sh" "$previous" |
     jq -e --arg name "$name" --slurpfile desired "$desired" '
       [$desired[0][$name].guests[]?.app] as $apps |
-      all(.[]; . as $app | ($apps | index($app)) == null)' >/dev/null
+      (.hosts | index($name)) == null and all(.services[]; . as $app | ($apps | index($app)) == null)' >/dev/null
 }
 
 failed=0
 blocked=false
 while read -r name address role <&3; do
   if unaffected; then
-    log_event "Skipping $name because only other services changed"
+    log_event "Skipping $name because only other hosts or services changed"
     continue
   fi
   if [[ $role == probe && $blocked == true ]]; then

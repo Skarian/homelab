@@ -192,13 +192,29 @@ key logs in as root.
 
 ## Guests on a node
 
-Pushes can skip verified hosts when only other services changed since their
-last verified deployment. Service-only pushes can also reuse the running
-Worker. After rotating vault credentials or changing external settings, use
-**Actions ? Deploy ? Run workflow** on `main` with the default inputs to
-republish the Worker and reconcile all enrolled hosts.
+Declare VMs in `terraform/hosts/<node>.tf`. Each file shares the Terraform
+settings and state of its own node. Leave `guests` empty in that node's
+inventory entry. Configure owner access in the VM itself. A native VM
+receives no temporary CI login, application playbook or scheduled Compose
+backup. Supply your public SSH key in the VM's cloud-init configuration.
+The test fixture's `owner_key` variable is provided only by the test.
 
-Set `guests` under each host in `hosts.json`. Keep guest keys stable for
+Only switch hosts without managed apps. Hand over any workloads and verify
+replacement backups before retiring their legacy configuration in a separate
+deployment. Install and test an independent login before the move.
+Match its current settings and move its address with a Terraform `moved`
+block. The migration plan must change no VM. Make any edits afterward.
+See the [disposable migration](../tests/proxmox/guests.tf).
+
+Pushes that only change host VM files or service directories can reuse the
+running Worker and skip verified hosts unaffected since their last deployment.
+After rotating credentials or changing external settings, use **Actions >
+Deploy > Run workflow** on `main` with default inputs to republish the Worker
+and reconcile all enrolled hosts.
+
+### Legacy application guests
+
+These use `guests` under each host in `hosts.json`. Keep guest keys stable for
 Terraform, runner SSH, IP lookup and backups. Edit only the guest's `alias`
 to change its Proxmox name. Cloud-init may update the guest hostname on reboot.
 Use the stable key in deployment scripts. VM aliases do not create DNS records.

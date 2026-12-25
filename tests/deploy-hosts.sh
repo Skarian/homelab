@@ -4,7 +4,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{deploy,guests,backups,config,enroll/node_modules/.bin}
 cp config/validate-hosts.jq "$tmp/config/"
-cp deploy/changed-services.sh deploy/order-hosts.jq deploy/{hosts,progress,wait-dns}.sh "$tmp/deploy/"
+cp deploy/changed-targets.sh deploy/order-hosts.jq deploy/{hosts,progress,wait-dns}.sh "$tmp/deploy/"
 cp deploy/run.sh "$tmp/deploy/"
 cp enroll/wrangler.jsonc "$tmp/enroll/"
 cp guests/ssh.sh "$tmp/guests/"
@@ -13,6 +13,12 @@ cd "$tmp"
 unset DOMAIN
 echo lab.test > config/domain
 jq -se -f config/validate-hosts.jq <<< '{"first":{"generation":2,"replace_generation":1}}'
+jq -se -f config/validate-hosts.jq --args terraform/hosts/first.tf <<< '{"first":{"generation":1}}'
+if jq -se -f config/validate-hosts.jq --args terraform/hosts/missing.tf <<< '{"first":{"generation":1}}'; then exit 1; fi
+if jq -se -f config/validate-hosts.jq --args terraform/hosts/first.tf <<< '{"first":{"generation":1,"guests":{"vm":{}}}}'; then exit 1; fi
+echo '{"first":{"generation":1,"guests":{"vm":{"app":"site"}}}}' > previous.json
+if jq -se --slurpfile previous previous.json -f config/validate-hosts.jq --args terraform/hosts/first.tf <<< '{"first":{"generation":1}}'; then exit 1; fi
+jq -se --slurpfile previous previous.json -f config/validate-hosts.jq --args terraform/hosts/other.tf <<< '{"other":{"generation":1}}'
 for invalid in '{}' '{"generation":0}' '{"generation":1.5}' '{"generation":3,"replace_generation":1}' '{"generation":1,"guests":[]}'; do
   if jq -se -f config/validate-hosts.jq <<< "{\"first\":$invalid}"; then exit 1; fi
 done
@@ -216,15 +222,15 @@ done
   jq --arg rev "$base" 'map_values(. + {state:"verified",verified_commit:$rev,
     deployment:{commit:$rev,stage:"Verified"}})' records.json.in > verified.json
   cp verified.json records.json.in
-  if bash deploy/changed-services.sh "$base"; then exit 1; fi
+  if bash deploy/changed-targets.sh "$base"; then exit 1; fi
   touch README.md
   git add README.md
   git -c user.name=test -c user.email=test@example.invalid commit -qm docs
-  if bash deploy/changed-services.sh "$base"; then exit 1; fi
+  if bash deploy/changed-targets.sh "$base"; then exit 1; fi
   echo new > config/services/web/compose.yml
   git -c user.name=test -c user.email=test@example.invalid commit -qam update
   echo '{"first":{"generation":1,"guests":{"api":{"app":"api"}}},"second":{"generation":1,"guests":{"site":{"app":"web"}}}}' > hosts.json
-  bash deploy/changed-services.sh "$base" | jq -e '. == ["web"]'
+  bash deploy/changed-targets.sh "$base" | jq -e '. == {services:["web"], hosts:[]}'
   : > plans
   GITHUB_EVENT_NAME=push bash deploy/hosts.sh
   test "$(wc -l < plans)" = 1
@@ -242,10 +248,31 @@ done
   if HOSTS_FILE=$tmp/invalid-role.json GITHUB_EVENT_NAME=push bash deploy/hosts.sh 2> refusal; then exit 1; fi
   grep -F 'Reserve the probe guest' refusal
   test ! -s plans
+  (
+    previous=$(git rev-parse HEAD)
+    jq --arg rev "$previous" 'map_values(.verified_commit = $rev | .deployment.commit = $rev)' verified.json > records.json.in
+    echo '{"first":{"generation":1},"second":{"generation":1}}' > hosts.json
+    echo 'locals { name = "delphi" }' > terraform/hosts/first.tf
+    git add terraform/hosts/first.tf
+    git -c user.name=test -c user.email=test@example.invalid commit -qm delphi
+    bash deploy/changed-targets.sh "$previous" | jq -e '. == {services:[], hosts:["first"]}'
+    bash deploy/changed-targets.sh "$base" | jq -e '. == {services:["web"], hosts:["first"]}'
+    : > plans
+    : > native
+    GITHUB_EVENT_NAME=push bash deploy/hosts.sh
+    test "$(cat native)" = first
+    test ! -s plans
+    git mv terraform/hosts/{first,second}.tf
+    git -c user.name=test -c user.email=test@example.invalid commit -qm rename
+    bash deploy/changed-targets.sh "$(git rev-parse HEAD~1)" | jq -e '.hosts == ["first","second"]'
+    git rm --quiet terraform/hosts/second.tf
+    git -c user.name=test -c user.email=test@example.invalid commit -qm cleanup
+    cp verified.json records.json.in
+  )
   touch platform
   git add platform
   git -c user.name=test -c user.email=test@example.invalid commit -qm platform
-  if bash deploy/changed-services.sh "$base"; then exit 1; fi
+  if bash deploy/changed-targets.sh "$base"; then exit 1; fi
   : > plans
   GITHUB_EVENT_NAME=push bash deploy/hosts.sh
   test "$(wc -l < plans)" = 2
@@ -278,6 +305,12 @@ SH
     grep -Fx deployed rollout
   }
   current=$(jq -n --arg rev "$PUSH_BASE" '{worker_commit:$rev}')
+  check_worker "$current" "Keeping enrollment Worker"
+  mkdir -p terraform/hosts
+  echo 'locals { name = "delphi" }' > terraform/hosts/first.tf
+  git add terraform/hosts/first.tf
+  git -c user.name=test -c user.email=test@example.invalid commit -qm guest
+  export PUSH_BASE=$GITHUB_SHA GITHUB_SHA=$(git rev-parse HEAD)
   check_worker "$current" "Keeping enrollment Worker"
   INSTALLER_OTP=${INSTALLER_OTP##*=} GITHUB_EVENT_NAME=workflow_dispatch check_worker "$current" "Publishing homelab-enroll"
   PUSH_BASE=$(printf '%040d' 0) check_worker "$current" "Publishing homelab-enroll"

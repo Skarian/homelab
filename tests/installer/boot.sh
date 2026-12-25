@@ -226,6 +226,7 @@ on 2221 "$vm/known_hosts" 'set -e
   test "$(vgs --noheadings -o pv_count homelab | xargs)" = 3
   test "$(pvesm status | grep -c "^homelab[[:space:]].*active[[:space:]]")" = 1
   grep -Fx before-install /mnt/pve/data-*/original
+  lvchange -ay -K homelab/vm-8899-disk-0
   volume=$(pvesm path homelab:vm-8899-disk-0)
   mount "$volume" /mnt/trial
   grep -Fx persistent /mnt/trial/marker
@@ -279,6 +280,7 @@ on 2221 "$vm/known_hosts" 'set -e
   grep -Fx before-install /mnt/pve/data-*/original
   test "$(vgs --noheadings -o pv_count homelab | xargs)" = 3
   mkdir -p /mnt/trial
+  lvchange -ay -K homelab/vm-8899-disk-0
   mount "$(pvesm path homelab:vm-8899-disk-0)" /mnt/trial
   grep -Fx persistent /mnt/trial/marker
   umount /mnt/trial'
