@@ -12,6 +12,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
 from capacity import GiB, MiB, validate
 from review import assess, proposal, read_host
+import devices
 
 
 def create(size=20):
@@ -160,6 +161,110 @@ class Capacity(unittest.TestCase):
     def test_unaccounted_container_creation(self):
         self.plan["resource_changes"][0]["type"] = "proxmox_virtual_environment_container"
         with self.assertRaisesRegex(ValueError, "Cannot verify space"):
+            self.check()
+
+
+class Devices(unittest.TestCase):
+    def setUp(self):
+        self.api = Capacity()
+        self.api.setUp()
+        self.vm = self.api.after
+        self.vm["usb"] = [{"mapping": "board"}]
+        self.vm["network_device"] = [{"bridge": "vmbr0"}]
+        self.board = {"id": "0403:6001", "path": "1-2", "node": "trial"}
+        self.ports = [dict(busnum=1, usbpath=p, vendid="0403", prodid="6001", **{"class": 0}) for p in ("2", "3")]
+        self.map = dict(id="board", map=["node=trial,id=0403:6001,path=1-2"], errors=[])
+        self.links = ["../../pci0000:00/0000:00:06.0/net/eth0", "../../pci0000:00/0000:00:03.0/block/sda"]
+        self.api.api.update({
+            "nodes/trial/network": [dict(iface="vmbr0", type="bridge", active=1, bridge_ports="eth0")],
+            "nodes/trial/hardware/usb": self.ports,
+            "cluster/mapping/usb?check-node=trial": [self.map],
+        })
+
+    def check(self):
+        def get(path):
+            return deepcopy(self.api.api[path])
+        get.links = lambda: self.links
+        validate(self.api.plan, get)
+
+    def mapping(self, kind, spec):
+        self.api.plan["resource_changes"].append({
+            "mode": "managed", "type": "proxmox_virtual_environment_hardware_mapping_" + kind,
+            "change": {"actions": ["create"], "after": {"name": "board", "map": [spec]}}})
+
+    def test_resolve_identical_units_in_a_new_mapping_and_unplug(self):
+        self.api.api["cluster/mapping/usb?check-node=trial"].clear()
+        self.mapping("usb", self.board)
+        self.check()
+        del self.board["path"]
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            self.check()
+        self.board["path"] = "1-2"
+        self.ports.pop(0)
+        with self.assertRaisesRegex(ValueError, "absent"):
+            self.check()
+
+    def test_occupied_mapping_and_other_names_for_the_same_port(self):
+        self.check()
+        other = dict(self.map, id="also-board")
+        self.api.api["cluster/mapping/usb?check-node=trial"].append(other)
+        config = self.api.api["nodes/trial/qemu/201/config"]
+        for device in ("mapping=board,usb3=0", "mapping=also-board", "host=1-2", "1-2"):
+            config["usb0"] = device
+            with self.assertRaisesRegex(ValueError, "already assigned"):
+                self.check()
+        del config["usb0"]
+        self.api.guest["status"] = "running"
+        self.api.api["nodes/trial/qemu/201/config?current=1"] = {"usb0": "mapping=board"}
+        with self.assertRaisesRegex(ValueError, "already assigned"):
+            self.check()
+        self.mapping("usb", dict(self.board, path="1-3"))
+        with self.assertRaisesRegex(ValueError, "reassignment"):
+            self.check()
+
+    def test_port_must_be_safe_present_and_known(self):
+        self.map["errors"].append({"severity": "error"})
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.check()
+        self.map["errors"].clear()
+        self.links.append("../../usb1/1-2/1-2:1.0/block/sdb")
+        with self.assertRaisesRegex(ValueError, "storage"):
+            self.check()
+        self.vm["usb"] = [{"host": "spice"}]
+        self.check()
+        self.vm["usb"] = [{"host": "0403:6001"}]
+        with self.assertRaisesRegex(ValueError, "API token"):
+            self.check()
+        with self.assertRaisesRegex(ValueError, "plan time"):
+            devices.known_selectors({"usb": [{"mapping": True}]})
+        self.vm["usb"] = []
+        self.vm["network_device"].append({"bridge": "absent"})
+        with self.assertRaisesRegex(ValueError, "bridge"):
+            self.check()
+
+    def test_pci_isolation_nic_storage_and_relocation(self):
+        self.vm["usb"] = []
+        self.vm["hostpci"] = [{"device": "hostpci0", "mapping": "board"}]
+        slot = dict(id="0000:00:02.0", vendor="0x1af4", device="0x1000", iommugroup=8)
+        other = dict(slot, id="0000:00:02.1")
+        inventory = self.api.api["nodes/trial/hardware/pci?pci-class-blacklist="] = [slot, other]
+        self.api.api["cluster/mapping/pci?check-node=trial"] = []
+        spec = dict(id="1af4:1000", path=slot["id"], node="trial", iommu_group=8)
+        self.mapping("pci", spec)
+        with self.assertRaisesRegex(ValueError, "entire isolated"):
+            self.check()
+        spec["path"] = "0000:00:02"
+        self.check()
+        inventory.pop()
+        for address in ("0000:00:03.0", "0000:00:06.0"):
+            spec["path"] = slot["id"] = address
+            with self.assertRaisesRegex(ValueError, "storage or networking"):
+                self.check()
+        slot["iommugroup"] = -1
+        with self.assertRaisesRegex(ValueError, "IOMMU"):
+            self.check()
+        slot["device"] = "0x1001"
+        with self.assertRaisesRegex(ValueError, "identity"):
             self.check()
 
 

@@ -8,6 +8,7 @@ on:
       - deploy/proposal.sh
       - deploy/review.py
       - deploy/capacity.py
+      - deploy/devices.py
       - tests/proposal.sh
       - tests/capacity.py
       - .github/workflows/proposal.yml

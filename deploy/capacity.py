@@ -9,6 +9,8 @@ import ssl
 import sys
 from urllib.parse import quote, urlsplit
 
+import devices
+
 MiB = 1024**2
 GiB = 1024**3
 HOST_MEMORY = 2 * GiB
@@ -32,7 +34,7 @@ def reader():
     headers = {"Authorization": "PVEAPIToken=" + os.environ["TF_VAR_pve_api_token"]}
 
     def get(path):
-        conn = HTTPSConnection(url.hostname, url.port or 443, context=context)
+        conn = HTTPSConnection(url.hostname, url.port or 443, context=context, timeout=30)
         try:
             conn.request("GET", "/api2/json/" + path, headers=headers)
             response = conn.getresponse()
@@ -41,22 +43,27 @@ def reader():
         finally:
             conn.close()
 
+    get.links = lambda: devices.host_links(["ssh", "-n", "-F", os.environ["HOMELAB_SSH_CONFIG"],
+                                            os.environ["HOMELAB_NODE"]])
     return get
 
 
 def changes(plan):
     require(plan.get("complete", True) and not plan.get("errored"), "Incomplete Terraform plan")
-    edits = []
+    edits, mappings = [], []
     for resource in plan.get("resource_changes", []):
         change = resource["change"]
         if resource["mode"] != "managed" or not {"create", "update"}.intersection(change["actions"]):
             continue
         if resource["type"] == "proxmox_virtual_environment_vm":
+            devices.known_selectors(change.get("after_unknown", {}))
             edits.append(change)
+        elif resource["type"] in devices.KINDS:
+            mappings.append((devices.KINDS[resource["type"]], change["after"]))
         elif resource["type"] in ("proxmox_virtual_environment_container", "proxmox_virtual_environment_download_file",
                                   "proxmox_virtual_environment_file", "proxmox_download_file"):
             raise ValueError("Cannot verify space for " + resource["type"])
-    return edits
+    return edits, mappings
 
 
 def volumes(config):
@@ -84,6 +91,7 @@ def inventory(get, node, stores):
                 guest["cpus"] = max(positive(guest["cpus"]), cpu)
                 guest["maxmem"] = max(positive(guest["maxmem"]), int(config.get("memory", 0)) * MiB)
             guest["config"] = config
+            guest["kind"] = kind
             guest["snapshots"] = sum(s["name"] != "current" for s in get(prefix + "snapshot"))
             guests[vmid] = guest
 
@@ -219,8 +227,9 @@ def check(edits, demands, current):
     require(not short, "Insufficient capacity. Short by " + ", ".join(short))
 
 
-def assess(edits, node, get, preparing=False):
-    if not edits:
+def assess(changeset, node, get, preparing=False):
+    edits, mappings = changeset
+    if not edits and not mappings:
         return
     demands = requests(node, edits)
     for name in demands:
@@ -233,6 +242,7 @@ def assess(edits, node, get, preparing=False):
         storage = os.environ.get("PVE_VM_STORAGE") or "local-lvm"
         demands[storage] += 0
     current = inventory(get, node, demands)
+    devices.validate(node, get, current["guests"], edits, mappings)
     for vmid in templates - current["guests"].keys():
         demands[storage] += 4 * GiB + 4 * MiB
         check([{"actions": ["create"], "after": {"memory": [{"dedicated": 2048}]}}], {}, current)
@@ -241,9 +251,9 @@ def assess(edits, node, get, preparing=False):
 
 
 def validate(plan, get, preparing=False):
-    edits = changes(plan)
-    if edits:
-        assess(edits, plan["variables"]["node_name"]["value"], get, preparing)
+    changeset = changes(plan)
+    if any(changeset):
+        assess(changeset, plan["variables"]["node_name"]["value"], get, preparing)
 
 
 if __name__ == "__main__":

@@ -84,6 +84,12 @@ independent_vms() (
   if grep -Fxf "$workdir/experiments-id" "$workdir/before"; then exit 1; fi
   identity | cmp "$workdir/before" -
   test ! -s "$workdir/guests.tsv"
+  echo 'Preserving a deliberate stop across a routine deployment'
+  node qm shutdown "$second" --timeout 120
+  "$repo/deploy/node.sh"
+  jq -e 'all(.resource_changes[]; .change.actions == ["no-op"])' "$workdir/plan.json"
+  node qm status "$second" | grep -Fx 'status: stopped'
+  identity | cmp "$workdir/before" -
   destroy
   rm "$TF_DIR"/{names,host}.tf
 )
