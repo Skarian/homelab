@@ -20,6 +20,19 @@ if message=$(validate "$replace" vm.other 2>&1); then exit 1; fi
 grep -Fq 'plan deletes ["vm.web"]' <<< "$message"
 validate "$replace" vm.web
 
+templates=$(jq -n '
+  def clone($id; $node): {type:"proxmox_virtual_environment_vm",
+    change:{actions:["create"],after:{node_name:"pve1",clone:[{vm_id:$id,node_name:$node}]}}};
+  {resource_changes:[
+    clone(1;null), clone(2;""), clone(3;"pve1"), clone(4;"other"),
+    (clone(5;"pve1") | .change.actions=["no-op"]),
+    (clone(6;"") | .change.after_unknown.clone=[{node_name:true}]),
+    (clone(8;"") | .change.after_unknown.clone=true),
+    (clone(9;"") | .change.after.clone=[]),
+    (clone(7;"") | .change.actions=["delete","create"]), clone(7;null)
+  ]}' | jq -c -f images/required.jq)
+[[ $templates == '[1,2,3,7]' ]]
+
 move='.resource_changes[0] |= (.previous_address = "vm.old" | .change.actions = ["no-op"])'
 check_move() {
   jq "$move | $1" <<< "$plan" | jq -e --arg allowed vm.web -f deploy/validate-plan.jq

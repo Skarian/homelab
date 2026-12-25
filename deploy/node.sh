@@ -38,9 +38,7 @@ if [[ ${TRIAL_PASS:-} == resume ]]; then
   bash "$repo/tests/check-resume.sh"
 fi
 jq -e --arg allowed "${ALLOW_DELETE:-}" -f "$repo/deploy/validate-plan.jq" "$work/plan.json"
-templates=$(jq -c '[.resource_changes[]? | select(.type == "proxmox_virtual_environment_vm" and
-  (.change.actions | index("create"))) | .change.after as $vm | $vm.clone[]? |
-  select((.node_name // $vm.node_name) == $vm.node_name) | .vm_id] | unique' "$work/plan.json")
+templates=$(jq -c -f "$repo/images/required.jq" "$work/plan.json")
 if [[ $templates != '[]' ]]; then
   progress "Preparing guest templates on $HOMELAB_NODE"
   ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \

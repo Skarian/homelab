@@ -22,7 +22,7 @@ resource "proxmox_virtual_environment_vm" "workload" {
   on_boot     = true
 
   clone {
-    node_name = var.node_name
+    node_name = each.key == "ubuntu" ? null : var.node_name
     vm_id     = var.template_vm_id
   }
 
