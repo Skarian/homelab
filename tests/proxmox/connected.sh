@@ -348,7 +348,10 @@ check_files() {
   on_web "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://localhost:8080\").read().decode())'" | grep -Fx "$GITHUB_RUN_ID"
   check_app v2 "persistent-record-$GITHUB_RUN_ID" read
 }
-storage=$(node pvesh get /nodes/pve1/storage --output-format json | jq -er '.[] | .storage | select(startswith("data-"))')
+storage=$(node pvesh get /nodes/pve1/storage --output-format json |
+  jq -er '.[] | select(.storage == "homelab" and .type == "lvmthin" and .active == 1) | .storage')
+node pvs --reportformat json --units b --nosuffix -o pv_size --select vg_name=homelab |
+  jq -e '.report[0].pv | length == 3 and all(.[]; (.pv_size | tonumber) < 20*1024*1024*1024)'
 plain=$(jq -c --arg storage "$storage" '.web={cores:1,datastore:$storage,data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests")
 TF_VAR_guests="$plain" "$repo/deploy/node.sh"
 web_id=$(terraform -chdir="$TF_DIR" output -json guests | jq -r .web.id)

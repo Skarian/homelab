@@ -1,0 +1,52 @@
+name: Backup rehearsal
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/backup-test.yml
+      - tests/backup/**
+  workflow_dispatch:
+    inputs:
+      drive:
+        description: Repeat against a disposable Google Drive directory on main
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  local:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
+      - name: Back up and recover with networking disabled
+        run: bash tests/backup/run.sh
+
+  drive:
+    needs: local
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.drive
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency: backup-drive-rehearsal
+    env:
+      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
+      - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          RCLONE_DRIVE_CONFIG: op://${{ env.VAULT }}/backup/rclone-config
+      - name: Measure storage growth and prove recovery without the first cache
+        run: bash tests/backup/run.sh drive
+      - name: Stop remaining writers and remove only this run's marked test directory
+        if: always() && env.PBS_TRIAL != ''
+        run: bash tests/backup/run.sh clean

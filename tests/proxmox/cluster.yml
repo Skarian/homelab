@@ -10,7 +10,7 @@ nodes:
     rootDisk:
       size: 160G
       filesystem: ext4
-    dataDisks: [{size: 30G}]
+    dataDisks: [{size: 12G}, {size: 12G}, {size: 12G}]
 storage:
   zfs: []
 access:
