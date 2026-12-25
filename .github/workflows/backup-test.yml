@@ -57,9 +57,14 @@ jobs:
           attempt=$(gh api "$path" | jq -er 'select(.status=="completed" and .event=="workflow_dispatch" and
             .head_branch=="main" and .path==".github/workflows/backup-test.yml") | .run_attempt')
           job=$(gh api "$path/attempts/$attempt/jobs" | jq -er '.jobs[] | select(.name=="drive") | .id')
-          prefix=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" |
-            sed -nE 's/^.*Z Disposable path (homelab-pbs-[0-9]+-[0-9]+-[a-f0-9]{32})\r?$/\1/p' | sort -u)
-          [[ $prefix =~ ^homelab-pbs-$PREVIOUS-$attempt-[a-f0-9]{32}$ ]]
+          echo "Verified completed rehearsal $PREVIOUS attempt $attempt, Drive job $job"
+          # Raw build logs can contain terminal escape sequences. Read only the path records.
+          prefix=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+            curl -q -fsSL --proto '=https' -H @- "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" |
+            grep -aoE 'Disposable path homelab-pbs-[0-9]+-[0-9]+-[a-f0-9]{32}' | cut -d' ' -f3 | sort -u) ||
+            { echo 'Unable to read the recorded test directory' >&2; exit 1; }
+          [[ $prefix =~ ^homelab-pbs-$PREVIOUS-$attempt-[a-f0-9]{32}$ ]] ||
+            { echo 'Expected one test directory for this run and attempt' >&2; exit 1; }
           echo "PBS_PREVIOUS=$prefix" >> "$GITHUB_ENV"
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
