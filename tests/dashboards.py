@@ -1,5 +1,6 @@
 """Offline dashboard checks. No network credentials are read."""
 
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,22 @@ import tailnet
 
 
 class PrivateAccess(unittest.TestCase):
+    @patch.dict(os.environ, {"PLATFORM_CLIENT_ID": "id", "PLATFORM_CLIENT_SECRET": "fixture-only"})
+    @patch("dashboards.http.client.HTTPSConnection")
+    def test_auth_key_is_single_use_and_limited_to_one_role(self, connection):
+        token, key = BytesIO(b'{"access_token":"bearer"}'), BytesIO(b'{"key":"one-use"}')
+        token.status, key.status = 200, 201
+        conn = connection.return_value
+        conn.getresponse.side_effect = [token, key]
+        self.assertEqual(dashboards.one_use_key("tag:homelab-pdm"), "one-use")
+        oauth, create = conn.request.call_args_list
+        self.assertEqual(oauth.args, ("POST", "/api/v2/oauth/token"))
+        self.assertEqual(create.args, ("POST", "/api/v2/tailnet/-/keys"))
+        self.assertEqual(create.kwargs["headers"]["Authorization"], "Bearer bearer")
+        self.assertEqual(json.loads(create.kwargs["body"]), {"expirySeconds": 600, "capabilities": {
+            "devices": {"create": {"reusable": False, "ephemeral": False, "preauthorized": True,
+                                   "tags": ["tag:homelab-pdm"]}}}})
+
     def test_appliance_identity_and_only_private_forwarding(self):
         hostname = "homelab-pbs"
         suffix = "tails.lab.test"

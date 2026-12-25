@@ -22,7 +22,7 @@ def wait(api, task):
     while time.monotonic() < deadline:
         try:
             result = api(endpoint)
-        except (ConnectionError, ssl.SSLError):
+        except (ConnectionError, TimeoutError, ssl.SSLError):
             # A successful order reloads the TLS listener.
             result = {}
         if result.get("status") == "stopped":

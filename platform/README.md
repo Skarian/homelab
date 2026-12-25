@@ -53,7 +53,8 @@ Before enabling this on trusted main, arrange the following once.
 1. Set `PLATFORM_TAILNET` to the exact MagicDNS suffix (such as
    `example.ts.net`). Authorize the dedicated client in `dashboards/client-id`
    and `dashboards/client-secret` in the lab vault to create auth keys only
-   for `tag:homelab-pdm` and `tag:homelab-pbs`. The client stays on the runner.
+   via the [issuer tag](../docs/operations.md) for `tag:homelab-pdm` and
+   `tag:homelab-pbs`. The client stays on the runner.
    Each new VM receives a single-use, ten-minute join key for its own tag.
 2. Grant the owner and `tag:ci` TCP 443 to the two appliances. Allow
    `tag:homelab-pdm` to reach `tag:homelab` on TCP 8006, and `tag:homelab` to
@@ -64,6 +65,8 @@ Before enabling this on trusted main, arrange the following once.
    exact PDF URL in `ACME_TERMS`. Store the contact in `dashboards/email`
    and a dedicated Cloudflare DNS edit token limited to the lab zone in
    `dashboards/dns-token`. This token remains on both appliances for renewal.
+   It can edit all DNS records in the zone, including enrollment and host
+   names. Only proceed if both VMs can be trusted with this permission.
    The separate deployment credential manages A records on the runner.
 4. Verify recovery vault access and run a full Deploy. The initial login
    is `root@pam` with the corresponding `Proxmox management console` or

@@ -91,6 +91,18 @@ jobs:
       TF_IN_AUTOMATION: "true"
       WRANGLER_SEND_METRICS: "false"
     steps:
+      - name: Check private dashboard dependencies before touching the fleet
+        if: ${{ !inputs.live_test && !inputs.trial && (vars.LAB_VM_BACKUP == 'true' || vars.LAB_PLATFORM == 'true') && vars.LAB_DASHBOARDS != 'true' }}
+        run: |
+          echo "PDM registration and VM backups require LAB_DASHBOARDS and its private access settings." >&2
+          exit 1
+
+      - name: Check the backup setup request before touching the fleet
+        if: inputs.backup_setup && inputs.backup_setup != 'verify' && (inputs.live_test || inputs.trial || vars.LAB_VM_BACKUP != 'true')
+        run: |
+          echo "Explicit datastore setup requires a full Deploy with LAB_VM_BACKUP enabled." >&2
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
@@ -133,12 +145,6 @@ jobs:
         uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50
         with:
           version: 2.41.1
-
-      - name: Check the backup setup request before touching the fleet
-        if: inputs.backup_setup && inputs.backup_setup != 'verify' && (inputs.live_test || inputs.trial || vars.LAB_VM_BACKUP != 'true')
-        run: |
-          echo "Explicit datastore setup requires a full Deploy with LAB_VM_BACKUP enabled." >&2
-          exit 1
 
       - name: Generate or reuse one verified recovery login per host and generation
         if: ${{ !inputs.live_test && !inputs.trial }}

@@ -30,8 +30,8 @@ The [workflow](../.github/workflows/deploy.yml) resolves these references and
 publishes Worker secrets through Wrangler. GitHub's vault token stays in the
 1Password steps. Public PR checks use disposable credentials.
 
-Merge these into the existing tailnet policy instead of replacing it. Enrolled hosts
-get no grant of their own, so a host that joins cannot reach other machines. If the
+Merge these into the existing tailnet policy instead of replacing it. Without the
+optional dashboard grants below, enrolled hosts have no outbound grants. If the
 policy still has the default allow-all rule, it must be narrowed first.
 
 ```jsonc
@@ -43,6 +43,25 @@ policy still has the default allow-all rule, it must be narrowed first.
 "ssh": [
   { "action": "accept", "src": ["autogroup:member"], "dst": ["tag:homelab"], "users": ["root"] },
   { "action": "accept", "src": ["tag:ci"], "dst": ["tag:homelab", "tag:homelab-test"], "users": ["root"] }
+]
+```
+
+For [private dashboard access](../platform/README.md#private-https), enable
+MagicDNS and HTTPS in the tailnet and confirm Serve works. Add the following
+entries to the existing objects, substituting the owner's login. Use a
+dedicated OAuth client with `auth_keys` write and only the issuer tag.
+The issuer owns both appliance tags and has no network permissions.
+
+```jsonc
+"tagOwners": {
+  "tag:homelab-issuer": ["autogroup:admin"],
+  "tag:homelab-pdm": ["tag:homelab-issuer"],
+  "tag:homelab-pbs": ["tag:homelab-issuer"]
+},
+"grants": [
+  { "src": ["owner@example.com", "tag:ci"], "dst": ["tag:homelab-pdm", "tag:homelab-pbs"], "ip": ["tcp:443"] },
+  { "src": ["tag:homelab-pdm"], "dst": ["tag:homelab"], "ip": ["tcp:8006"] },
+  { "src": ["tag:homelab"], "dst": ["tag:homelab-pbs"], "ip": ["tcp:443"] }
 ]
 ```
 
