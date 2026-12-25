@@ -284,6 +284,51 @@ Match its current settings and move its address with a Terraform `moved`
 block. The migration plan must change no VM. Make any edits afterward.
 See the [disposable migration](../tests/proxmox/guests.tf).
 
+For an ordinary VM, set `started = true` at creation and use
+`lifecycle { ignore_changes = [started] }`. A manual stop then survives a
+routine apply. Set `on_boot` according to the desired behavior on host reboot.
+Check the plan for a restart when changing virtual or physical hardware.
+
+### Attaching hardware
+
+Read the target node's native `hardware/usb` or `hardware/pci` inventory,
+network interfaces, cluster mappings and existing guest configurations first.
+Include stopped VMs. Check the current driver and IOMMU group for PCI devices
+on the node. USB discovery can require additional rights. Keep serial numbers
+and private inventory out of Git. Use the native Terraform resource, for example
+
+```hcl
+resource "proxmox_virtual_environment_hardware_mapping_usb" "board" {
+  name = "workbench-board"
+  map  = [{ node = var.node_name, id = "0403:6001", path = "1-2" }]
+}
+```
+
+In the VM add `usb { mapping = proxmox_virtual_environment_hardware_mapping_usb.board.name }`.
+Use the actual vendor, product and physical port. Two identical devices can
+share a vendor and product ID. Replacing one with the same model in the same
+port is indistinguishable. For PCI use the provider's hardware mapping and
+`hostpci` block. Copy the reported `iommu_group` and, when present,
+`subsystem_id` as well as the PCI vendor and device IDs. Map all endpoints
+in the isolated IOMMU group to one guest. Use a
+known mapping name so the saved plan identifies the device before apply.
+
+The deployment token manages mappings only under `/mapping/usb` and
+`/mapping/pci`. Keep that token in trusted jobs. It can hand powerful
+devices to a VM, and Proxmox itself does not enforce these plan checks.
+No agent receives those privileges. Before assignment the
+guard checks the destination's live ports, IDs, exclusivity, host networking
+and block devices. A missing or ambiguous device blocks a new attachment.
+Unplugged devices on unrelated guests can stay unplugged. The checks
+reserve block devices visible to the host, including unmounted disks, and
+treat PCI endpoints as exclusive. Leave upstream PCI bridges on the host.
+A container with a device assignment needs a separate ownership check
+before any new passthrough. Detach
+from the previous guest and verify it is released before assigning it again.
+The device itself does not move with a disk backup. Recheck the destination
+before booting a restored VM. Leave passthrough disconnected during isolated
+recovery. Test actual hotplug, reset and driver behavior on approved hardware.
+
 Pushes that only change host VM files or service directories can reuse the
 running Worker and skip verified hosts unaffected since their last deployment.
 After rotating credentials or changing external settings, use **Actions >

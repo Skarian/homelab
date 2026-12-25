@@ -78,6 +78,19 @@
         | selectattr('roleid', 'equalto', pve_role)
         | list | length == 0
 
+    - name: Manage native USB and PCI mappings for Terraform
+      ansible.builtin.command: pveum acl modify {{ item }} -group {{ pve_group }} -role PVEMappingAdmin
+      loop:
+        - /mapping/usb
+        - /mapping/pci
+      when: >-
+        acl_list.stdout | from_json
+        | selectattr('path', 'equalto', item)
+        | selectattr('type', 'equalto', 'group')
+        | selectattr('ugid', 'equalto', pve_group)
+        | selectattr('roleid', 'equalto', 'PVEMappingAdmin')
+        | list | length == 0
+
     - name: Check existing users
       ansible.builtin.command: pveum user list --output-format json
       register: user_list
