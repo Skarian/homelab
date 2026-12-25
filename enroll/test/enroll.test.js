@@ -182,6 +182,26 @@ test('an existing or retired machine never takes a new pending name', async () =
   expect(records.third.macs).toEqual([c])
 })
 
+test('only an authorized reinstall of the same machine gets the previous OS partition', async () => {
+  const nonce = nonceOf(await (await claim()).text())
+  const os_partition = '7a54ec8d-076e-434e-902e-f87e37c60a90'
+  const register = id => call('POST', '/enroll/keys', nonce, { host_keys: 'original', os_partition: id })
+  expect((await register('/dev/sda')).status).toBe(422)
+  expect((await register(os_partition)).status).toBe(200)
+  expect((await register('00000000-0000-0000-0000-000000000001')).status).toBe(409)
+  await deploy('POST', '/import', await (await deploy('GET', '/export')).json())
+  await deploy('POST', '/open')
+  await declare({ 'enroll-test': { generation: 2 } })
+  expect(await (await ready()).text()).toBe('reinstall')
+  const preview = async mac => {
+    await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), store => store.kv.delete('code'))
+    return (await authorize(new TOTP({ secret: seed }).generate(), mac)).json()
+  }
+  expect((await preview(a)).os_partition).toBe(os_partition)
+  await declare({ 'enroll-test': { generation: 2, replace_generation: 1 } })
+  expect((await preview(b)).os_partition).toBeNull()
+})
+
 test('a generation bump reinstalls only the bound machine and retires its old credential', async () => {
   const oldNonce = nonceOf(await (await claim()).text())
   await keys(oldNonce)

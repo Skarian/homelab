@@ -38,11 +38,14 @@ test "$(wc -l < "$tmp/deleted")" = 3
 sed -i 's/missing-test-client/tailscale/g;s|/etc/pve/pve-root-ca.pem|ca.pem|g;s|/etc/ssh/|./|g;s/__DHCP__/false/' "$tmp/service"
 echo fake > "$tmp/ca.pem"
 echo host > "$tmp/ssh_host_test_key.pub"
-lsblk() { echo '{"blockdevices":[]}'; }
+lsblk() {
+  if [[ $1 == -snro ]]; then echo "part LVM2_member 7a54ec8d-076e-434e-902e-f87e37c60a90"
+  else echo '{"blockdevices":[]}'; fi
+}
 systemctl() { test "$*" = 'disable homelab-enroll.service'; }
 curl() {
   case "$*" in
-    */enroll/keys) [[ $backend != Running ]] || return 1; jq -e '.host_keys == "host\n"' >/dev/null; echo renewed ;;
+    */enroll/keys) [[ $backend != Running ]] || return 1; jq -e '.host_keys == "host\n" and .os_partition == "7a54ec8d-076e-434e-902e-f87e37c60a90"' >/dev/null; echo renewed ;;
     */enroll/joined) jq -e '.node_id == "joined"' > confirmed ;;
     */enroll/progress) cat >/dev/null ;;
     *) return 1 ;;

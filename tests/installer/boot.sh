@@ -30,9 +30,12 @@ boot() {
   if [[ ! -d $vm ]]; then
     mkdir -p "$vm"
     truncate -s 32G "$vm/large.raw"
-    truncate -s 16G "$vm/tie-nvme.raw" "$vm/tie-sata.raw"
+    truncate -s 16G "$vm/tie-sata.raw"
     truncate -s 4G "$vm/usb-data.raw"
     for disk in "$vm"/*.raw; do printf %s "$marker" | dd of="$disk" conv=notrunc status=none; done
+    truncate -s 16G "$vm/tie-nvme.raw"
+    truncate -s 2G "$vm/pool.raw"
+    printf X | dd of="$vm/pool.raw" bs=1 seek=$((2*1024*1024*1024-1)) conv=notrunc status=none
     truncate -s 18G "$vm/blank.raw"
     mkdir "$vm/existing"
     echo before-install > "$vm/existing/original"
@@ -52,6 +55,7 @@ boot() {
     -drive if=pflash,format=raw,file="$vm/vars.fd" \
     "${extra[@]}" -drive if=virtio,format=raw,file="$vm/blank.raw" \
     -drive if=virtio,format=raw,file="$vm/managed.raw" \
+    -drive if=none,id=pool,format=raw,file="$vm/pool.raw" -device virtio-blk-pci,drive=pool,serial=trial-pool \
     -drive if=none,id=large,format=raw,file="$vm/large.raw" -device nvme,drive=large,serial=LARGE \
     -drive if=none,id=small,format=raw,file="$vm/tie-nvme.raw" -device nvme,drive=small,serial=TIE-NVME \
     -device ahci,id=ahci -drive if=none,id=sata,format=raw,file="$vm/tie-sata.raw" -device ide-hd,drive=sata,bus=ahci.0,serial=TIE-SATA \
@@ -71,7 +75,8 @@ send_keys enroll-test '' Cancelled
 kill "$(cat "$work/enroll-test/pid")"
 wait "$(cat "$work/enroll-test/pid")" || true
 api hosts | jq -e '.hosts == {}'
-for disk in "$work/enroll-test"/{large,tie-nvme,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
+for disk in "$work/enroll-test"/{large,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
+cmp -s -n $((16*1024*1024*1024)) "$work/enroll-test/tie-nvme.raw" /dev/zero
 echo 'PASS: cancelled before claiming a generation or overwriting disk markers'
 boot enroll-test 2221 52:54:00:00:00:11
 console_wait "$work/enroll-test" 'Installer code'
@@ -98,7 +103,7 @@ boot unreserved 2220 52:54:00:00:00:10
 console_wait "$work/unreserved" 'No eligible install'
 echo '::group::Refuse a second machine after the reservation is consumed'
 until grep -q 'refused new machine: 0 pending names' "$work/worker.log"; do kill -0 "$(cat "$work/unreserved/pid")"; sleep 5; done
-for disk in "$work/unreserved"/{large,tie-nvme,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
+for disk in "$work/unreserved"/{large,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
 kill "$(cat "$work/unreserved/pid")"
 echo '::endgroup::'
 
@@ -124,14 +129,16 @@ if on 2221 "$vm/wrong_known_hosts" true 2> "$vm/ssh.err"; then echo 'SSH accepte
 grep 'Host key verification failed' "$vm/ssh.err"
 # shellcheck disable=SC2016
 selected=$(on 2221 "$vm/known_hosts" 'lsblk -dno SERIAL "/dev/$(lsblk -dno PKNAME "$(pvs --noheadings -o pv_name | tr -d " ")")"')
-case $selected in TIE-NVME) chosen=tie-nvme;; TIE-SATA) chosen=tie-sata;; *) echo "Wrong disk: $selected"; exit 1;; esac
-for disk in large tie-nvme tie-sata usb-data; do
-  if [[ $disk == "$chosen" ]]; then
-    test "$(head -c ${#marker} "$vm/$disk.raw")" != "$marker"
-  else
-    test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
-  fi
+test "$selected" = TIE-NVME
+for disk in large tie-sata usb-data; do
+  test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
 done
+test "$(tail -c 1 "$vm/pool.raw")" = X
+on 2221 "$vm/known_hosts" 'set -e
+  disk=/dev/disk/by-id/virtio-trial-pool
+  test "$(blockdev --getsize64 "$disk")" = 2147483648
+  vgcreate trial-pool "$disk"
+  lvcreate --type thin-pool -L 512M -n guests trial-pool'
 # shellcheck disable=SC2016
 on 2221 "$vm/known_hosts" 'test "$(od -An -j4 -N1 -tu1 /sys/firmware/efi/efivars/SecureBoot-* | tr -d " ")" = 1'
 echo "PASS: $selected selected; other disks preserved; Secure Boot enabled"
@@ -188,11 +195,16 @@ on 2221 "$vm/known_hosts" 'set -e
   test "$(pvesm status | grep -c "^data-.*[[:space:]]active[[:space:]]")" = 3
   grep -Fx before-install /mnt/pve/data-*/original
   grep -Fx persistent /mnt/pve/data-*/marker'
-for disk in large tie-nvme tie-sata usb-data; do
-  [[ $disk == "$chosen" ]] || test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
+for disk in large tie-sata usb-data; do
+  test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
 done
 echo 'PASS: blank disks added once, existing data preserved across device reordering'
-target=/dev/$(on 2221 "$vm/known_hosts" sh -s < ../installer/src/select-disk.sh)
-test "$(on 2221 "$vm/known_hosts" lsblk -dno SERIAL "$target")" = "$selected"
+partition=$(jq -er '.["host:enroll-test"].os_partition' "$work/records.json")
+[[ $partition =~ ^[a-f0-9-]{36}$ ]]
+on 2221 "$vm/known_hosts" lvs trial-pool/guests
+target=$(on 2221 "$vm/known_hosts" sh -s -- "$partition" < ../installer/src/select-disk.sh)
+test "$(on 2221 "$vm/known_hosts" lsblk -dno SERIAL "/dev/${target%% *}")" = "$selected"
+if on 2221 "$vm/known_hosts" sh -s -- 00000000-0000-0000-0000-000000000000 < ../installer/src/select-disk.sh; then exit 1; fi
+echo 'PASS: reinstall requires the enrolled OS partition and excludes the smaller thin pool'
 if grep 'refused enroll-test' "$work/worker.log"; then exit 1; fi
 echo '::endgroup::'

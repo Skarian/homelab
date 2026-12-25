@@ -28,6 +28,7 @@ jobs:
       - run: npm ci
       - run: npx vitest run
       - run: bash test/diagnostics.sh
+      - run: bash ../tests/installer/disks.sh
 
   iso:
     runs-on: ubuntu-24.04
@@ -56,7 +57,7 @@ jobs:
       - run: npm ci
         working-directory: enroll
 
-      - name: Discover one machine and install onto its smallest internal disk
+      - name: Discover one machine and install onto its smallest blank internal disk
         run: bash tests/installer/boot.sh
 
       - name: Capture installer screens on failure

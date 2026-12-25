@@ -37,11 +37,14 @@ fi
 if [[ $state != Running && ( $state == NeedsLogin || ! -s authkey ) ]]; then
   stage register
   timeout 30 sh -c 'until test -s /etc/pve/pve-root-ca.pem; do sleep 1; done'
+  os_partition=$(lsblk -snro TYPE,FSTYPE,PARTUUID "$(findmnt -nro SOURCE /)" |
+    awk '$1 == "part" && $2 == "LVM2_member" {print $3}')
+  [[ -n $os_partition ]]
   lsblk -J -d -o NAME,SERIAL,MODEL,SIZE,TRAN | python3 -c '
 import glob, json, sys
 keys = "".join(open(f).read() for f in sorted(glob.glob("/etc/ssh/ssh_host_*_key.pub")))
 ca = open("/etc/pve/pve-root-ca.pem").read()
-json.dump({"host_keys": keys, "ca": ca, "disks": json.load(sys.stdin)["blockdevices"]}, sys.stdout)' |
+json.dump({"host_keys": keys, "ca": ca, "os_partition": sys.argv[1], "disks": json.load(sys.stdin)["blockdevices"]}, sys.stdout)' "$os_partition" |
     api keys > authkey.new
   mv authkey.new authkey
 fi

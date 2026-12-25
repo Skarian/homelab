@@ -102,21 +102,22 @@ export class Store extends DurableObject {
     const target = this.target(network_interfaces)
     if (target instanceof Response) return step === 'answer' ? target : text('no eligible install', 409)
     if (step !== 'answer' && this.kv.get('code')?.attempts >= maxAttempts) return locked()
-    if (step === 'ready') return text('ready')
     const { name, host, macs, record, matches } = target
+    const os_partition = matches.length ? record.os_partition ?? null : null
+    if (step === 'ready') return text(os_partition ? 'reinstall' : 'ready')
     if (step === 'authorize') {
       const failure = this.checkCode(bearer(request))
       if (failure) return failure
-      this.kv.put('grant', { hash: nonceHash, name, generation: host.generation, macs, until: Date.now() + 10 * 60_000 })
-      return Response.json({ name, generation: host.generation, token: nonce }, { headers: { 'Cache-Control': 'no-store' } })
+      this.kv.put('grant', { hash: nonceHash, name, generation: host.generation, macs, os_partition, until: Date.now() + 10 * 60_000 })
+      return Response.json({ name, generation: host.generation, os_partition, token: nonce }, { headers: { 'Cache-Control': 'no-store' } })
     }
-    if (grant.name !== name || grant.generation !== host.generation ||
+    if (grant.name !== name || grant.generation !== host.generation || grant.os_partition !== os_partition ||
         grant.macs.length !== macs.length || !grant.macs.every(mac => macs.includes(mac))) return text('install target changed', 409)
     this.kv.delete('grant')
     const retired_macs = record?.retired_macs ?? []
     if (record && !matches.length) retired_macs.push(...record.macs)
     if (record?.nonce) this.kv.delete(`nonce:${record.nonce}`)
-    this.kv.put(`host:${name}`, { name, macs, retired_macs, dmi, dhcp: !host.network, generation: host.generation, state: 'answered',
+    this.kv.put(`host:${name}`, { name, macs, retired_macs, dmi, os_partition, dhcp: !host.network, generation: host.generation, state: 'answered',
       nonce: nonceHash, last_seen: new Date().toISOString() })
     this.kv.put(`nonce:${nonceHash}`, name)
     console.log(`answered ${name} generation ${host.generation}`)
@@ -184,6 +185,11 @@ ordering = "network-online"
     if (step === 'keys') {
       if (record.node_id) return text('already joined Tailscale', 409)
       if (record.host_keys && record.host_keys !== body.host_keys) return text('host keys differ from the registered keys', 409)
+      if (body.os_partition != null) {
+        if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(body.os_partition)) return text('invalid OS partition', 422)
+        if (record.host_keys && record.os_partition !== body.os_partition) return text('OS partition changed', 409)
+        record.os_partition = body.os_partition
+      }
       Object.assign(record, { host_keys: body.host_keys, ca: body.ca, disks: body.disks, state: record.state === 'answered' ? 'registered' : record.state })
       this.kv.put(`host:${name}`, record)
       console.log(name, 'registered')
