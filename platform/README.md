@@ -91,9 +91,12 @@ is independent of PDM. A full Deploy installs a non-root rclone service
 inside PBS and attaches the same datastore to each selected host in its own
 namespace. Scoped workload pushes leave existing backup timers running.
 
-The backup VM alone receives the `[gdrive]` configuration. It needs a
-dedicated OAuth client, `drive.file` scope and a refresh token. The
-console login's stable 1Password item ID names the remote directory. The
+Only the trusted commissioning step and the backup VM receive the dedicated
+`vm-backup/rclone-config`. Use a separate Google OAuth project with
+`drive.file` scope and a refresh token. Never reuse the demonstration
+or staging credentials. The console login's original 1Password item ID names
+the remote directory `homelab-vm-<item-id>`. Preserve that item and record
+its ID in the recovery inventory. Recreating it changes the path. The
 S3 endpoint listens on loopback, uses TLS and requires authentication.
 PBS stores its bounded cache on a dedicated 64 GiB volume. This appliance
 is the exception to the single-disk workload layout.
@@ -116,9 +119,15 @@ Confirm no earlier instance can write. Preserve the console login and every
 `Proxmox backup key <host>` item. After the new VM, address and trusted
 certificate are in place, run Deploy with `backup_setup=recover-fenced`.
 This is the only mode allowed to override an existing datastore writer
-marker. A fresh PBS issues new token values with the same per-host identities.
+marker. Every bridge startup checks the remote writer against the local
+machine ID. A retired VM with a different ID cannot restart its bridge.
+This check cannot stop an already running writer or distinguish a cloned
+machine ID. Fence the old VM first and disable autostart on the old host.
+A fresh PBS issues new token values with the same per-host identities.
 Verify the old snapshots and boot a disconnected restore before retiring
-the previous VM. Missing recovery keys stop setup for nonempty namespaces.
+the previous VM. A missing or mismatched recovery key stops attachment.
+Review stale tokens when a PVE host is retired or reinstalled. A token
+belonging to the retired installation must be revoked before reuse.
 
 The private platform CI fixture uses a completely local object directory,
 temporary vault entries and a pinned test certificate over an SSH tunnel.

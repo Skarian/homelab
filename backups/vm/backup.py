@@ -145,5 +145,6 @@ def main(config):
 
 if __name__ == "__main__":
     with open("/run/homelab-vm-backup.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Wait for any in-progress credential handoff. The timer unit bounds the wait.
+        fcntl.flock(lock, fcntl.LOCK_EX)
         main(json.loads(Path("/etc/homelab/vm-backup.json").read_text()))

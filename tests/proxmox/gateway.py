@@ -22,7 +22,7 @@ def local(script, **data):
 __name__ = 'fixture'
 exec({program!r})
 def drive_identity(contents):
-    if contents != {config!r}:
+    if contents.strip() != {config.strip()!r}:
         raise ValueError("The rehearsal can only use its own local directory")
     return {{}}
 json.dump(main(json.load(sys.stdin)), sys.stdout)

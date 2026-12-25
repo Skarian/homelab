@@ -47,6 +47,9 @@
   MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
   cmp issued db.json
   node bash -se < "$repo/tests/backup/timer.sh" | grep -F 'No workload VMs.'
+  ssh -F "$guest" backup sudo bash -se < "$repo/tests/proxmox/writer.sh"
+  MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
+  cmp issued db.json
   node 'systemctl disable --now homelab-vm-backup.timer && pvesm remove homelab-pbs'
   echo 'Verified private S3, encrypted storage, persistent keys and platform exclusions'
 )

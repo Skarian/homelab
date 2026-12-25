@@ -47,7 +47,8 @@ def configure_bridge(config, store_id):
     identity = drive_identity(config)
     if CONFIG.exists():
         # rclone refreshes the short-lived token in place.
-        require(drive_identity(CONFIG.read_text()) == identity, "Drive identity changed")
+        current = run("runuser", "-u", BRIDGE, "--", "cat", CONFIG)
+        require(drive_identity(current) == identity, "Drive identity changed")
     else:
         # Write as the service user. Root must never follow a link in its writable home.
         run("runuser", "-u", BRIDGE, "--", "sh", "-ec",
@@ -72,6 +73,12 @@ def configure_bridge(config, store_id):
             os.replace(tmp_access, access)
     match = re.fullmatch(r"""STORE=(\S+)\nRCLONE_AUTH_KEY='"homelab,([a-f0-9]{64})"'\n""", access.read_text())
     require(match and match[1] == root and access.stat().st_mode & 0o077 == 0, "Wrong bridge identity")
+    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).digest().hex(":")
+    return root, match[2], fingerprint
+
+
+def start_bridge():
+    cert = ETC / "s3.pem"
     run("systemctl", "enable", "--now", BRIDGE)
     ctx = ssl.create_default_context(cafile=str(cert))
     for attempt in range(20):
@@ -85,11 +92,11 @@ def configure_bridge(config, store_id):
             if attempt == 19:
                 raise
             time.sleep(1)
-    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).digest().hex(":")
-    return root, match[2], fingerprint
 
 
-def remote(root, mode, existing):
+def remote(root, mode, existing, machine):
+    require(re.fullmatch("[0-9a-f]{32}", machine), "Missing backup machine identity")
+
     def rclone(command, suffix, *args, **kwargs):
         return run("runuser", "-u", BRIDGE, "--", "/usr/local/bin/homelab-rclone", "--config", CONFIG,
                    command, root + suffix, *args, **kwargs)
@@ -106,14 +113,33 @@ def remote(root, mode, existing):
     elif len(contents) == 1:
         require(mode == "initialize" and not existing and contents[0]["Name"] == "owner", "Incomplete backup location")
     else:
-        require(sorted((f["Name"], f["IsDir"]) for f in contents) ==
-                [("homelab", True), ("owner", False)], "Unexpected objects beside the datastore")
+        expected = [("homelab", True), ("owner", False)]
+        if len(contents) > 2:
+            expected.append(("writer", False))
+        require(sorted((f["Name"], f["IsDir"]) for f in contents) == expected,
+                "Unexpected objects beside the datastore")
     require(rclone("cat", "/owner") == root, "Unrecognized backup location")
     if len(contents) < 2:
         rclone("mkdir", "/homelab")
-    if not existing:
-        used = bool(json.loads(rclone("lsjson", "/homelab", "--max-depth", "1")))
+    used = bool(json.loads(rclone("lsjson", "/homelab", "--max-depth", "1")))
+    if existing:
+        require(used, "Remote datastore has disappeared")
+    else:
         require(mode == ("recover-fenced" if used else "initialize"), "Require explicit setup or fenced recovery")
+    if len(contents) == 3:
+        writer = rclone("cat", "/writer")
+        require(re.fullmatch("[0-9a-f]{32}", writer), "Invalid writer identity")
+        if writer == machine:
+            return
+        require(not existing and mode == "recover-fenced", "Another machine owns this datastore")
+    else:
+        require(not existing and not used, "Missing writer identity")
+    # This is a boot guard, not a distributed lock. The previous server must
+    # already be fenced. A second copy of the VM would also copy its machine-id.
+    rclone("rcat", "/writer", data=machine)
+    require(rclone("cat", "/writer") == machine and
+            sum(f["Name"] == "writer" for f in json.loads(rclone("lsjson", ""))) == 1,
+            "Could not confirm a unique writer")
 
 
 def datastore(api, request):
@@ -127,7 +153,8 @@ def datastore(api, request):
     if existing:
         require(existing["path"] == path and existing["backend"] == BACKEND, "Unmanaged datastore")
     root, secret, fingerprint = configure_bridge(request["drive"], request["store_id"])
-    remote(root, mode, existing)
+    remote(root, mode, existing, Path("/etc/machine-id").read_text().strip())
+    start_bridge()
     s3 = {"id": "homelab", "access-key": "homelab", "endpoint": "127.0.0.1", "port": 9443,
           "fingerprint": fingerprint, "path-style": True, "region": "us-east-1"}
     endpoints = {row["id"]: row for row in api("config/s3")}

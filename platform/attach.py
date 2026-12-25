@@ -32,7 +32,7 @@ def fingerprint(path):
     return json.loads(run("proxmox-backup-client", "key", "show", path, "--output-format", "json"))["fingerprint"]
 
 
-def attach(request, directory):
+def attach(request, directory, *, busy=False):
     node = request["node"]
     require(node == socket.gethostname().split(".")[0] and re.fullmatch("[a-z][a-z0-9-]*", node),
             "Unexpected host")
@@ -72,13 +72,19 @@ def attach(request, directory):
            "PBS_REPOSITORY": f"{user}@{server}:{port}:homelab"}
     if pin:
         env["PBS_FINGERPRINT"] = pin
-    run("proxmox-backup-client", "snapshot", "list", "--ns", node, "--output-format", "json", env=env)
+    points = json.loads(run("proxmox-backup-client", "snapshot", "list", "--ns", node,
+                            "--output-format", "json", env=env))
+    require(all(p.get("fingerprint") == expected for p in points),
+            "A stored backup needs a different recovery key")
+    stored = PRIV / (STORE + ".pw")
+    replace = not stored.exists() or stored.read_text().strip() != request["token"]
+    if busy:
+        require(exists and not previous.get("disable") and not replace, "Cannot change storage during backup")
     if not exists:
         run("pvesm", "add", "pbs", STORE, "--server", server, "--port", str(port),
             "--username", user, "--datastore", "homelab", "--namespace", node, "--disable", "1",
             "--encryption-key", key, *(("--fingerprint", pin) if pin else ()))
-    stored = PRIV / (STORE + ".pw")
-    if not stored.exists() or stored.read_text().strip() != request["token"]:
+    if replace:
         stored.write_text(request["token"] + "\n")
     if not exists or previous.get("disable"):
         run("pvesm", "set", STORE, "--disable", "0")
@@ -91,5 +97,9 @@ def attach(request, directory):
 if __name__ == "__main__":
     os.umask(0o077)
     with open("/run/homelab-vm-backup.lock", "w") as lock, TemporaryDirectory(dir="/run") as directory:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        json.dump(attach(json.load(sys.stdin), Path(directory)), sys.stdout)
+        busy = False
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            busy = True
+        json.dump(attach(json.load(sys.stdin), Path(directory), busy=busy), sys.stdout)

@@ -16,6 +16,7 @@ on:
       - deploy/recovery.py
       - tests/recovery.py
       - tests/proxmox/commission.sh
+      - tests/proxmox/writer.sh
       - tests/proxmox/gateway.py
       - tests/backup/gateway.py
       - tests/backup/timer.sh
