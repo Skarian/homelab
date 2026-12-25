@@ -144,9 +144,18 @@ reinstall, retire the old device in Tailscale after confirming its identity.
 To retire a host, remove its alias and deploy while the host is still reachable.
 Removing the inventory entry alone leaves its DNS and Tailscale names behind.
 
-An omitted `guests` map means no VMs. Adding another host does not move
-the application. Removed or superseded enrollment
-records are retained for recovery but are not deployment targets.
+With multiple hosts, set `"canary_order": 1` on a low-impact first host in
+`hosts.json`. Give another host a higher number if it should lead a rollout
+that excludes the first. Only the lowest numbered target goes first. A
+single-target change skips this selection.
+
+Deploy checks SSH and HTTPS on every selected host before a multi-host
+rollout. If the designated host is unavailable, fix that host and rerun
+Deploy. A failed deployment stops the remaining hosts. The Actions summary
+shows the order and results. A probe move must stop its old writer first.
+
+Adding another host does not move a VM. Superseded enrollment records stay
+available for recovery.
 
 For the first installation of the sample app with **no previous data**, add
 `"initialize_backup": true` beside `"generation": 1` on its host. This permits

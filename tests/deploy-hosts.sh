@@ -43,6 +43,8 @@ getent() {
 }
 curl() {
   case "$*" in
+    *:8006/api2/json/access/domains)
+      if [[ $* == *"https://${nopam:-none}.lab.test:"* ]]; then echo '{"data":[]}'; else echo '{"data":[{"realm":"pam"}]}'; fi ;;
     */hosts) jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",ca:"ca",state:(.state // "joined")})}' records.json.in ;;
     *dns_records\?type=CNAME*) echo "${aliases:-[]}" | jq '{success:true,result:.}' ;;
     *dns_records\?name.exact=app.*) echo "${existing:-null}" | jq '{success:true,result:[select(.) | {name:"app.probe.lab.test",type:"A"} + .]}' ;;
@@ -56,6 +58,14 @@ curl() {
 dig() { echo 'lab.test. 240 IN SOA ns.example.org. admin.example.org. 1 2 3 4 300'; }
 ssh() {
   echo "$*" >> ssh.log
+  if [[ $* == *" hostname -s" ]]; then
+    local host=${@: -3:1}
+    if [[ $host == "${offline:-}" ]]; then return 255; fi
+    if [[ $host == "${lost:-}" && -s $tmp/plans ]]; then return 255; fi
+    if [[ $host == "${wrong:-}" ]]; then echo unexpected; return; fi
+    echo "$host"
+    return
+  fi
   local wanted=${!#}
   wanted=${wanted##*--hostname=}
   printf '{"Self":{"DNSName":"%s.example.ts.net."}}\n' "${assigned:-${wanted%% *}}"
@@ -105,15 +115,47 @@ chmod +x deploy/node.sh
   rmdir "$TMPDIR"
 )
 echo '{"first":{"name":"first","generation":1},"second":{"name":"second","generation":1}}' > records.json.in
-echo '{"first":{"generation":1},"second":{"generation":1,"guests":{"web":{"app":"web"}}}}' > hosts.json
+echo '{"first":{"generation":1,"canary_order":1},"second":{"generation":1,"guests":{"web":{"app":"web"}}}}' > hosts.json
+for invalid in 'del(.first.canary_order)' '.first.canary_order=0' '.second.canary_order=1' '.first.canary_order="first"'; do
+  jq "$invalid" hosts.json > invalid.json
+  if HOSTS_FILE=$tmp/invalid.json bash deploy/hosts.sh; then exit 1; fi
+done
+if wrong=second bash deploy/hosts.sh 2>refusal; then exit 1; fi
+grep -F 'Wrong host identity for second' refusal
+if nopam=first bash deploy/hosts.sh; then exit 1; fi
+(
+  jq '.third=.second | .third.name="third"' records.json.in > three.json
+  cp records.json.in original.json
+  mv three.json records.json.in
+  jq '.third=.second | .first.generation=2' hosts.json > invalid.json
+  if HOSTS_FILE=$tmp/invalid.json bash deploy/hosts.sh 2> refusal; then exit 1; fi
+  grep -F 'Designated first host first is not enrolled at the requested generation' refusal
+  mv original.json records.json.in
+)
+for host in first second; do
+  if offline=$host bash deploy/hosts.sh; then exit 1; fi
+  grep -F "Access check failed for $host. All selected hosts remain untouched." summary
+done
+test ! -s plans
+test ! -s dns
 if bash deploy/hosts.sh; then exit 1; fi
 test ! -e nodes/first/backup.json
 test ! -e nodes/second/backup.json
 grep -Fx -- '-backend-config=key=production/first/terraform.tfstate {}' plans
-grep -Fx -- '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}' plans
+test "$(wc -l < plans)" = 1
+test ! -s verified
+grep -F 'Skipping second after a failed deployment' summary
 grep -F '"hosts":["first"]' events | grep 'first failed at'
 grep -F 'first failed at' stage
-test "$(wc -l < verified)" = 1
+: > plans
+if lost=first success=true bash deploy/hosts.sh; then exit 1; fi
+test "$(wc -l < plans)" = 1
+test ! -s verified
+: > plans
+jq '.second.canary_order=1 | .first.canary_order=2' hosts.json > retry.json
+HOSTS_FILE=$tmp/retry.json success=true bash deploy/hosts.sh
+head -1 plans | grep -Fx -- '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}'
+test "$(wc -l < verified)" = 2
 grep -q '/verified/second' verified
 (
   mkdir -p terraform/hosts
@@ -127,14 +169,14 @@ grep -q '/verified/second' verified
   grep -F 'first has both Terraform and inventory guest declarations' conflict
   grep -F 'first failed at Checking guest declarations for first' "$HOMELAB_WORKDIR/stage"
   grep -F 'first at test-commit exited 1' "$GITHUB_STEP_SUMMARY"
-  grep -F 'second at test-commit exited 0' "$GITHUB_STEP_SUMMARY"
-  test "$(cat native)" = second
+  grep -F 'Skipping second after a failed deployment' "$GITHUB_STEP_SUMMARY"
+  test ! -s native
   rm terraform/hosts/{first,second}.tf
 )
-echo '{"first":{"generation":1,"guests":{"probe":{"app":"probe"}}},"second":{"generation":1,"guests":{"probe":{"app":"probe"}}}}' > hosts.json
+echo '{"first":{"generation":1,"canary_order":1,"guests":{"probe":{"app":"probe"}}},"second":{"generation":1,"guests":{"probe":{"app":"probe"}}}}' > hosts.json
 if bash deploy/hosts.sh; then exit 1; fi
 test "$(wc -l < plans)" = 2
-echo '{"second":{"generation":1,"guests":{"probe":{"app":"probe"}}},"first":{"generation":1,"guests":{"probe":{"app":"probe-stopped"}}}}' > hosts.json
+echo '{"second":{"generation":1,"guests":{"probe":{"app":"probe"}}},"first":{"generation":1,"canary_order":1,"guests":{"probe":{"app":"probe-stopped"}}}}' > hosts.json
 reject_move() {
   jq "$1" hosts.json > move.json
   if HOSTS_FILE=$tmp/move.json bash deploy/hosts.sh 2> refusal; then exit 1; fi
@@ -142,8 +184,25 @@ reject_move() {
   test "$(wc -l < plans)" = 2
 }
 reject_move '.second.initialize_backup=true' 'A moved probe must restore its backup'
+reject_move 'del(.first.canary_order) | .second.canary_order=1' 'The probe destination cannot run before its source'
 reject_move '.first.generation=2' 'Both sides of a probe move must be enrolled'
 reject_move '.second.generation=2' 'Both sides of a probe move must be enrolled'
+(
+  cp records.json.in original.json
+  jq '.third=.second | .third.name="third"' original.json > records.json.in
+  jq '.third={generation:1}' hosts.json > three.json
+  jq '{hosts:map_values(.address="127.0.0.1")}' records.json.in > ready.json
+  jq -r --slurpfile desired three.json --arg skipped '' -f deploy/order-hosts.jq ready.json > order
+  test "$(cut -f1 order | paste -sd ' ')" = 'first second third'
+  jq 'del(.first.canary_order) | .third.canary_order=1' three.json > canary.json
+  mv plans before
+  if HOSTS_FILE=$tmp/canary.json bash deploy/hosts.sh; then exit 1; fi
+  test "$(cut -f1 hosts.tsv | paste -sd ' ')" = 'third first second'
+  test "$(wc -l < plans)" = 1
+  grep -F 'production/third/' plans
+  mv before plans
+  mv original.json records.json.in
+)
 jq '.first.backup=true' records.json.in > previous.json
 mv previous.json records.json.in
 reject_move 'del(.first)' 'Declare the previous probe as probe-stopped'
@@ -244,12 +303,31 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
   if bash deploy/changed-targets.sh "$base"; then exit 1; fi
   echo new > config/services/web/compose.yml
   git -c user.name=test -c user.email=test@example.invalid commit -qam update
-  echo '{"first":{"generation":1,"guests":{"api":{"app":"api"}}},"second":{"generation":1,"guests":{"site":{"app":"web"}}}}' > hosts.json
+  echo '{"first":{"generation":1,"canary_order":1,"guests":{"api":{"app":"api"}}},"second":{"generation":1,"guests":{"site":{"app":"web"}}}}' > hosts.json
   bash deploy/changed-targets.sh "$base" | jq -e '. == {services:["web"], hosts:[]}'
   : > plans
   GITHUB_EVENT_NAME=push bash deploy/hosts.sh
   test "$(wc -l < plans)" = 1
   grep -F 'production/second/' plans
+  jq '.first.generation=2' hosts.json > pending.json
+  : > plans
+  HOSTS_FILE=$tmp/pending.json GITHUB_EVENT_NAME=push bash deploy/hosts.sh
+  test "$(wc -l < plans)" = 1
+  grep -F 'production/second/' plans
+  (
+    jq '.third=.second | .third.name="third"' verified.json > records.json.in
+    jq '.third=.second' hosts.json > subset.json
+    export HOSTS_FILE=$tmp/subset.json GITHUB_EVENT_NAME=push
+    : > plans
+    if bash deploy/hosts.sh 2>refusal; then exit 1; fi
+    grep -F 'No named canary' refusal
+    test ! -s plans
+    jq '.third.canary_order=2' subset.json > alternate.json
+    HOSTS_FILE=$tmp/alternate.json bash deploy/hosts.sh
+    head -1 plans | grep -F 'production/third/'
+    tail -1 plans | grep -F 'production/second/'
+    test "$(wc -l < plans)" = 2
+  )
   jq '.first.deployment.stage="Failed"' verified.json > records.json.in
   : > plans
   GITHUB_EVENT_NAME=push bash deploy/hosts.sh
@@ -266,7 +344,7 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
   (
     previous=$(git rev-parse HEAD)
     jq --arg rev "$previous" 'map_values(.verified_commit = $rev | .deployment.commit = $rev)' verified.json > records.json.in
-    echo '{"first":{"generation":1},"second":{"generation":1}}' > hosts.json
+    echo '{"first":{"generation":1,"canary_order":1},"second":{"generation":1}}' > hosts.json
     echo 'locals { name = "delphi" }' > terraform/hosts/first.tf
     git add terraform/hosts/first.tf
     git -c user.name=test -c user.email=test@example.invalid commit -qm delphi
