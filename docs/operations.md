@@ -187,9 +187,13 @@ key logs in as root.
 Declare VMs in `terraform/hosts/<node>.tf`. Each file shares the Terraform
 settings and state of its own node. Leave `guests` empty in that node's
 inventory entry. Configure owner access in the VM itself. A native VM
-receives no temporary CI login or application playbook.
+receives no temporary CI login, application playbook or scheduled Compose
+backup. Supply your public SSH key in the VM's cloud-init configuration.
+The test fixture's `owner_key` variable is provided only by the test.
 
-To hand off an existing guest, install and test an independent login first.
+Only switch hosts without managed apps. Hand over any workloads and verify
+replacement backups before retiring their legacy configuration in a separate
+deployment. Install and test an independent login before the move.
 Match its current settings and move its address with a Terraform `moved`
 block. The migration plan must change no VM. Make any edits afterward.
 See the [disposable migration](../tests/proxmox/guests.tf).

@@ -16,6 +16,9 @@ jq -se -f config/validate-hosts.jq <<< '{"first":{"generation":2,"replace_genera
 jq -se -f config/validate-hosts.jq --args terraform/hosts/first.tf <<< '{"first":{"generation":1}}'
 if jq -se -f config/validate-hosts.jq --args terraform/hosts/missing.tf <<< '{"first":{"generation":1}}'; then exit 1; fi
 if jq -se -f config/validate-hosts.jq --args terraform/hosts/first.tf <<< '{"first":{"generation":1,"guests":{"vm":{}}}}'; then exit 1; fi
+echo '{"first":{"generation":1,"guests":{"vm":{"app":"site"}}}}' > previous.json
+if jq -se --slurpfile previous previous.json -f config/validate-hosts.jq --args terraform/hosts/first.tf <<< '{"first":{"generation":1}}'; then exit 1; fi
+jq -se --slurpfile previous previous.json -f config/validate-hosts.jq --args terraform/hosts/other.tf <<< '{"other":{"generation":1}}'
 for invalid in '{}' '{"generation":0}' '{"generation":1.5}' '{"generation":3,"replace_generation":1}' '{"generation":1,"guests":[]}'; do
   if jq -se -f config/validate-hosts.jq <<< "{\"first\":$invalid}"; then exit 1; fi
 done
