@@ -1,0 +1,79 @@
+---
+- name: Manage private Proxmox health reporting
+  hosts: proxmox
+  gather_facts: false
+  vars:
+    enabled: "{{ lookup('env', 'LAB_MONITORING') == 'true' }}"
+  tasks:
+    - name: Install node reporting
+      when: enabled
+      block:
+        - name: Protect the host settings
+          ansible.builtin.file:
+            path: /etc/homelab
+            state: directory
+            mode: "0700"
+
+        - name: Limit access to this generation's report credential
+          ansible.builtin.copy:
+            src: "{{ lookup('env', 'HOMELAB_WORKDIR') }}/report.json"
+            dest: /etc/homelab/report.json
+            mode: "0600"
+          no_log: true
+
+        - name: Install health collector
+          ansible.builtin.copy:
+            src: report.py
+            dest: /usr/local/sbin/homelab-report
+            mode: "0755"
+
+        - name: Install timer and service
+          ansible.builtin.copy:
+            src: "homelab-report.{{ item }}"
+            dest: "/etc/systemd/system/homelab-report.{{ item }}"
+            mode: "0644"
+          loop: [service, timer]
+          register: units
+
+        - name: Enable independent reports after reboot
+          ansible.builtin.systemd_service:
+            name: homelab-report.timer
+            enabled: true
+            state: "{{ 'restarted' if units.changed else 'started' }}"
+            daemon_reload: "{{ units.changed }}"
+
+        # A timer may already be activating this oneshot. Wait for its actual result.
+        - name: Verify the host can deliver a report
+          ansible.builtin.command: systemctl start homelab-report.service
+          changed_when: false
+
+    - name: Check for a previous timer before removing reporting
+      ansible.builtin.stat:
+        path: /etc/systemd/system/homelab-report.timer
+      register: existing
+      when: not enabled
+
+    - name: Disable reporting after an explicit opt-out
+      when: not enabled
+      block:
+        - name: Stop checks
+          ansible.builtin.systemd_service:
+            name: homelab-report.timer
+            state: stopped
+            enabled: false
+          when: existing.stat.exists
+
+        - name: Remove reporter files and its credential
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/homelab/report.json
+            - /usr/local/sbin/homelab-report
+            - /etc/systemd/system/homelab-report.service
+            - /etc/systemd/system/homelab-report.timer
+          notify: Reload systemd
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true

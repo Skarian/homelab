@@ -16,6 +16,14 @@ const report = async (body, generation = 1) => {
   const key = [...new Uint8Array(hash)].map(n => n.toString(16).padStart(2, '0')).join('')
   return call('POST', 'report/first', key, body)
 }
+const backup = async result => {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(admin + ':backup:first:1'))
+  const token = new Uint8Array(hash).toHex()
+  const response = await exports.default.fetch('https://lab.test/backup/first', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: result,
+  })
+  expect(response.status).toBe(200)
+}
 const deliver = (now = Date.now(), fail = false) => session(async store => {
   const mails = []
   await tick(store, now, async message => {
@@ -29,6 +37,7 @@ beforeEach(async () => {
   await session(store => {
     store.env.HOSTS = '{"first":{"generation":1}}'
     store.env.OPERATIONS_TOKEN = ops
+    store.env.MONITORING = 'true'
     store.env.ALERT_TO = 'test@example.invalid'
     store.kv.delete('monitor')
     store.kv.put('host:first', { state: 'verified', generation: 1 })
@@ -44,8 +53,11 @@ test('separate report, deployment and operator rights, bound to a generation', a
   expect((await call('POST', 'report/first', ops, normal)).status).toBe(401)
   expect((await report(normal, 2)).status).toBe(401)
   expect((await report({ ...normal, metadata: 110 })).status).toBe(400)
-  expect((await report({ ...normal, lastBackup: Date.now() + 60000 })).status).toBe(400)
-  expect((await report({ ...normal, note: 'not stored' })).status).toBe(200)
+  expect((await report({ ...normal, diskUnknown: -1 })).status).toBe(400)
+  expect((await report({ ...normal, lastBackup: Date.now() + 60000 })).status).toBe(200)
+  expect((await status()).backups).toEqual({})
+  expect((await report({ ...normal, diskUnknown: 2, note: 'not stored' })).status).toBe(200)
+  expect((await status()).reports.first.diskUnknown).toBe(2)
   expect((await status()).reports.first).not.toHaveProperty('note')
 })
 
@@ -77,14 +89,18 @@ test('muting keeps history, current incidents survive imports, retries do not du
 test('missed host reports, actual backup time and a six-month GitHub gap', async () => {
   const hour = 3600_000, now = Date.now()
   await toggle(true)
-  await report({ ...normal, lastBackup: now - 29 * hour })
+  await session(store => {
+    const when = new Date(now - 29 * hour).toISOString()
+    store.kv.put('host:first', { generation: 1, state: 'verified', backup: { at: when, lastSuccess: when } })
+  })
+  await report(normal)
   expect(await deliver(now)).toEqual([])
   expect(await deliver(now + hour / 2)).toEqual(['Alert first/offline'])
   expect(await deliver(now + 2 * hour)).toEqual(['Alert first/backup-overdue'])
   expect(await deliver(now + 183 * 24 * hour)).toEqual(['Alert maintenance/overdue'])
   expect(await deliver(now + 184 * 24 * hour)).toEqual([])
-  expect((await report(normal)).status).toBe(400)
-  await report({ ...normal, lastBackup: now })
+  expect((await report(normal)).status).toBe(200)
+  await backup('success')
   await call('POST', 'event/maintenance', admin, { ok: true, run: '89' })
   const [mail] = await deliver()
   expect(mail).toContain('Recovered first/offline')
@@ -127,7 +143,8 @@ test('only a successful maintenance review clears an overdue incident', async ()
 
 test('failure messages link to the run and health events do not leak enrollment details', async () => {
   await toggle(true)
-  await report({ ...normal, storage: 93, security: 2, diskErrors: 1, failed: true, lastBackup: 0 })
+  await backup('exit-code')
+  await report({ ...normal, storage: 93, security: 2, diskErrors: 1, failed: false, lastBackup: Date.now() })
   await call('POST', 'event/deployment', admin, { ok: false, run: '12345' })
   const [mail] = await deliver()
   expect(mail).toContain('Alert deployment/failed https://github.com/example/homelab/actions/runs/12345')
@@ -138,4 +155,50 @@ test('failure messages link to the run and health events do not leak enrollment 
   expect(await deliver()).toEqual([])
   await call('POST', 'event/deployment', admin, { ok: true, run: '23456' })
   expect(await deliver()).toEqual(['Recovered deployment/failed https://github.com/example/homelab/actions/runs/23456'])
+  await call('POST', 'event/deployment', admin, { ok: false, run: '12345' })
+  expect((await status()).jobs.deployment.run).toBe('23456')
+})
+
+test('a failed backup stays overdue despite heartbeats or repeated failures', async () => {
+  await toggle(true)
+  const old = new Date(Date.now() - 32 * 3600_000).toISOString()
+  await session(store => store.kv.put('host:first', {
+    state: 'verified', generation: 1, backup: { at: old, lastSuccess: old },
+  }))
+  await backup('failure')
+  await backup('failure')
+  await report(normal)
+  const current = await status()
+  expect(current.active).toEqual(['first/backup-failed', 'first/backup-overdue'])
+  expect(current.backups.first.lastSuccess).toBe(old)
+  await backup('success')
+  expect((await status()).active).toEqual([])
+})
+
+test('reenrollment, a stalled install and removal do not mail false recoveries', async () => {
+  const now = Date.now()
+  await toggle(true)
+  await report({ ...normal, diskErrors: 1 })
+  expect(await deliver()).toEqual(['Alert first/disk'])
+  await session(store => {
+    store.env.HOSTS = '{"first":{"generation":2}}'
+    store.kv.put('host:first', { state: 'answered', generation: 2 })
+  })
+  expect(await deliver(now)).toEqual([])
+  expect(await deliver(now + 16 * 60_000)).toEqual(['Alert first/enrollment'])
+  expect((await report(normal)).status).toBe(401)
+  await session(store => { store.env.HOSTS = '{}' })
+  expect(await deliver()).toEqual([])
+  expect((await status()).reports).toEqual({})
+})
+
+test('unknown update data cannot clear security issues, opt-out blocks old secrets', async () => {
+  await toggle(true)
+  await report({ ...normal, security: 1 })
+  await report({ ...normal, updates: null, security: null })
+  expect((await status()).active).toEqual(['first/updates-unknown', 'first/security'])
+  await session(store => { store.env.MONITORING = 'false' })
+  expect((await report(normal)).status).toBe(401)
+  expect((await call('GET', 'alerts', ops)).status).toBe(401)
+  expect(await deliver()).toEqual([])
 })

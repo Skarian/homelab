@@ -167,6 +167,38 @@ jobs:
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
         run: bash deploy/run.sh
 
+  report-deployment:
+    needs: deploy
+    if: always() && needs.deploy.result != 'skipped' && !inputs.live_test && !inputs.trial && github.ref == 'refs/heads/main' && vars.LAB_ENABLED == 'true' && vars.LAB_MONITORING == 'true'
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: config/domain
+          sparse-checkout-cone-mode: false
+      - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        id: reporting
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          DEPLOY_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/deploy-token/password
+      - name: Report the complete outcome including runner setup
+        shell: bash
+        env:
+          DOMAIN: ${{ vars.LAB_DOMAIN }}
+          DEPLOY_TOKEN: ${{ steps.reporting.outputs.DEPLOY_TOKEN }}
+          OK: ${{ needs.deploy.result == 'success' }}
+        run: |
+          url="https://enroll.${DOMAIN:-$(<config/domain)}/event/deployment"
+          printf 'Authorization: Bearer %s\n' "${DEPLOY_TOKEN:?}" |
+            curl --retry 3 --retry-connrefused -fsS -H @- -o /dev/null "$url" \
+              --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID}')"
+
   tunnel-domain:
     if: inputs.live_test && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
