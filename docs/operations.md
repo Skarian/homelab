@@ -278,13 +278,22 @@ In the VM add `usb { mapping = proxmox_virtual_environment_hardware_mapping_usb.
 Use the actual vendor, product and physical port. Two identical devices can
 share a vendor and product ID. Replacing one with the same model in the same
 port is indistinguishable. For PCI use the provider's hardware mapping and
-`hostpci` block. Map the whole isolated IOMMU group to one guest. Use a
+`hostpci` block. Copy the reported `iommu_group` and, when present,
+`subsystem_id` as well as the PCI vendor and device IDs. Map all endpoints
+in the isolated IOMMU group to one guest. Use a
 known mapping name so the saved plan identifies the device before apply.
 
 The deployment token manages mappings only under `/mapping/usb` and
-`/mapping/pci`. No agent receives those privileges. Before assignment the
+`/mapping/pci`. Keep that token in trusted jobs. It can hand powerful
+devices to a VM, and Proxmox itself does not enforce these plan checks.
+No agent receives those privileges. Before assignment the
 guard checks the destination's live ports, IDs, exclusivity, host networking
-and block devices. A missing or ambiguous device blocks attachment. Detach
+and block devices. A missing or ambiguous device blocks a new attachment.
+Unplugged devices on unrelated guests can stay unplugged. The checks
+reserve block devices visible to the host, including unmounted disks, and
+treat PCI endpoints as exclusive. Leave upstream PCI bridges on the host.
+A container with a device assignment needs a separate ownership check
+before any new passthrough. Detach
 from the previous guest and verify it is released before assigning it again.
 The device itself does not move with a disk backup. Recheck the destination
 before booting a restored VM. Leave passthrough disconnected during isolated

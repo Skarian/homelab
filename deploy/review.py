@@ -93,7 +93,7 @@ def read_host(host, record, work):
             command.extend(["--" + key, values[0]])
         return json.loads(subprocess.check_output([*ssh, shlex.join(command)], timeout=60))
 
-    require(subprocess.check_output([*ssh, "hostname -s"], text=True).strip() == name, "Wrong host")
+    require(subprocess.check_output([*ssh, "hostname -s"], timeout=30, text=True).strip() == name, "Wrong host")
     get.links = lambda: host_links(ssh)
     return get
 

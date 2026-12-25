@@ -17,7 +17,10 @@ def host_links(ssh):
     # Static command on the same pinned connection as bootstrap. No proposal
     # values are shell arguments. Include partitions and USB parent paths.
     command = r"find /sys/class/net /sys/class/block -maxdepth 1 -type l -printf '%l\n'"
-    paths = subprocess.check_output([*ssh, command], timeout=30, text=True).splitlines()
+    try:
+        paths = subprocess.check_output([*ssh, command], timeout=30, text=True).splitlines()
+    except subprocess.SubprocessError as exc:
+        raise ValueError("Cannot verify host devices") from exc
     if not any("/block/" in p for p in paths) or not any("/net/" in p for p in paths):
         raise ValueError("Cannot verify host devices")
     return paths
@@ -27,7 +30,10 @@ def fields(value):
     result = {}
     for field in value.split(","):
         key, sep, text = field.partition("=")
-        result[key if sep else "host"] = text if sep else key
+        if not sep:
+            result["host"] = key
+        else:
+            result["iommu_group" if key == "iommugroup" else key.replace("-", "_")] = text
     return result
 
 
@@ -38,42 +44,46 @@ def local_map(entries, node):
     return rows[0]
 
 
-def usb_devices(spec, inventory):
+def usb_devices(spec, inventory, strict=True):
     matches = set()
     for item in inventory:
         if not item.get("usbpath") or item["class"] == 9:
             continue
         path = f"{item['busnum']}-{item['usbpath']}"
         identity = item["vendid"] + ":" + item["prodid"]
-        if spec.get("id") and spec["id"].lower() != identity.lower():
+        if (strict or not spec.get("path")) and spec.get("id") and spec["id"].lower() != identity.lower():
             continue
         if not spec.get("path") or spec["path"] == path:
             matches.add(path)
-    if len(matches) != 1:
+    if strict and len(matches) != 1:
         raise ValueError("USB device absent or ambiguous. Check the port and vendor/product ID")
     return matches
 
 
-def pci_devices(spec, inventory):
+def pci_devices(spec, inventory, strict=True):
     matches = set()
-    for address in spec["path"].split(";"):
+    for index, address in enumerate(spec["path"].split(";")):
         if address.count(":") == 1:
             address = "0000:" + address
         slots = [p for p in inventory if p["id"] == address or p["id"].startswith(address + ".")]
-        if not slots:
+        matches.update(slot["id"] for slot in slots)
+        if not strict:
+            continue
+        if not slots or ("." not in address and address + ".0" not in matches):
             raise ValueError("Missing PCI device")
         first = min(slots, key=lambda p: p["id"])
         for prefix in ("", "subsystem_"):
             expected = spec.get(prefix + "id")
-            if expected and expected.lower() != ":".join(
-                    first[prefix + key].removeprefix("0x").lower() for key in ("vendor", "device")):
+            pair = [first.get(prefix + key) for key in ("vendor", "device")]
+            if not expected and not any(pair) and prefix:
+                continue
+            if not expected or not all(pair) or expected.lower() != ":".join(v.removeprefix("0x").lower() for v in pair):
                 raise ValueError("PCI identity differs from the mapping")
         for item in slots:
             group = item.get("iommugroup", -1)
-            expected = spec.get("iommu_group", spec.get("iommugroup"))
-            if group < 0 or (expected is not None and int(expected) != group):
+            expected = spec.get("iommu_group")
+            if group < 0 or expected is None or (index == 0 and item is first and int(expected) != group):
                 raise ValueError("PCI IOMMU group missing or changed")
-            matches.add(item["id"])
     return matches
 
 
@@ -86,18 +96,22 @@ def assignments(config, kind):
                 yield device
 
 
+def selector(spec):
+    return (spec.get("path"), spec["id"], spec.get("subsystem_id"), str(spec.get("iommu_group")))
+
+
 def validate(node, get, guests, edits, mappings):
     root = f"nodes/{node}/"
     bridges = {nic["bridge"] for e in edits for nic in e["after"].get("network_device") or [] if nic.get("bridge")}
     wanted = {"usb": [], "pci": []}
     for index, edit in enumerate(edits):
-        owner = edit["before"]["vm_id"] if edit["actions"] == ["update"] else f"new-{index}"
+        owner = edit["before"]["vm_id"] if edit["actions"] in (["update"], ["delete", "create"]) else f"new-{index}"
         for key, kind in (("usb", "usb"), ("hostpci", "pci")):
             for device in edit["after"].get(key) or []:
                 if device.get("host") != "spice":
                     if not device.get("mapping"):
                         raise ValueError("Use a Proxmox hardware mapping with the deployment API token")
-                    wanted[kind].append((owner, device["mapping"]))
+                    wanted[kind].append((owner, device["mapping"], edit["actions"] == ["update"]))
     hardware = mappings or any(wanted.values())
     if not hardware and not bridges:
         return
@@ -108,7 +122,8 @@ def validate(node, get, guests, edits, mappings):
         return
 
     # Protect storage paths and in-use networking, including bridge/bond members.
-    busy = {i["iface"] for i in interfaces if i.get("active") or i.get("gateway") or i.get("address")}
+    busy = {i["iface"] for i in interfaces if any(i.get(k) for k in
+            ("active", "gateway", "address", "gateway6", "address6"))}
     for interface in interfaces:
         for key in ("bridge_ports", "slaves", "bond_slaves"):
             busy.update((interface.get(key) or "").split())
@@ -118,6 +133,8 @@ def validate(node, get, guests, edits, mappings):
             protected.update(path.split("/"))
 
     configs = [(vmid, g["config"]) for vmid, g in guests.items() if g["kind"] == "qemu"]
+    container_devices = any(g["kind"] == "lxc" and any(re.match(r"dev\d+$|lxc", k) for k in g["config"])
+                            for g in guests.values())
     for vmid, g in guests.items():
         if g["kind"] == "qemu" and g.get("status") == "running":
             configs.append((vmid, get(root + f"qemu/{vmid}/config?current=1")))
@@ -130,36 +147,46 @@ def validate(node, get, guests, edits, mappings):
         resolve = usb_devices if kind == "usb" else pci_devices
         live = {m["id"]: m for m in get(f"cluster/mapping/{kind}?check-node={node}")}
 
-        def mapped(name):
-            mapping = live.get(name)
-            if not mapping or any(e["severity"] == "error" for e in mapping.get("errors", [])):
-                raise ValueError(f"Missing or stale {kind} mapping {name}")
-            return resolve(local_map(map(fields, mapping["map"]), node), inventory)
+        entries = {name: [s for s in map(fields, m["map"]) if s["node"] == node] for name, m in live.items()}
 
         owners = {}
         used = set()
+        # Reserve every possible current owner, even for a broad or stale
+        # selector. An unplugged device elsewhere must not block this change.
         for vmid, config in configs:
             for device in assignments(config, kind):
                 if "mapping" in device:
-                    used.add(device["mapping"])
-                    paths = mapped(device["mapping"])
+                    used.add((vmid, device["mapping"]))
+                    specs = entries.get(device["mapping"], [])
                 else:
-                    selector = device["host"]
-                    field = "id" if kind == "usb" and ":" in selector else "path"
-                    paths = resolve({field: selector}, inventory)
-                for path in paths:
-                    if owners.setdefault(path, vmid) != vmid:
-                        raise ValueError(f"Multiple owners of {kind} device")
+                    host = device["host"]
+                    field = "id" if kind == "usb" and ":" in host else "path"
+                    specs = [{field: host}]
+                for spec in specs:
+                    for path in resolve(spec, inventory, strict=False):
+                        owners.setdefault(path, set()).add(vmid)
         proposed = {}
         for name, spec in planned:
-            paths = resolve(spec, inventory)
-            if name in proposed or (name in used and paths != mapped(name)):
+            if [selector(s) for s in entries.get(name, [])] == [selector(spec)]:
+                continue
+            if name in proposed or any(in_use == name for _, in_use in used):
                 raise ValueError(f"Duplicate mapping or reassignment in use. Detach {name} first")
-            proposed[name] = paths
+            proposed[name] = resolve(spec, inventory)
         claimed = {}
-        for owner, name in devices:
-            for path in proposed.get(name) or mapped(name):
-                if path in claimed or owners.get(path, owner) != owner:
+        for owner, name, update in devices:
+            if update and (owner, name) in used:
+                continue
+            if container_devices:
+                raise ValueError("Cannot verify exclusive ownership with container devices present")
+            if name in proposed:
+                paths = proposed[name]
+            else:
+                if name not in live or any(e["severity"] == "error" for key in ("errors", "checks")
+                                           for e in live[name].get(key, [])):
+                    raise ValueError(f"Missing or stale {kind} mapping {name}")
+                paths = resolve(local_map(entries[name], node), inventory)
+            for path in paths:
+                if path in claimed or owners.get(path, set()) - {owner}:
                     raise ValueError(f"Device {name} already assigned. Detach it first")
                 if path in protected:
                     raise ValueError(f"Device {name} provides host storage or networking")
@@ -168,6 +195,8 @@ def validate(node, get, guests, edits, mappings):
             for item in inventory:
                 if item["id"] in claimed:
                     group = item["iommugroup"]
-                    if any(p["iommugroup"] == group and claimed.get(p["id"]) != claimed[item["id"]]
+                    # The host retains the PCI bridges upstream of the endpoints.
+                    if any(p["iommugroup"] == group and not p.get("class", "").startswith(("0x0604", "0x0600"))
+                           and claimed.get(p["id"]) != claimed[item["id"]]
                            for p in inventory):
                         raise ValueError("Assign the entire isolated PCI IOMMU group to one VM")

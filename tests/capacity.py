@@ -209,7 +209,7 @@ class Devices(unittest.TestCase):
         other = dict(self.map, id="also-board")
         self.api.api["cluster/mapping/usb?check-node=trial"].append(other)
         config = self.api.api["nodes/trial/qemu/201/config"]
-        for device in ("mapping=board,usb3=0", "mapping=also-board", "host=1-2", "1-2"):
+        for device in ("mapping=board,usb3=0", "mapping=also-board", "host=1-2", "1-2", "host=0403:6001"):
             config["usb0"] = device
             with self.assertRaisesRegex(ValueError, "already assigned"):
                 self.check()
@@ -220,6 +220,46 @@ class Devices(unittest.TestCase):
             self.check()
         self.mapping("usb", dict(self.board, path="1-3"))
         with self.assertRaisesRegex(ValueError, "reassignment"):
+            self.check()
+
+    def test_unplugged_device_does_not_block_another_assignment_or_alias(self):
+        self.api.api["nodes/trial/qemu/201/config"]["usb0"] = "host=1-7"
+        self.check()
+        self.api.api["nodes/trial/qemu/201/config"]["usb0"] = "mapping=board"
+        self.map["errors"].append({"severity": "error"})
+        self.ports.clear()
+        self.mapping("usb", self.board)
+        change = self.api.plan["resource_changes"][0]["change"]
+        change["actions"] = ["update"]
+        change["before"] = dict(create(10)["change"]["after"], vm_id=201, name="existing")
+        self.vm["name"] = "renamed"
+        self.check()
+
+    def test_container_assignment_is_not_claimed_by_a_vm(self):
+        self.api.api["nodes/trial/lxc"] = [dict(vmid=501, cpus=1, maxmem=256*MiB)]
+        self.api.api["nodes/trial/lxc/501/config"] = {"dev0": "/dev/ttyUSB0"}
+        self.api.api["nodes/trial/lxc/501/snapshot"] = []
+        with self.assertRaisesRegex(ValueError, "container devices"):
+            self.check()
+
+    def test_live_subsystem_id_must_match(self):
+        self.vm["usb"] = []
+        self.vm["hostpci"] = [{"mapping": "board"}]
+        self.api.api["nodes/trial/hardware/pci?pci-class-blacklist="] = [
+            dict(id="0000:00:02.0", vendor="0x1af4", device="0x1000", iommugroup=4,
+                 subsystem_vendor="0x1af4", subsystem_device="0x0001")]
+        self.api.api["cluster/mapping/pci?check-node=trial"] = [
+            dict(id="board", map=["node=trial,path=0000:00:02.0,id=1af4:1000,subsystem-id=1af4:0002,iommugroup=4"])]
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.check()
+        live = self.api.api["cluster/mapping/pci?check-node=trial"][0]
+        live["map"] = ["node=trial,path=0000:00:02.0,id=1af4:1000,iommugroup=4"]
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.check()
+        live["map"][0] += ",subsystem-id=1af4:0001"
+        self.check()
+        live["checks"] = [{"severity": "error"}]
+        with self.assertRaisesRegex(ValueError, "stale"):
             self.check()
 
     def test_port_must_be_safe_present_and_known(self):
@@ -255,6 +295,9 @@ class Devices(unittest.TestCase):
             self.check()
         spec["path"] = "0000:00:02"
         self.check()
+        inventory.append(dict(slot, id="0000:00:01.0", **{"class": "0x060400"}))
+        self.check()
+        inventory.pop()
         inventory.pop()
         for address in ("0000:00:03.0", "0000:00:06.0"):
             spec["path"] = slot["id"] = address
