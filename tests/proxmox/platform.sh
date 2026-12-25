@@ -2,6 +2,7 @@
 # Sourced by connected.sh on a fresh, isolated Proxmox host.
 setup_node trial
 export TF_VAR_guests='{}'
+export LAB_VM_BACKUP=true
 sed 's/node = null/node = "pve1"/g' "$repo/terraform/platform.tf" > "$TF_DIR/platform.tf"
 "$repo/deploy/node.sh"
 tokens_gone

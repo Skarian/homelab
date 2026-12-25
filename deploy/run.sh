@@ -71,7 +71,7 @@ publish_enrollment() {
 }
 
 if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
-  unset OPERATIONS_TOKEN ALERT_TO LAB_MONITORING RECOVERY_HASHES LAB_PLATFORM
+  unset OPERATIONS_TOKEN ALERT_TO LAB_MONITORING RECOVERY_HASHES LAB_PLATFORM LAB_VM_BACKUP BACKUP_SETUP
   source tests/live/run.sh
   exit 0
 fi
@@ -101,11 +101,15 @@ fi
 unset seed OPERATIONS_TOKEN ALERT_TO
 progress "Deploying enrolled hosts"
 deploy/hosts.sh
-if [[ ${LAB_PLATFORM:-} == true && -n ${GITHUB_OUTPUT:-} ]] &&
+if [[ ( ${LAB_PLATFORM:-} == true || ${LAB_VM_BACKUP:-} == true ) && -n ${GITHUB_OUTPUT:-} ]] &&
    compgen -G "$work/nodes/*/platform/guest-ssh-config" >/dev/null; then
   # Only the following trusted step has the vault writer. Its always() cleanup owns the directory.
   echo "platform_work=$work" >> "$GITHUB_OUTPUT"
   handoff=true
-elif [[ ${LAB_PLATFORM:-} == true ]]; then
+elif [[ ${LAB_PLATFORM:-} == true || ${LAB_VM_BACKUP:-} == true ]]; then
   log_event "No running platform VMs in this rollout. Registration waits for the next full Deploy."
+  if [[ ${LAB_VM_BACKUP:-} == true && -s $work/hosts.tsv && ! -s $work/scoped ]]; then
+    echo "A full rollout with VM backups enabled needs the backup VM" >&2
+    exit 1
+  fi
 fi

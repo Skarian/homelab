@@ -1,0 +1,191 @@
+"""Configure one private PBS writer on the backup VM, over verified SSH."""
+
+import configparser
+import grp
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+
+from dashboard import Dashboard, require
+
+BRIDGE = "homelab-bridge"
+STATE = Path("/var/lib/homelab-bridge")
+CONFIG = STATE / "rclone.conf"
+ETC = Path("/etc/homelab-bridge")
+CACHE = Path("/srv/homelabcache")
+BACKEND = "type=s3,client=homelab,bucket=homelab"
+
+
+def run(*args, data=None, timeout=120):
+    result = subprocess.run(args, input=data, text=True, capture_output=True, timeout=timeout, check=True)
+    return result.stdout.strip()
+
+
+def drive_identity(config):
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read_string(config)
+    require(parser.sections() == ["gdrive"] and not parser.defaults(), "Expected only gdrive")
+    drive = parser["gdrive"]
+    require(drive["type"] == "drive" and drive["scope"] == "drive.file" and drive.get("client_id") and
+            drive.get("client_secret") and json.loads(drive["token"]).get("refresh_token"),
+            "Require app-scoped OAuth with a dedicated client")
+    return {k: v for k, v in drive.items() if k != "token"} | {"refresh": json.loads(drive["token"])["refresh_token"]}
+
+
+def configure_bridge(config, store_id):
+    require(re.fullmatch("[a-z0-9]{26}", store_id), "Invalid vault identity")
+    root = "gdrive:homelab-vm-" + store_id
+    identity = drive_identity(config)
+    if CONFIG.exists():
+        # rclone refreshes the short-lived token in place.
+        require(drive_identity(CONFIG.read_text()) == identity, "Drive identity changed")
+    else:
+        # Write as the service user. Root must never follow a link in its writable home.
+        run("runuser", "-u", BRIDGE, "--", "sh", "-ec",
+            'umask 077; set -C; cat > "$1"', "sh", CONFIG, data=config)
+    ETC.mkdir(mode=0o750, exist_ok=True)
+    group = grp.getgrnam(BRIDGE).gr_gid
+    os.chown(ETC, 0, group)
+    ETC.chmod(0o750)
+    access = ETC / "access"
+    cert, key = ETC / "s3.pem", ETC / "s3.key"
+    if not access.exists():
+        with tempfile.TemporaryDirectory(dir=ETC) as tmp:
+            run("openssl", "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-days", "3650",
+                "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                "-keyout", tmp + "/key", "-out", tmp + "/cert")
+            for name, path in [("key", key), ("cert", cert)]:
+                os.replace(tmp + "/" + name, path)
+                os.chown(path, 0, group)
+                path.chmod(0o640)
+            tmp_access = Path(tmp) / "access"
+            tmp_access.write_text(f"""STORE={root}\nRCLONE_AUTH_KEY='"homelab,{secrets.token_hex(32)}"'\n""")
+            os.replace(tmp_access, access)
+    match = re.fullmatch(r"""STORE=(\S+)\nRCLONE_AUTH_KEY='"homelab,([a-f0-9]{64})"'\n""", access.read_text())
+    require(match and match[1] == root and access.stat().st_mode & 0o077 == 0, "Wrong bridge identity")
+    run("systemctl", "enable", "--now", BRIDGE)
+    ctx = ssl.create_default_context(cafile=str(cert))
+    for attempt in range(20):
+        try:
+            conn = http.client.HTTPSConnection("127.0.0.1", 9443, context=ctx, timeout=10)
+            conn.request("GET", "/")
+            require(conn.getresponse().status in (401, 403), "Anonymous object storage")
+            conn.close()
+            break
+        except ConnectionRefusedError:
+            if attempt == 19:
+                raise
+            time.sleep(1)
+    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).digest().hex(":")
+    return root, match[2], fingerprint
+
+
+def remote(root, mode, existing):
+    def rclone(command, suffix, *args, **kwargs):
+        return run("runuser", "-u", BRIDGE, "--", "/usr/local/bin/homelab-rclone", "--config", CONFIG,
+                   command, root + suffix, *args, **kwargs)
+
+    try:
+        contents = json.loads(rclone("lsjson", ""))
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 3 or mode != "initialize" or existing:
+            raise
+        contents = []
+    if not contents:
+        require(mode == "initialize" and not existing, "Refusing to silently initialize an empty backup location")
+        rclone("rcat", "/owner", "--immutable", data=root)
+    elif len(contents) == 1:
+        require(mode == "initialize" and not existing and contents[0]["Name"] == "owner", "Incomplete backup location")
+    else:
+        require(sorted((f["Name"], f["IsDir"]) for f in contents) ==
+                [("homelab", True), ("owner", False)], "Unexpected objects beside the datastore")
+    require(rclone("cat", "/owner") == root, "Unrecognized backup location")
+    if len(contents) < 2:
+        rclone("mkdir", "/homelab")
+    if not existing:
+        used = bool(json.loads(rclone("lsjson", "/homelab", "--max-depth", "1")))
+        require(mode == ("recover-fenced" if used else "initialize"), "Require explicit setup or fenced recovery")
+
+
+def datastore(api, request):
+    require(CACHE.is_mount() and run("findmnt", "-nro", "LABEL", str(CACHE)) == "homelab-cache",
+            "Missing dedicated PBS cache")
+    mode = request["mode"]
+    require(mode in ("verify", "initialize", "recover-fenced"), "Invalid setup action")
+    stores = {row["name"]: row for row in api("config/datastore")}
+    existing = stores.get("homelab")
+    path = str(CACHE / "store")
+    if existing:
+        require(existing["path"] == path and existing["backend"] == BACKEND, "Unmanaged datastore")
+    root, secret, fingerprint = configure_bridge(request["drive"], request["store_id"])
+    remote(root, mode, existing)
+    s3 = {"id": "homelab", "access-key": "homelab", "endpoint": "127.0.0.1", "port": 9443,
+          "fingerprint": fingerprint, "path-style": True, "region": "us-east-1"}
+    endpoints = {row["id"]: row for row in api("config/s3")}
+    if "homelab" in endpoints:
+        require(s3.items() <= endpoints["homelab"].items(), "Unexpected object storage endpoint")
+    else:
+        require(not existing, "Missing object storage endpoint")
+        api("config/s3", "POST", {**s3, "secret-key": secret})
+    if not existing:
+        reuse = ("--reuse-datastore", "true", "--overwrite-in-use", "true") if mode == "recover-fenced" else ()
+        run("proxmox-backup-manager", "datastore", "create", "homelab", path, "--backend", BACKEND,
+            "--gc-schedule", "sun 13:00", *reuse, timeout=300)
+    require(api("admin/datastore/homelab/status")["total"] > 0, "Unavailable datastore")
+    jobs = {job["id"]: job for job in api("config/verify")}
+    if "homelab" not in jobs:
+        run("proxmox-backup-manager", "verify-job", "create", "homelab", "--store", "homelab",
+            "--schedule", "sat 13:00")
+    else:
+        require(jobs["homelab"]["store"] == "homelab" and jobs["homelab"].get("schedule"),
+                "Unexpected verification job")
+    return {"ready": True}
+
+
+def writer(api, request):
+    node = request["node"]
+    require(re.fullmatch("[a-z][a-z0-9-]{0,62}", node), "Invalid backup namespace")
+    namespace = "admin/datastore/homelab/namespace"
+    role = "DatastoreBackup"
+    token = "root@pam!" + node
+    endpoint = "access/users/root@pam/token"
+    current = {x["tokenid"]: x for x in api(endpoint)}.get(token)
+    if request["action"] == "issue":
+        reservation = request["reservation"]
+        require(re.fullmatch("homelab-[a-z0-9]{26}", reservation), "Missing backup login reservation")
+        if current:
+            require(current.get("comment") == reservation, "Unaccounted backup token")
+            api(endpoint + "/" + node, "DELETE")
+        return api(endpoint + "/" + node, "POST", {"comment": reservation})
+    require(request["action"] == "grant" and current, "Missing backup token")
+    if node not in {item["ns"] for item in api(namespace)}:
+        api(namespace, "POST", {"name": node})
+    path = "/datastore/homelab/" + node
+    grants = [g for g in api("access/acl") if g["ugid"] == token]
+    if not grants:
+        api("access/acl", "PUT", {"path": path, "role": role, "auth-id": token})
+        grants = [g for g in api("access/acl") if g["ugid"] == token]
+    require(len(grants) == 1 and grants[0]["path"] == path and grants[0]["roleid"] == role,
+            "Expected a single namespace grant")
+    return {"namespace": node, "empty": not api("admin/datastore/homelab/snapshots?ns=" + node)}
+
+
+def main(request):
+    os.umask(0o077)
+    dashboard = Dashboard("backup")
+    dashboard.admin(request["password"])
+    action = datastore if request["action"] == "prepare" else writer
+    return action(dashboard.api, request)
+
+
+if __name__ == "__main__":
+    json.dump(main(json.load(sys.stdin)), sys.stdout)

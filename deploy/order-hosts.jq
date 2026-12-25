@@ -9,7 +9,8 @@ $desired[0] as $d | .hosts as $hosts |
   sort_by($d[.].canary_order) | first) as $first |
 if ($stopped | length) > 0 and $d[$owners[0] // ""].initialize_backup
   then error("A moved probe must restore its backup")
-elif any($hosts | to_entries[]; .key as $k | .value.backup and ($owners + $stopped | index($k)) == null)
+elif any($hosts | to_entries[]; .key as $k | .value.backup and (.value.backup.kind? // "probe") != "vm" and
+  ($owners + $stopped | index($k)) == null)
   then error("Declare the previous probe as probe-stopped")
 elif ($stopped | length) > 0 and (($stopped + $owners) - $ready | length) > 0
   then error("Both sides of a probe move must be enrolled")

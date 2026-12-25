@@ -143,6 +143,10 @@
         state: "{{ 'restarted' if installed.changed else 'started' }}"
         enabled: true
 
+    - name: Prepare the private backup bridge without any Drive credentials
+      ansible.builtin.include_tasks: bridge.yml
+      when: inventory_hostname == 'backup' and lookup('env', 'LAB_VM_BACKUP') == 'true'
+
     - name: Wait for the private listener
       ansible.builtin.wait_for:
         host: 127.0.0.1

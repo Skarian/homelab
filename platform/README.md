@@ -81,3 +81,45 @@ Enrollment dispatches run the full fleet. A push reaching a joined host
 before that dispatch also includes management. Ordinary workload changes
 skip registration. After restarting a stopped dashboard, run a full Deploy.
 Retire decommissioned remotes explicitly after fencing the old host.
+
+## Encrypted VM backups
+
+Keep `LAB_VM_BACKUP` unset until the backup VM has a trusted private
+`https://backup.<domain>` endpoint on port 443, the recovery vault writer
+is available, and all former sample probe writers have retired. This switch
+is independent of PDM. A full Deploy installs a non-root rclone service
+inside PBS and attaches the same datastore to each selected host in its own
+namespace. Scoped workload pushes leave existing backup timers running.
+
+The backup VM alone receives the `[gdrive]` configuration. It needs a
+dedicated OAuth client, `drive.file` scope and a refresh token. The
+console login's stable 1Password item ID names the remote directory. The
+S3 endpoint listens on loopback, uses TLS and requires authentication.
+PBS stores its bounded cache on a dedicated 64 GiB volume. This appliance
+is the exception to the single-disk workload layout.
+
+1. On an authorized first setup, enable `LAB_VM_BACKUP` and run Deploy
+   with `backup_setup=initialize` once. A regular deployment verifies the
+   existing store. It refuses a missing or unrelated directory.
+2. Check the encrypted backup jobs on each node using the
+   [timer and recovery procedure](../backups/vm/README.md). The first
+   deployment registers a reporting deadline for hosts with workloads.
+   Backup success needs a new encrypted point on every workload. Templates
+   and the two declared platform VMs are excluded.
+3. PBS verifies on Saturday and garbage collects on Sunday at 13:00 in the
+   server's time zone. No snapshot pruning policy is enabled. Review Drive
+   usage including trash before selecting a retention policy. Never purge
+   unrelated files or empty the entire account's trash.
+
+For a rebuild, leave the old server off and prevent it from restarting.
+Confirm no earlier instance can write. Preserve the console login and every
+`Proxmox backup key <host>` item. After the new VM, address and trusted
+certificate are in place, run Deploy with `backup_setup=recover-fenced`.
+This is the only mode allowed to override an existing datastore writer
+marker. A fresh PBS issues new token values with the same per-host identities.
+Verify the old snapshots and boot a disconnected restore before retiring
+the previous VM. Missing recovery keys stop setup for nonempty namespaces.
+
+The private platform CI fixture uses a completely local object directory,
+temporary vault entries and a pinned test certificate over an SSH tunnel.
+It does not exercise OAuth, public certificate renewal or the tailnet.

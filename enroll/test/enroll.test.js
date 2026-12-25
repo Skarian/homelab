@@ -397,6 +397,32 @@ async function statusPage() {
   return page.text()
 }
 
+test('only a whole-VM report can satisfy the VM deadline and redeploy preserves its evidence', async () => {
+  const nonce = nonceOf(await (await claim()).text())
+  await keys(nonce)
+  await call('POST', '/enroll/joined', nonce, { node_id: 'n1' })
+  const verify = backups => deploy('POST', '/verified/enroll-test', { commit: 'c1', backups })
+  const report = async (scope, result) => {
+    const material = new TextEncoder().encode(`${env.DEPLOY_TOKEN}:${scope}:enroll-test:1`)
+    const token = new Uint8Array(await crypto.subtle.digest('SHA-256', material)).toHex()
+    return exports.default.fetch('https://enroll.test/backup/enroll-test', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: result,
+    })
+  }
+  await verify(true)
+  expect((await report('backup', 'success')).status).toBe(200)
+  await verify('vm')
+  expect(await statusPage()).toContain('Backup Pending')
+  expect((await report('backup', 'success')).status).toBe(401)
+  expect((await report('vm-backup', 'success')).status).toBe(200)
+  await verify('vm')
+  expect(await statusPage()).toContain('Backup Succeeded')
+  expect((await report('vm-backup', 'failed')).status).toBe(200)
+  expect(await statusPage()).toContain('Backup Failed')
+  await verify(false)
+  expect((await report('vm-backup', 'success')).status).toBe(401)
+})
+
 test('daily backup reports are scoped to one installation and preserve the last success', async () => {
   const nonce = nonceOf(await (await claim()).text())
   await keys(nonce)

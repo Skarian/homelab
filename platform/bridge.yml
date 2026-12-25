@@ -1,0 +1,63 @@
+---
+- name: Install the pinned S3 server
+  vars:
+    release: rclone-v1.76.1-linux-amd64
+  block:
+    - name: Fetch the matching Linux release
+      ansible.builtin.get_url:
+        url: "https://downloads.rclone.org/v1.76.1/{{ release }}.zip"
+        dest: "/var/cache/{{ release }}.zip"
+        checksum: sha256:76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31
+        mode: "0644"
+        timeout: 120
+
+    - name: Extract the verified binary
+      ansible.builtin.unarchive:
+        src: "/var/cache/{{ release }}.zip"
+        dest: /opt
+        include: ["{{ release }}/rclone"]
+        remote_src: true
+
+    - name: Use the verified version for the bridge
+      ansible.builtin.file:
+        src: "/opt/{{ release }}/rclone"
+        dest: /usr/local/bin/homelab-rclone
+        state: link
+      register: binary
+
+- name: Isolate the bridge from the PBS services
+  ansible.builtin.user:
+    name: homelab-bridge
+    home: /var/lib/homelab-bridge
+    create_home: false
+    shell: /usr/sbin/nologin
+    system: true
+
+- name: Allow only the bridge to refresh its OAuth access token
+  ansible.builtin.file:
+    path: /var/lib/homelab-bridge
+    owner: homelab-bridge
+    group: homelab-bridge
+    state: directory
+    mode: "0700"
+
+- name: Install the local API helper and startup check
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    mode: "0755"
+  loop: [dashboard.py, bridge.sh]
+  register: launcher
+
+- name: Install a loopback-only S3 service
+  ansible.builtin.copy:
+    src: homelab-bridge.service
+    dest: /etc/systemd/system/homelab-bridge.service
+    mode: "0644"
+  register: bridge_unit
+
+- name: Reload systemd after updating the bridge files
+  ansible.builtin.systemd_service:
+    name: homelab-bridge.service
+    daemon_reload: true
+  when: bridge_unit.changed or binary.changed or launcher.changed

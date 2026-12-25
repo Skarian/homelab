@@ -179,6 +179,15 @@ deploy_node() (
     check_access "$node" "$address" "$work"
   fi
   backups=false
+  if [[ ${LAB_VM_BACKUP:-} == true ]]; then
+    workload_count=$(ssh -n -F "$HOMELAB_SSH_CONFIG" "$node" \
+      "pvesh get /nodes/$node/qemu --output-format json" |
+      jq -er --slurpfile platform "$work/platform.json" '
+        ($platform[0] | [.[]]) as $reserved |
+        [.[] | select((.template // 0) == 0) |
+          select(.vmid as $id | ($reserved | index($id)) == null)] | length')
+    if (( workload_count )); then backups='"vm"'; fi
+  fi
   if [[ $role == probe ]]; then
     progress "Routing app.${TEST_HOST:-probe}.$domain to $node"
     publish_address "app.${TEST_HOST:-probe}.$domain" "$address"
@@ -200,10 +209,14 @@ deploy_node() (
 # An enrollment dispatch normally runs the full fleet. A push that reaches
 # a newly joined host first must also include its management VM.
 register=false
-if [[ ${LAB_PLATFORM:-} == true ]]; then
+if [[ ${LAB_PLATFORM:-} == true || ${LAB_VM_BACKUP:-} == true ]]; then
   register=$(jq -r --slurpfile declared "$desired" '
     any(.hosts | to_entries[]; .value.state == "joined" and .value.address and
       .value.generation == $declared[0][.key].generation)' "$work/records.json")
+fi
+if [[ ${LAB_VM_BACKUP:-} == true ]]; then
+  jq -e 'all(.[]; .guests.probe.app == null)' "$desired" >/dev/null ||
+    { echo 'Retire the sample probe before switching to VM-only backups' >&2; exit 1; }
 fi
 unaffected() {
   local previous targets
