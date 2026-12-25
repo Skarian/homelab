@@ -35,7 +35,7 @@ resource "proxmox_virtual_environment_vm" "workload" {
 
   cpu {
     cores = 1
-    type  = "host"
+    type  = "x86-64-v2-AES"
   }
 
   memory {
