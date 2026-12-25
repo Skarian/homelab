@@ -36,6 +36,7 @@ test_services() {
 }
 test_services
 for role in management backup; do
+  dashboard "$role" 'sudo apt-get update -qq -o APT::Update::Error-Mode=any'
   dashboard "$role" 'cat /proc/sys/kernel/random/boot_id' > "$workdir/$role.boot"
 done
 ANSIBLE_CONFIG="$repo/proxmox/ansible.cfg" ANSIBLE_SSH_ARGS="-F $workdir/platform/guest-ssh-config" \
