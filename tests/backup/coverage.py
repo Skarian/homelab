@@ -1,0 +1,91 @@
+from io import StringIO
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backups/vm"))
+import backup
+
+
+class Coverage(unittest.TestCase):
+    def test_missing_volume_boot_state_and_plaintext(self):
+        config = {"scsi0": "homelab:vm-100-disk-0,size=24G", "ide2": "local:cloudinit,media=cdrom",
+                  "efidisk0": "local:vm-100-disk-1", "tpmstate0": "local:vm-100-disk-2"}
+        names = backup.disks(config)
+        self.assertEqual(names, {f"drive-{n}.img.fidx" for n in ["scsi0", "efidisk0", "tpmstate0-backup"]})
+        files = [{"filename": n, "size": 512, "crypt-mode": "encrypt"} for n in names | {"qemu-server.conf.blob"}]
+        backup.check_files(files, names)
+        for item in files:
+            for invalid in ({"crypt-mode": "sign-only"}, {"size": 0}):
+                with self.assertRaisesRegex(RuntimeError, "Missing or unencrypted"):
+                    backup.check_files([dict(f, **invalid) if f == item else f for f in files], names)
+            with self.assertRaises(RuntimeError):
+                backup.check_files([f for f in files if f != item], names)
+
+    def test_excluded_disks_do_not_look_protected(self):
+        for config in ({"virtio1": "homelab:vm-100-disk-1,backup=0"}, {"scsi1": "/dev/disk/by-id/test"},
+                       {"unused0": "homelab:vm-100-disk-1"}):
+            with self.assertRaises((RuntimeError, ValueError)):
+                backup.disks(dict(config, scsi0="homelab:vm-100-disk-0"))
+
+    @patch("backup.get")
+    def test_stopped_workload_is_included(self, get):
+        get.return_value = [{"vmid": 1, "status": "stopped"}, {"vmid": 2, "template": 1},
+                            {"vmid": 3, "tags": "terraform;homelab-platform"}, {"vmid": 4}]
+        self.assertEqual(backup.workloads("/nodes/first", [3]), {1, 4})
+        with self.assertRaisesRegex(RuntimeError, "Unrecognized platform"):
+            backup.workloads("/nodes/first", [])
+
+    @patch("backup.get")
+    @patch("backup.subprocess.check_output", return_value=b'{"fingerprint":"actual"}')
+    def test_repository_identity_matches_escrow(self, show, get):
+        get.return_value = {"type": "pbs", "namespace": "first", "encryption-key": "actual", "server": "pbs",
+                            "username": "trial@pbs!first", "datastore": "test"}
+        self.assertEqual(backup.repository("test", "first", "actual")[1], "actual")
+        with self.assertRaisesRegex(RuntimeError, "fingerprint"):
+            backup.repository("test", "first", "expected")
+        with self.assertRaisesRegex(RuntimeError, "namespace"):
+            backup.repository("test", "second", "actual")
+
+    def test_reporting_requires_https_backup_path(self):
+        for url in ["http://test/backup/first", "https://test/alerts"]:
+            with self.assertRaisesRegex(RuntimeError, "Invalid backup"):
+                backup.report({"url": url}, "failed")
+
+    @patch("backup.subprocess.run")
+    @patch("backup.get")
+    def test_no_new_point_or_wrong_key(self, get, dump):
+        vm = {"scsi0": "local:disk", "digest": "original"}
+        point = {"volid": "store:backup/vm/105/test", "format": "pbs-vm", "vmid": 105, "encrypted": "old"}
+        for old in ([point], []):
+            get.side_effect = [vm, old, [point]]
+            with self.assertRaisesRegex(RuntimeError, "Expected one|Unexpected backup key"):
+                backup.backup("/nodes/first", "store", "first", {}, "key", 105)
+        self.assertEqual(dump.call_count, 2)
+
+    @patch("backup.report")
+    @patch("backup.backup")
+    @patch("backup.workloads")
+    @patch("backup.repository", return_value=({}, "key"))
+    def test_one_failure_reports_once_and_later_guests_run(self, repo, workloads, run, report):
+        config = {"storage": "store", "namespace": "first", "recovery_fingerprint": "key", "report": {"url": "test"}}
+        workloads.return_value = {100, 101}
+        run.side_effect = [subprocess.CalledProcessError(1, "vzdump"), None]
+        with self.assertRaises(RuntimeError), patch("sys.stderr", new_callable=StringIO) as errors:
+            backup.main(config)
+        self.assertIn("VM 100 backup failed", errors.getvalue())
+        self.assertEqual([c.args[-1] for c in run.call_args_list], [100, 101])
+        report.assert_called_once_with(config["report"], "failed")
+        run.side_effect = None
+        workloads.side_effect = [{100, 101}, {101}]
+        with self.assertRaisesRegex(RuntimeError, "Workloads changed"):
+            backup.main(config)
+        workloads.side_effect = None
+        backup.main(config)
+        self.assertEqual([c.args[-1] for c in report.call_args_list], ["failed", "failed", "success"])
+
+
+if __name__ == "__main__":
+    unittest.main()
