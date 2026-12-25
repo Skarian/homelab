@@ -140,6 +140,9 @@ jobs:
       - name: Collect Proxmox diagnostics on failure
         if: failure()
         run: |
+          df -h "$RUNNER_TEMP" "$HOME"
+          lscpu | grep -E 'Model name|Hypervisor|Virtualization|Vendor ID' || true
+          sudo journalctl -k -b -p warning --no-pager | grep -Ei 'kvm|vmx|I/O error|oom|disk full' | tail -20 || true
           command -v proxbase >/dev/null || exit 0
           for dir in "$RUNNER_TEMP"/homelab-*; do
             [[ -s "$dir/guests.tsv" ]] || continue
