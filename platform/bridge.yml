@@ -41,12 +41,11 @@
     state: directory
     mode: "0700"
 
-- name: Install the local API helper and startup check
+- name: Install the bridge startup check
   ansible.builtin.copy:
-    src: "{{ item }}"
-    dest: "/usr/local/sbin/{{ item }}"
+    src: bridge.sh
+    dest: /usr/local/sbin/bridge.sh
     mode: "0755"
-  loop: [dashboard.py, bridge.sh]
   register: launcher
 
 - name: Install a loopback-only S3 service
