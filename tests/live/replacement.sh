@@ -112,6 +112,9 @@ replace_test_host() {
   expect_old_nic_refused
   progress "Replay refused. Authorizing generation 2 on a blank disk with a new NIC"
   jq '.vars.HOSTS |= (fromjson | .[].generation=2 | .[].replace_generation=1 | tojson)' "$work/wrangler.json" > "$work/reinstall.json"
+  trial_login 2
+  jq --slurpfile login "$RECOVERY_HASHES" '.ROOT_HASHES=($login[0] | tojson)' "$work/secrets.json" > "$work/next.json"
+  mv "$work/next.json" "$work/secrets.json"
   publish "$work/reinstall.json"
   boot_test_host 2
   expect_old_nic_refused
@@ -126,11 +129,16 @@ replace_test_host() {
     -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$work/known_hosts" -p 2221 root@127.0.0.1)
   "${lan[@]}" 'systemctl is-active --quiet tailscaled && systemctl stop tailscaled'
   "${lan[@]}" 'test "$(systemctl is-active tailscaled)" = inactive && hostname -s' | grep -Fx "$TEST_HOST"
+  local expected
+  expected=$(jq -er --arg node "$TEST_HOST" '.[$node].hash' "$RECOVERY_HASHES" | sha256sum)
+  [[ $("${lan[@]}" 'getent shadow root | cut -d: -f2 | sha256sum') == "$expected" ]]
   progress "Checking local Proxmox HTTPS with Tailscale stopped on $TEST_HOST"
   jq -er .ca "$work/replacement.json" > "$work/pve-ca.pem"
   curl -fsS --max-time 15 --noproxy '*' --cacert "$work/pve-ca.pem" \
     --connect-to "$TEST_HOST.$DOMAIN:8006:127.0.0.1:18006" "https://$TEST_HOST.$DOMAIN:8006/api2/json/access/domains" |
     jq -e 'any(.data[]; .realm == "pam")'
+  "${lan[@]}" 'cat > /run/check-recovery.py' < tests/installer/recovery.py
+  "${lan[@]}" "python3 /run/check-recovery.py $TEST_HOST.$DOMAIN" < "$work/root-2"
 }
 
 verify_test_guest() {
