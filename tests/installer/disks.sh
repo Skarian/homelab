@@ -37,13 +37,27 @@ add sdd 256
 printf X | dd of=drives/sdd bs=1 seek=$((256*512-1)) conv=notrunc status=none
 add sde 320
 truncate -s 1024 drives/sde
+add sdf 384
+echo 1 > pci/sdf/removable
+add sdg 448
+echo 1 > pci/sdg/ro
+add sdh 256
+echo ID_PART_TABLE_TYPE=gpt > pci/sdh/properties
+add sdi 256
+mv pci/sdi pci/usb1
+ln -sfn ../pci/usb1 block/sdi
 refuse
 add nvme1n1 1024
 add nvme0n1 512
+echo ID_SERIAL=system > pci/nvme0n1/properties
 add sdz 512
 initial=$(sh select)
 [[ $initial == 'nvme0n1 512 '* ]]
 [[ $(sh select '' "$initial") == "$initial" ]]
+fingerprint=${initial##* }
+[[ $fingerprint =~ ^[a-f0-9]{64}$ ]]
+[[ $(sh select '' '' "$fingerprint") == "$initial" ]]
+refuse '' '' unknown
 echo 16 > pci/nvme0n1/diskseq
 refuse '' "$initial"
 echo 15 > pci/nvme0n1/diskseq
@@ -61,6 +75,12 @@ EOF
 reinstall=$(sh select "$id")
 [[ $reinstall == 'nvme1n1 1024 '* ]]
 [[ $(sh select "$id" "$reinstall") == "$reinstall" ]]
+cp pci/nvme1n1/layout pci/nvme0n1/layout
+[[ $(sh select '' '' "$fingerprint") == 'nvme0n1 512 '* ]]
+echo ID_SERIAL=system > pci/sdz/properties
+refuse '' '' "$fingerprint"
+echo disk > pci/nvme0n1/layout
+echo ID_SERIAL=other > pci/sdz/properties
 cp pci/nvme1n1/layout pci/sdz/layout
 refuse "$id"
 echo disk > pci/sdz/layout

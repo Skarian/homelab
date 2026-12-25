@@ -52,7 +52,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 ovmf socat
+          sudo apt-get install -y qemu-system-x86 ovmf socat fdisk
 
       - run: npm ci
         working-directory: enroll

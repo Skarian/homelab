@@ -9,8 +9,8 @@ const call = (method, path, token, body) => exports.default.fetch(`http://enroll
 })
 const deploy = (method, path, body) => call(method, path, 'deploy-test-token', body)
 const a = '52:54:ab:cd:ef:11', b = '52:54:ab:cd:ef:22', c = '52:54:ab:cd:ef:33'
-const answer = (mac = a, token = 'usb-test-token', dmi = {}) => call('POST', '/answer', token, {
-  $schema: { version: '1.0' }, dmi, network_interfaces: mac ? [{ link: 'enp1s0', mac }] : [],
+const answer = (mac = a, token = 'usb-test-token', dmi = {}, install_disk = 'a'.repeat(64)) => call('POST', '/answer', token, {
+  $schema: { version: '1.0' }, dmi, install_disk, network_interfaces: mac ? [{ link: 'enp1s0', mac }] : [],
 })
 const declare = hosts => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
   instance => { instance.env.HOSTS = JSON.stringify(hosts) })
@@ -180,6 +180,18 @@ test('an existing or retired machine never takes a new pending name', async () =
   const records = (await (await deploy('GET', '/hosts')).json()).hosts
   expect(records.second.macs).toEqual([b])
   expect(records.third.macs).toEqual([c])
+})
+
+test('a generation interrupted before registration cannot switch to another disk', async () => {
+  await claim()
+  await declare({ 'enroll-test': { generation: 2 } })
+  expect(await (await ready()).text()).toBe('reinstall')
+  await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), store => store.kv.delete('code'))
+  const grant = await (await authorize(new TOTP({ secret: seed }).generate())).json()
+  expect(grant.retry_disk).toBe('a'.repeat(64))
+  expect((await answer(a, grant.token, {}, null)).status).toBe(422)
+  expect((await answer(a, grant.token, {}, 'b'.repeat(64))).status).toBe(409)
+  expect((await answer(a, grant.token)).status).toBe(200)
 })
 
 test('only an authorized reinstall of the same machine gets the previous OS partition', async () => {

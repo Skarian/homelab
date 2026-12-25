@@ -163,6 +163,10 @@ repository still stops initialization. Omit the flag for restores and moves.
   requires that partition and the original Proxmox layout. A missing or duplicated
   target, extra partition, device change or write during confirmation stops the install.
   A machine enrolled without a recorded partition needs a blank disk.
+- If the first boot never registered, bump the generation. The retry must match
+  the confirmed disk's hardware identity and capacity. It accepts a blank disk
+  or the expected installer layout. Missing or duplicate identifiers stop the retry.
+  Use current media. Earlier installers cannot send the disk confirmation.
 - Omit `network` for automatic installer networking. The [ISO test](https://github.com/Skarian/homelab/actions/runs/49431011496/job/152155846575)
   found `iface vmbr0 inet static` after DHCP installation. First boot now switches
   the bridge to DHCP and updates the local hostname when the lease changes.

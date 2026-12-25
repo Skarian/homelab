@@ -58,9 +58,10 @@ while :; do
     *) report 'Authorization failed'; exit 1;;
   esac
   partition=$(json -er '.os_partition // ""' "$reply")
-  if [ -n "$partition" ]; then
-    selection=$(/usr/bin/select-disk "$partition") || selection=
-    [ -n "$selection" ] || { report 'Recorded system partition missing or ambiguous'; exit 1; }
+  retry=$(json -er '.retry_disk // ""' "$reply")
+  if [ -n "$partition$retry" ]; then
+    selection=$(/usr/bin/select-disk "$partition" '' "$retry") || selection=
+    [ -n "$selection" ] || { report 'Recorded system disk missing, changed or ambiguous'; exit 1; }
   elif [ -n "$blank" ]; then
     selection=$blank
   else
@@ -72,11 +73,13 @@ while :; do
   host=$(json -er '"Host \(.name), generation \(.generation)"' "$reply")
   report "$host"
   report "$target"
+  report 'All data on this disk, including local VMs, will be erased.'
   report 'Type erase to install or Enter to cancel'
   IFS= read -r confirmation <&3 || { report 'Console input closed'; exit 1; }
   [ "$confirmation" = erase ] || { report 'Cancelled'; exit 1; }
-  [ "$selection" = "$(/usr/bin/select-disk "$partition" "$selection")" ] &&
+  [ "$selection" = "$(/usr/bin/select-disk "$partition" "$selection" "$retry")" ] &&
     [ "$target" = "$(identity)" ] || { report 'Disk changed'; exit 1; }
+  interfaces=$(printf %s "$interfaces" | json -c --arg disk "${selection##* }" '.install_disk=$disk')
   grant=$(json -er .token "$reply")
   status=$(request answer "$grant") || status=000
   unset grant
