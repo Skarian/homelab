@@ -107,6 +107,7 @@ if TF_VAR_guests='{"oversize":{"memory_mb":16384,"os_disk_gb":256}}' \
     "$repo/deploy/node.sh" > "$workdir/oversize.log" 2>&1; then exit 1; fi
 grep 'Insufficient capacity.*bytes of RAM.*bytes on local-lvm' "$workdir/oversize.log" ||
   { tail -30 "$workdir/oversize.log"; exit 1; }
+if node qm config 9001 >/dev/null 2>&1; then echo 'Refused plan still built a template' >&2; exit 1; fi
 terraform -chdir="$TF_DIR" state list > "$workdir/still-empty"
 test ! -s "$workdir/still-empty"
 tokens_gone

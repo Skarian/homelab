@@ -12,6 +12,7 @@ from urllib.parse import quote, urlsplit
 MiB = 1024**2
 GiB = 1024**3
 HOST_MEMORY = 2 * GiB
+PINNED_TEMPLATES = {9001, 9002}
 
 
 def require(condition, message):
@@ -227,7 +228,7 @@ def assess(edits, node, get, preparing=False):
     # Both pinned cloud disks fit in 4 GiB. Include their cloud-init drives too.
     # Preparation boots one temporary guest at a time, before any new workloads.
     sources = {c["vm_id"] for e in edits if "create" in e["actions"] for c in e["after"].get("clone") or []}
-    templates = sources.intersection({9001, 9002}) if preparing else set()
+    templates = sources & PINNED_TEMPLATES if preparing else set()
     if templates:
         storage = os.environ.get("PVE_VM_STORAGE") or "local-lvm"
         demands[storage] += 0
