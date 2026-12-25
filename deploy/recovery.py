@@ -26,13 +26,14 @@ def find(vault, title):
     matches = [item for item in items if item["title"] == title]
     if not matches:
         return None
-    require(len(matches) == 1 and matches[0]["state"] == "ACTIVE")
+    # Fetch by ID without --include-archive below, even when list omits the active state.
+    require(len(matches) == 1 and matches[0].get("state", "ACTIVE") == "ACTIVE")
     return matches[0]["id"]
 
 
 def password(item, vault, title, item_id):
     require(item["id"] == item_id and item["vault"]["id"] == vault and item["title"] == title
-            and item["category"] == "LOGIN" and item["state"] == "ACTIVE")
+            and item["category"] == "LOGIN" and item.get("state", "ACTIVE") == "ACTIVE")
     login = {field["id"]: field.get("value") for field in item["fields"]}
     require(login["username"] == "root" and re.fullmatch(r"[a-zA-Z0-9]{32}", login["password"]))
     return login["password"]

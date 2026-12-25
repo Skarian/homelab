@@ -407,6 +407,9 @@ SH
     grep -Fx deployed rollout
   }
   current=$(jq -n --arg rev "$PUSH_BASE" '{worker_commit:$rev}')
+  jq '.first.generation=3' "$RECOVERY_HASHES" > mismatched.json
+  if RECOVERY_HASHES=$tmp/mismatched.json GITHUB_EVENT_NAME=workflow_dispatch bash deploy/run.sh > rollout 2>&1; then exit 1; fi
+  grep -F 'Check recovery login generations' rollout
   check_worker "$current" "Keeping enrollment Worker"
   mkdir -p terraform/hosts
   echo 'locals { name = "delphi" }' > terraform/hosts/first.tf

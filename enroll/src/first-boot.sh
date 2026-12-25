@@ -8,7 +8,7 @@ PermitRootLogin prohibit-password
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 SSH
-sshd -t
+sshd -t || { rm -f /etc/ssh/sshd_config.d/00-homelab.conf; exit 1; }
 policy=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
 echo "$policy" | grep -Eq '^permitrootlogin (without-password|prohibit-password)$'
 echo "$policy" | grep -qx 'passwordauthentication no'

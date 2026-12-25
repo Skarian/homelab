@@ -129,6 +129,9 @@ replace_test_host() {
     -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$work/known_hosts" -p 2221 root@127.0.0.1)
   "${lan[@]}" 'systemctl is-active --quiet tailscaled && systemctl stop tailscaled'
   "${lan[@]}" 'test "$(systemctl is-active tailscaled)" = inactive && hostname -s' | grep -Fx "$TEST_HOST"
+  local expected
+  expected=$(jq -er --arg node "$TEST_HOST" '.[$node].hash' "$RECOVERY_HASHES" | sha256sum)
+  [[ $("${lan[@]}" 'getent shadow root | cut -d: -f2 | sha256sum') == "$expected" ]]
   progress "Checking local Proxmox HTTPS with Tailscale stopped on $TEST_HOST"
   jq -er .ca "$work/replacement.json" > "$work/pve-ca.pem"
   curl -fsS --max-time 15 --noproxy '*' --cacert "$work/pve-ca.pem" \

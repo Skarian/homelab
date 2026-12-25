@@ -34,7 +34,7 @@ elif args[1] == "create":
         sys.exit("secret error text")
     print(json.dumps(item))
 elif args[1] == "get":
-    assert "--reveal" in args
+    assert "--reveal" in args and "--include-archive" not in args
     item = next(i for i in data if i["id"] == args[2])
     if mode == "different":
         item["fields"][1]["value"] = "B"*32
@@ -75,6 +75,10 @@ class Recovery(unittest.TestCase):
     def test_lost_create_reply_reuses_login(self):
         self.issue(mode="interrupted", success=False)
         initial = self.issue()
+        self.assertEqual(self.issue(), initial)
+        item, = json.loads(self.db.read_text())
+        del item["state"]
+        self.db.write_text(json.dumps([item]))
         self.assertEqual(self.issue(), initial)
         self.assertRegex(initial["first"]["hash"], r"^\$6\$a{16}\$[./A-Za-z0-9]{86}$")
         newer = self.issue({"first": {"generation": 2}, "second": {"generation": 1}})

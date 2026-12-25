@@ -15,6 +15,7 @@ worker() {
   local roots
   roots=$(openssl passwd -6 -stdin < "$work/root-$generation" |
     jq -Rc --argjson generation "$generation" '{"enroll-test": {generation: $generation, hash: .}}')
+  jq -r '.["enroll-test"].hash' <<<"$roots" | sha256sum > "$work/verifier-$generation"
   echo "::add-mask::$(jq -r '.["enroll-test"].hash' <<<"$roots")"
   port=$((8785 + 2 * generation))
   npx wrangler dev --ip 127.0.0.1 --port "$port" --inspector-port "$((9229 + generation))" \
@@ -144,6 +145,7 @@ on() {
 }
 vm=$work/enroll-test
 check_recovery() {
+  on 2221 "$vm/known_hosts" 'getent shadow root | cut -d: -f2 | sha256sum' | cmp - "$work/verifier-$1"
   on 2221 "$vm/known_hosts" 'cat > /run/check-recovery.py' < ../tests/installer/recovery.py
   on 2221 "$vm/known_hosts" python3 /run/check-recovery.py enroll-test.lab.test < "$work/root-$1"
 }
