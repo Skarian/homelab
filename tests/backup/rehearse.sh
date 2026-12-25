@@ -13,6 +13,7 @@ if [[ -n $prefix ]]; then
   root=gdrive:$prefix
   export RCLONE_DRIVE_USE_TRASH=false
   if [[ $phase == seed ]]; then
+    echo 'Deletes in this disposable prefix bypass Drive trash'
     rclone about gdrive: --json | jq -e '.free > 1073741824' >/dev/null
     printf %s "$prefix" | rclone rcat "$root/owner" --immutable
   fi
@@ -79,7 +80,7 @@ interrupt_backup() {
     proxmox-backup-client backup drive-scsi0.img:/tmp/disk --backup-type vm --backup-id 101 \
     --ns first --keyfile key --rate 2MiB --backup-time "$(date -u -d 2025-01-01 +%s)" &
   pid=$!
-  until proxmox-backup-manager task list --output-format json | jq -e 'any(.worker_type == "backup")' >/dev/null; do
+  until rclone size "$root/rehearsal" --json | jq -e '.bytes >= 4194304' >/dev/null; do
     kill -0 "$pid"
     sleep 1
   done
@@ -128,7 +129,9 @@ proxmox-backup-manager s3 endpoint create fixture --access-key fixture --secret-
   --endpoint 127.0.0.1 --port 9443 --path-style true --region us-east-1 --fingerprint "$(fingerprint /tmp/s3.pem)"
 reuse=()
 if [[ $phase == recover ]]; then reuse=(--reuse-datastore true --overwrite-in-use true); fi
-proxmox-backup-manager datastore create rehearsal /srv/cache --backend type=s3,client=fixture,bucket=rehearsal "${reuse[@]}"
+cutoff_minutes=1
+proxmox-backup-manager datastore create rehearsal /srv/cache --backend type=s3,client=fixture,bucket=rehearsal \
+  --tuning "gc-atime-cutoff=$cutoff_minutes" "${reuse[@]}"
 umask 077
 issue coordinator DatastoreAdmin
 for node in first second; do
@@ -142,6 +145,8 @@ if [[ $phase == seed ]]; then
     echo "name: $node" > /tmp/vm.conf
     if [[ $node == first ]]; then interrupt_backup; fi
     backup 2025-01-01
+    dd if=/dev/urandom of=/tmp/disk bs=1M count=4 seek=0 conv=notrunc status=none
+    backup 2025-01-02
     measure "$node initial"
     baseline=$bytes
     backup 2025-02-01
@@ -161,13 +166,18 @@ if [[ $phase == seed ]]; then
   refuse second restore vm/101/2025-01-01T00:00:00Z qemu-server.conf - --ns first --keyfile key
   refuse first snapshot forget vm/101/2025-01-01T00:00:00Z --ns first
   cold_gc
+  before=$bytes
+  eligible=$((SECONDS + cutoff_minutes * 60 + 1))
   for node in first second; do
     client coordinator prune vm/101 --ns "$node" --keep-daily 3 --keep-weekly 1 --keep-monthly 1
     points "$node" "$node" > "$node.points"
     printf 'vm/101/2025-%sT00:00:00Z\n' 02-01 03-01 03-12 03-13 03-14 | cmp - "$node.points"
   done
+  if (( SECONDS < eligible )); then sleep "$((eligible - SECONDS))"; fi
   cold_gc
   measure 'Pruned'
+  echo "Reclaimed $((before - bytes)) bytes"
+  (( before - bytes >= 2 * 4 * 1024 * 1024 ))
 else
   for node in first second; do
     points "$node" "$node" | cmp - "$node.points"
@@ -185,5 +195,9 @@ else
   measure 'Cold recovery'
 fi
 proxmox-backup-manager verify rehearsal --ignore-verified false
+if [[ -n $prefix ]]; then
+  rclone lsf -R --files-only "$root/rehearsal" | sort | uniq -d > /tmp/duplicates
+  [[ ! -s /tmp/duplicates ]] || { echo 'Duplicate keys in the Drive datastore' >&2; exit 1; }
+fi
 kill "$monitor"
 echo "$phase sampled peak PBS cache $(cat /tmp/peak) bytes"

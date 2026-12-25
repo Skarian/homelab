@@ -47,3 +47,6 @@ jobs:
           RCLONE_DRIVE_CONFIG: op://${{ env.VAULT }}/backup/rclone-config
       - name: Measure storage growth and prove recovery without the first cache
         run: bash tests/backup/run.sh drive
+      - name: Stop remaining writers and remove only this run's marked test directory
+        if: always() && env.PBS_TRIAL != ''
+        run: bash tests/backup/run.sh clean

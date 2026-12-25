@@ -5,29 +5,44 @@ image=homelab-pbs-trial:4.2.16
 network=none
 prefix=
 config=
-if [[ ${1:-} == drive ]]; then
+mode=${1:-local}
+if [[ $mode == drive || $mode == clean ]]; then
   [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REF == refs/heads/main && -n ${RCLONE_DRIVE_CONFIG:-} ]]
   network=bridge
   config=$RCLONE_DRIVE_CONFIG
-  prefix="homelab-pbs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 16)"
+  base=homelab-pbs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
+  if [[ $mode == drive ]]; then
+    prefix=$base-$(openssl rand -hex 16)
+    echo "PBS_TRIAL=$prefix" >> "$GITHUB_ENV"
+  else
+    prefix=${PBS_TRIAL:?}
+    [[ $prefix =~ ^$base-[0-9a-f]{32}$ ]]
+  fi
   echo "Disposable path $prefix"
+elif [[ $mode != local ]]; then
+  exit 2
 fi
 unset RCLONE_DRIVE_CONFIG
 volume=$(docker volume create)
 phase() {
   printf %s "$config" | docker run --rm --init -i --network "$network" \
+    --label "homelab.pbs=$prefix" \
     --mount "type=volume,source=$volume,target=/fixture" --mount "type=bind,source=$PWD,target=/test,readonly" \
     --tmpfs /srv/cache:size=256m "$image" "$1" "$prefix"
 }
 cleanup() {
   local status=$?
-  if [[ -n $prefix ]] && ! phase clean; then
-    echo "Cleanup incomplete for disposable Drive path $prefix" >&2
-    if (( status == 0 )); then status=1; fi
-  fi
-  docker volume rm "$volume" >/dev/null || { if (( status == 0 )); then status=1; fi; }
+  if ! docker volume rm "$volume" >/dev/null && (( status == 0 )); then status=1; fi
   exit "$status"
 }
 trap cleanup EXIT
+if [[ $mode == clean ]]; then
+  running=$(docker ps -q --filter "label=homelab.pbs=$prefix")
+  while read -r id; do
+    if [[ -n $id ]]; then docker stop "$id"; fi
+  done <<< "$running"
+  phase clean
+  exit
+fi
 phase seed
 phase recover
