@@ -149,8 +149,19 @@ jobs:
           DISPATCH_TOKEN: op://${{ env.VAULT }}/github/actions-token
           RECOVERY_SSH_KEY: op://${{ env.VAULT }}/recovery/public-key
 
+      - name: Read the private monitoring settings
+        if: ${{ !inputs.live_test && !inputs.trial && vars.LAB_MONITORING == 'true' }}
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          OPERATIONS_TOKEN: op://${{ env.VAULT }}/monitoring/password
+          ALERT_TO: op://${{ env.VAULT }}/monitoring/email
+
       - name: Publish enrollment and deploy
         env:
+          LAB_MONITORING: ${{ vars.LAB_MONITORING }}
           PUSH_BASE: ${{ github.event.before }}
           TRIAL_PASS: ${{ matrix.pass }}
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}

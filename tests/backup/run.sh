@@ -6,7 +6,7 @@ network=none
 prefix=
 config=
 mode=${1:-local}
-if [[ $mode == drive || $mode == clean ]]; then
+if [[ $mode == drive || $mode == clean || $mode == retry ]]; then
   [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REF == refs/heads/main && -n ${RCLONE_DRIVE_CONFIG:-} ]]
   network=bridge
   config=$RCLONE_DRIVE_CONFIG
@@ -14,6 +14,10 @@ if [[ $mode == drive || $mode == clean ]]; then
   if [[ $mode == drive ]]; then
     prefix=$base-$(openssl rand -hex 16)
     echo "PBS_TRIAL=$prefix" >> "$GITHUB_ENV"
+  elif [[ $mode == retry ]]; then
+    prefix=${PBS_PREVIOUS:?}
+    [[ $prefix =~ ^homelab-pbs-[0-9]+-[0-9]+-[0-9a-f]{32}$ ]]
+    mode=clean
   else
     prefix=${PBS_TRIAL:?}
     [[ $prefix =~ ^$base-[0-9a-f]{32}$ ]]
@@ -44,5 +48,6 @@ if [[ $mode == clean ]]; then
   phase clean
   exit
 fi
+if [[ $mode == local ]]; then phase check-cleanup; fi
 phase seed
 phase recover
