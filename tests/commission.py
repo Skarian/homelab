@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from recovery import CLI, VAULT
 
@@ -16,6 +16,22 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("dashboard", ROOT / "platform/dashboard.py")
 dashboard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dashboard)
+
+
+class NativeAPI(unittest.TestCase):
+    @patch.object(dashboard.socket, "gethostname", return_value="backup")
+    def test_native_get_queries_do_not_select_the_json_parser(self, _):
+        client = dashboard.Dashboard("backup")
+        client.headers = {"Cookie": "test"}
+        conn = Mock()
+        client.connect = lambda: conn
+        conn.getresponse.return_value.status = 200
+        conn.getresponse.return_value.read.return_value = b'{"data":[]}'
+        path = "admin/datastore/homelab/snapshots?ns=second"
+        client.api("access/acl", "PUT", {"path": "/"})
+        self.assertEqual(conn.request.call_args.kwargs["headers"]["Content-Type"], "application/json")
+        client.api(path)
+        conn.request.assert_called_with("GET", "/api2/json/" + path, body=None, headers={"Cookie": "test"})
 
 
 class Commission(unittest.TestCase):
