@@ -23,7 +23,7 @@ console_wait() {
     output=$(tail -c "+${3:-1}" "$serial" | grep -aF 'iso-test:' || true)
     [[ $output != *"iso-test:$expected"* ]] || return 0
     kill -0 "$pid"
-    if grep -Eq 'iso-test:(failed|Cancelled|Invalid or used code|Connection lost|Grant expired|Enter six digits)' <<< "$output" ||
+    if grep -Eq 'iso-test:(failed|Cancelled|Invalid or used code|Connection lost|Grant expired|Enter six digits|No blank internal disk|Recorded system disk|Install target changed|Disk changed)' <<< "$output" ||
        (( $(date +%s) - $(stat -c %Y "$serial") >= console_idle_seconds )); then
       echo "Console failed or stalled waiting for $expected" >&2
       echo "$output" >&2

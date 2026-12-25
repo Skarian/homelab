@@ -90,7 +90,7 @@ export class Store extends DurableObject {
 
   async answer(request, step) {
     const token = await sha256(bearer(request))
-    const { dmi, network_interfaces = [] } = await request.json()
+    const { dmi, network_interfaces = [], install_disk } = await request.json()
     const nonce = secret()
     const nonceHash = await sha256(nonce)
     if (!this.kv.get('open')) return text('enrollment closed until records are restored', 503)
@@ -102,21 +102,27 @@ export class Store extends DurableObject {
     const target = this.target(network_interfaces)
     if (target instanceof Response) return step === 'answer' ? target : text('no eligible install', 409)
     if (step !== 'answer' && this.kv.get('code')?.attempts >= maxAttempts) return locked()
-    if (step === 'ready') return text('ready')
     const { name, host, macs, record, matches } = target
+    const os_partition = matches.length ? record.os_partition ?? null : null
+    const retry_disk = matches.length && record.state === 'answered' ? record.install_disk ?? 'unknown' : null
+    if (step === 'ready') return text(os_partition || retry_disk ? 'reinstall' : 'ready')
     if (step === 'authorize') {
       const failure = this.checkCode(bearer(request))
       if (failure) return failure
-      this.kv.put('grant', { hash: nonceHash, name, generation: host.generation, macs, until: Date.now() + 10 * 60_000 })
-      return Response.json({ name, generation: host.generation, token: nonce }, { headers: { 'Cache-Control': 'no-store' } })
+      const preview = { name, generation: host.generation, os_partition, retry_disk }
+      this.kv.put('grant', { ...preview, hash: nonceHash, macs, until: Date.now() + 10 * 60_000 })
+      return Response.json({ ...preview, token: nonce }, { headers: { 'Cache-Control': 'no-store' } })
     }
-    if (grant.name !== name || grant.generation !== host.generation ||
+    if (typeof install_disk !== 'string' || !/^(?:unknown|[a-f0-9]{64})$/.test(install_disk))
+      return text('confirm the disk with current installation media', 422)
+    if (grant.name !== name || grant.generation !== host.generation || grant.os_partition !== os_partition ||
+        grant.retry_disk !== retry_disk || (retry_disk && (retry_disk === 'unknown' || install_disk !== retry_disk)) ||
         grant.macs.length !== macs.length || !grant.macs.every(mac => macs.includes(mac))) return text('install target changed', 409)
     this.kv.delete('grant')
     const retired_macs = record?.retired_macs ?? []
     if (record && !matches.length) retired_macs.push(...record.macs)
     if (record?.nonce) this.kv.delete(`nonce:${record.nonce}`)
-    this.kv.put(`host:${name}`, { name, macs, retired_macs, dmi, dhcp: !host.network, generation: host.generation, state: 'answered',
+    this.kv.put(`host:${name}`, { name, macs, retired_macs, dmi, install_disk, dhcp: !host.network, generation: host.generation, state: 'answered',
       nonce: nonceHash, last_seen: new Date().toISOString() })
     this.kv.put(`nonce:${nonceHash}`, name)
     console.log(`answered ${name} generation ${host.generation}`)
@@ -184,6 +190,12 @@ ordering = "network-online"
     if (step === 'keys') {
       if (record.node_id) return text('already joined Tailscale', 409)
       if (record.host_keys && record.host_keys !== body.host_keys) return text('host keys differ from the registered keys', 409)
+      if (body.os_partition != null) {
+        if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(body.os_partition)) return text('invalid OS partition', 422)
+        if (record.os_partition && record.os_partition !== body.os_partition) return text('OS partition changed', 409)
+        record.os_partition = body.os_partition
+        delete record.install_disk
+      }
       Object.assign(record, { host_keys: body.host_keys, ca: body.ca, disks: body.disks, state: record.state === 'answered' ? 'registered' : record.state })
       this.kv.put(`host:${name}`, record)
       console.log(name, 'registered')

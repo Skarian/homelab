@@ -45,8 +45,9 @@ curl() {
   case "$*" in
     */hosts) jq '{hosts:map_values(. + {address:"127.0.0.1",host_keys:"key",ca:"ca",state:(.state // "joined")})}' records.json.in ;;
     *dns_records\?type=CNAME*) echo "${aliases:-[]}" | jq '{success:true,result:.}' ;;
-    *dns_records\?*name=app.*) echo "${existing:-null}" | jq '{result:[.]}' ;;
-    *dns_records\?*) echo '{"result":[]}' ;;
+    *dns_records\?name.exact=app.*) echo "${existing:-null}" | jq '{success:true,result:[select(.) | {name:"app.probe.lab.test",type:"A"} + .]}' ;;
+    *dns_records\?name.exact=second.*) echo "${addresses:-[]}" | jq '{success:true,result:.}' ;;
+    *dns_records\?*) echo "${alias_destination:-[]}" | jq '{success:true,result:.}' ;;
     *dns_records*) echo "$*" >> dns; echo '{"success":true,"result":{"id":"fake"}}' ;;
     */verified/*) echo "$*" >> verified ;;
     */progress*) cat >> events ;;
@@ -183,6 +184,19 @@ dig() { echo 'app.probe.lab.test. 59 IN A 127.0.0.2'; }
 bash deploy/wait-dns.sh app.probe.lab.test 127.0.0.1 0
 
 echo '{"second":{"generation":1,"alias":"delphi","guests":{"web":{"app":"web"}}}}' > hosts.json
+for conflict in '[{"id":"manual","name":"second.lab.test","type":"A"}]' \
+  '[{"id":"v6","name":"second.lab.test","type":"AAAA"}]' \
+  '[{"id":"other","name":"second.lab.test","type":"CNAME"}]' \
+  '[{"id":"ours","name":"second.lab.test","type":"A","comment":"second.lab.test"},{"id":"second","type":"A"}]'; do
+  count=$(wc -l < dns)
+  if addresses=$conflict bash deploy/hosts.sh >conflict 2>&1; then exit 1; fi
+  grep -F 'Unrelated or conflicting DNS record for second.lab.test' conflict
+  test "$(wc -l < dns)" = "$count"
+done
+addresses='[{"id":"ours-a","name":"second.lab.test","type":"A","comment":"second.lab.test"},{"type":"TXT"}]' \
+  alias_destination='[{"id":"other","name":"delphi.lab.test","type":"A"}]' bash deploy/hosts.sh
+grep -F 'dns_records/ours-a -X PUT' dns | grep -F '"comment":"second.lab.test"'
+if grep -F 'delphi.lab.test' dns; then exit 1; fi
 bash deploy/hosts.sh
 grep -F 'dns_records -X POST' dns | grep -F 'delphi.lab.test'
 export aliases='[{"id":"ours","name":"delphi.lab.test","content":"second.lab.test","comment":"homelab-second","type":"CNAME"}]'
@@ -206,10 +220,11 @@ grep -F 'dns_records/ours -X DELETE' dns
 : > ssh.log
 aliases='[]' bash deploy/hosts.sh
 tail -1 ssh.log | grep -F 'second tailscale set --hostname=second'
-for bad in second 'bad.name' 'bad-' ''; do
+for bad in second 'bad.name' 'bad-' '' home backup enroll; do
   jq -n --arg a "$bad" '{second:{generation:1,alias:$a}}' > hosts.json
   if bash deploy/hosts.sh; then exit 1; fi
 done
+if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit 1; fi
 
 (
   unset -f git
