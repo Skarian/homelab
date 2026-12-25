@@ -269,6 +269,10 @@ no recovery-vault step.
 Keep management and backup separate from workload placement. See the
 [platform VM instructions](../platform/README.md) for their reserved names,
 resources, private listeners and how to exercise them on a disposable host.
+For the private dashboards, follow the [HTTPS setup](../platform/README.md#private-https)
+before enabling fleet registration or VM backups. Connect to Tailscale and
+open `https://home.<domain>` or `https://backup.<domain>`. Personal services
+own their own routes outside these names.
 
 Declare VMs in `terraform/hosts/<node>.tf`. Each file shares the Terraform
 settings and state of its own node. Leave `guests` empty in that node's

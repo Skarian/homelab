@@ -168,6 +168,11 @@ def commission(work):
     hosts, services = connections(work)
     domain = os.environ["DOMAIN"]
     vault = os.environ["RECOVERY_VAULT_ID"]
+    if os.environ.get("LAB_DASHBOARDS") == "true":
+        from dashboards import connect
+        require(re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", domain), "Unexpected domain")
+        for role, machine in services.items():
+            connect(machine, role, domain, vault)
     if os.environ.get("LAB_VM_BACKUP") == "true":
         require("backup" in services, "No running backup VM. Check placement and run a full Deploy.")
         backups(work, services["backup"], hosts, domain, vault)
