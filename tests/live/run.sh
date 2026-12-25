@@ -56,6 +56,14 @@ RECOVERY_SSH_KEY=$(cat "$work/recovery.pub")
 seed=$(openssl rand 20 | base32)
 echo "::add-mask::$seed"
 export DISPATCH_TOKEN=$GH_TOKEN TRIAL=$trial
+trial_login() {
+  local g=$1
+  openssl rand -hex 16 > "$work/root-$g"
+  openssl passwd -6 -stdin < "$work/root-$g" | jq -R --arg name "$TEST_HOST" --argjson g "$g" \
+    '{($name): {generation: $g, hash: .}}' > "$work/logins.json"
+}
+RECOVERY_HASHES=$work/logins.json
+trial_login 1
 publish_enrollment
 boot_test_host 1
 replace_test_host
