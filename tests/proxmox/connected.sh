@@ -12,7 +12,7 @@ workdir=$RUNNER_TEMP/homelab-$1
 export HOMELAB_WORKDIR=$workdir HOMELAB_NODE=$1-pve HOMELAB_SERVICES=$workdir/services
 export HOMELAB_SSH_CONFIG=$workdir/ssh_config HOMELAB_INVENTORY=$workdir/inventory.ini
 export PVE_CA_FILE=$workdir/pve-root-ca.pem TF_DIR=$workdir/terraform
-export PVE_VM_STORAGE=local TF_VAR_vm_datastore_id=local
+export PVE_VM_STORAGE=local-lvm TF_VAR_vm_datastore_id=local-lvm
 export TF_VAR_guests='{"probe":{"app":"probe","cores":1}}'
 mkdir -p "$workdir"
 proxbase env "$1" --format json > "$workdir/proxbase.json"
@@ -32,6 +32,8 @@ Host *
   UserKnownHostsFile ${XDG_DATA_HOME:-$HOME/.local/share}/proxbase/clusters/$1/run/known_hosts
 EOF
 cp "$(jq -r .caCert "$workdir/proxbase.json")" "$PVE_CA_FILE"
+# Keep the root directory available for the separate qcow2 and data-disk tests.
+node pvesm set local --content iso,vztmpl,backup,images,snippets
 printf '[proxmox]\npve1 ansible_host=%s ansible_user=root\n' "$HOMELAB_NODE" > "$HOMELAB_INVENTORY"
 mkdir "$TF_DIR" "$HOMELAB_SERVICES"
 ln -s "$repo"/tests/services/{probe,web} "$repo/config/services/factory" "$HOMELAB_SERVICES/"
@@ -99,6 +101,16 @@ echo '::endgroup::'
 TF_VAR_guests='{}' "$repo/deploy/node.sh"
 terraform -chdir="$TF_DIR" output -json guests | jq -e '. == {}'
 independent_vms
+
+echo '::group::Refuse an oversized VM before apply'
+if TF_VAR_guests='{"oversize":{"memory_mb":16384,"os_disk_gb":256}}' \
+    "$repo/deploy/node.sh" > "$workdir/oversize.log" 2>&1; then exit 1; fi
+grep 'Insufficient capacity.*bytes of RAM.*bytes on local-lvm' "$workdir/oversize.log" ||
+  { tail -30 "$workdir/oversize.log"; exit 1; }
+terraform -chdir="$TF_DIR" state list > "$workdir/still-empty"
+test ! -s "$workdir/still-empty"
+tokens_gone
+echo '::endgroup::'
 
 proxbase cp "$fixture/serial-console.py" trial:pve1:/tmp/serial-console.py
 proxbase ssh trial pve1 -- python3 /tmp/serial-console.py > "$workdir/guest-console.log" 2>&1 &
@@ -294,7 +306,7 @@ NODE
 native() {
   if [[ ${GITHUB_EVENT_NAME:-} != workflow_dispatch ]] && git diff --quiet HEAD^ HEAD -- config/services/factory/{app.yml,native} tests/proxmox/connected.sh; then return; fi
   local guests
-  guests=$(jq -c '.factory={app:"factory",data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests")
+  guests=$(jq -c '.factory={app:"factory",cores:1,data_disk:{datastore:"local",size_gb:1}}' <<<"$TF_VAR_guests")
   workspace() { ssh -F "$workdir/guest-ssh-config" factory "sudo -Hu factory sh -ec 'cd /srv/factory && $1'"; }
   TF_VAR_guests="$guests" "$repo/deploy/node.sh"
   isolation factory
@@ -425,7 +437,7 @@ on_web 'sudo docker volume rm factory-model'
 
 move() {
 echo 'Preparing independent destination'
-sed 's/name: trial/name: target/; s/memory: 6G/memory: 4G/; s/dataDisks:.*/dataDisks: []/' "$fixture/cluster.yml" > "$workdir/target.yml"
+sed 's/name: trial/name: target/; s/memory: 7G/memory: 5G/; s/dataDisks:.*/dataDisks: []/' "$fixture/cluster.yml" > "$workdir/target.yml"
 proxbase create target -f "$workdir/target.yml" --pve-version 9.2-1
 local source=$workdir/guest-ssh-config
 guest 'cd /etc && sudo mv homelab-restic-password homelab-restic-password.held'

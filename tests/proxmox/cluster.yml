@@ -5,10 +5,10 @@ nodes:
   count: 1
   defaults:
     cpus: 2
-    memory: 6G
+    memory: 7G
     nested: true
     rootDisk:
-      size: 64G
+      size: 160G
       filesystem: ext4
     dataDisks: [{size: 12G}, {size: 12G}, {size: 12G}]
 storage:

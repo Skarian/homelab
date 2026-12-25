@@ -157,6 +157,22 @@ shows the order and results. A probe move must stop its old writer first.
 Adding another host does not move a VM. Superseded enrollment records stay
 available for recovery.
 
+Before applying a VM create or update, Deploy checks the saved Terraform plan
+against the host's current Proxmox API. Reserve 2 GiB of RAM for Proxmox, at
+most one vCPU per logical CPU, and 10% free per datastore. Count stopped and
+unmanaged guests, detached disks, templates on disk and a full disk allowance
+for each snapshot. A thin pool also needs metadata usage below 90%. These are
+conservative admission limits. Other tools can still change the host during
+an apply. Avoid concurrent edits.
+
+The trusted deploy job runs `python3 deploy/capacity.py plan.json` using
+its temporary Terraform identity. PVE 9.2 can return a successful but empty
+volume list to PVEAuditor. The guard requires Datastore.Allocate to see
+detached volumes. Keep that permission away from the agent. Missing
+readings, shared storage and unknown storage types block admission. Correct
+the shortfall or missing reading, then plan again. The automated check runs
+after storage discovery and template preparation, just before VM apply.
+
 For the first installation of the sample app with **no previous data**, add
 `"initialize_backup": true` beside `"generation": 1` on its host. This permits
 creating a new repository only until the first verified deployment. An existing
