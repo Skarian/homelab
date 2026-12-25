@@ -65,7 +65,10 @@ class Dashboard:
     def api(self, path, method="GET", data=None):
         conn = self.connect()
         body = None if data is None else json.dumps(data)
-        conn.request(method, "/api2/json/" + path, body=body, headers={**self.headers, "Content-Type": "application/json"})
+        # The native APIs parse JSON *instead of* the query string if the
+        # content type is set, even on GET. That can silently drop a namespace.
+        headers = {**self.headers, "Content-Type": "application/json"} if body is not None else self.headers
+        conn.request(method, "/api2/json/" + path, body=body, headers=headers)
         res = conn.getresponse()
         if res.status in (502, 503, 504) and method == "GET":
             conn.close()
