@@ -8,7 +8,7 @@ for each. Keep the VM names and IDs reserved for these roles on every host.
 | VM | ID | Initial disk | Purpose |
 | --- | --- | --- | --- |
 | management | 9101 | 24 GiB | Proxmox Datacenter Manager |
-| backup | 9102 | 96 GiB | Proxmox Backup Server including space for a bounded cache |
+| backup | 9102 | 32 + 64 GiB | Proxmox Backup Server and an independent persistent cache |
 
 Terraform clones Debian 13 template 9003 on demand. The same saved-plan
 capacity and deletion checks apply to these VMs and workloads. Placement
