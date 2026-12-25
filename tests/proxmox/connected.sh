@@ -47,10 +47,11 @@ independent_vms() (
   "$repo/deploy/node.sh"
   id=$(terraform -chdir="$TF_DIR" output -json workload_ids | jq -er .delphi)
   identity() {
-    node qm guest exec "$id" -- cat /etc/machine-id /etc/ssh/ssh_host_ed25519_key.pub /home/debian/.ssh/authorized_keys |
+    node qm config "$id"
+    node qm guest exec "$id" -- cat /proc/sys/kernel/random/boot_id /etc/machine-id /etc/ssh/ssh_host_ed25519_key.pub /home/debian/.ssh/authorized_keys |
       jq -er 'select(.exitcode == 0)."out-data"'
   }
-  node qm guest exec "$id" -- cloud-init status --wait | jq -e '.exitcode == 0'
+  node qm guest exec "$id" --timeout 0 -- cloud-init status --wait | jq -e '.exitcode == 0'
   identity > "$workdir/before"
   grep -F "$(cut -d' ' -f2 "$workdir/owner.pub")" "$workdir/before"
   echo 'locals { workloads = toset(["delphi", "experiments"]) }' > "$TF_DIR/names.tf"

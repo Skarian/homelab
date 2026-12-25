@@ -113,9 +113,15 @@ grep -q '/verified/second' verified
   touch terraform/{backend.tf,.terraform.lock.hcl}
   echo 'locals { name = "delphi" }' > terraform/hosts/first.tf
   echo 'locals { name = "other" }' > terraform/hosts/second.tf
-  if bash deploy/hosts.sh >conflict 2>&1; then exit 1; fi
-  grep -F 'second has both Terraform and inventory guest declarations' conflict
-  test "$(cat native)" = first
+  jq '.first.guests = .second.guests | del(.second.guests)' hosts.json > mixed.json
+  export HOMELAB_WORKDIR=$tmp/fresh GITHUB_STEP_SUMMARY=$tmp/fresh/summary
+  mkdir "$HOMELAB_WORKDIR"
+  if HOSTS_FILE=$tmp/mixed.json bash deploy/hosts.sh >conflict 2>&1; then exit 1; fi
+  grep -F 'first has both Terraform and inventory guest declarations' conflict
+  grep -F 'first failed at Checking guest declarations for first' "$HOMELAB_WORKDIR/stage"
+  grep -F 'first at test-commit exited 1' "$GITHUB_STEP_SUMMARY"
+  grep -F 'second at test-commit exited 0' "$GITHUB_STEP_SUMMARY"
+  test "$(cat native)" = second
   rm terraform/hosts/{first,second}.tf
 )
 echo '{"first":{"generation":1,"guests":{"probe":{"app":"probe"}}},"second":{"generation":1,"guests":{"probe":{"app":"probe"}}}}' > hosts.json
