@@ -18,10 +18,13 @@
   echo '[]' > db.json
   export PATH=$PWD:$PATH DOMAIN=lab.test OP_SERVICE_ACCOUNT_TOKEN=fake MODE=""
   export RECOVERY_VAULT_ID=vvvvvvvvvvvvvvvvvvvvvvvvvv
+  # Simulate disconnection after the provider issued its one-time value.
+  if MODE=before-save python3 -B "$repo/deploy/commission.py" "$PWD"; then exit 1; fi
+  jq -e 'length == 2 and .[1].fields[1].value == "pending:homelab"' db.json
   python3 -B "$repo/deploy/commission.py" "$PWD"
   jq -e 'length==4' db.json
   cp db.json issued
-  MODE=readonly python3 -B "$repo/deploy/commission.py" "$PWD"
+  MODE=readonly python3 -B "$repo/deploy/commission.py" "$PWD" | grep -F 'Updated 0 remotes.'
   cmp issued db.json
   if MODE=different python3 -B "$repo/deploy/commission.py" "$PWD"; then exit 1; fi
   echo "Verified native fleet access, credential reuse and mismatched login refusal"

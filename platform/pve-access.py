@@ -76,8 +76,14 @@ def main(request):
     if request["action"] == "issue":
         user, name = request["authid"].split("!")
         require(user in roles and re.fullmatch(r"g[1-9][0-9]*", name))
-        require(not pve("user", "token", "list", user))
-        return pve("user", "token", "add", user, name, "--privsep", "0")
+        marker = request["reservation"]
+        require(re.fullmatch(r"homelab-[a-z0-9]{26}", marker))
+        existing = pve("user", "token", "list", user)
+        if existing:
+            require(len(existing) == 1 and existing[0]["tokenid"] == name and
+                    existing[0].get("comment") == marker)
+            pve("user", "token", "delete", user, name)
+        return pve("user", "token", "add", user, name, "--privsep", "0", "--comment", marker)
     require(request["action"] == "verify" and len(request["tokens"]) == len(roles) and
             {token.split("!")[0] for token in request["tokens"]} == set(roles))
     pem = ssl.get_server_certificate(("127.0.0.1", 8006), timeout=15)

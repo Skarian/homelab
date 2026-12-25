@@ -71,8 +71,13 @@ immediately before applying.
 
 The recovery vault stores each node token once per generation, the dashboard
 reader by VM machine ID and a stable console login. The management VM can be
-rebuilt from the same enrolled nodes with a fresh reader. A lost create
-response is safe if the item was saved. If the provider issued a token but
-the vault never received it, reconcile that specific token with the owner.
-Deployment refuses to replace an unaccounted token or overwrite a foreign
-remote. Retire decommissioned remotes explicitly after fencing the old host.
+rebuilt from the same enrolled nodes with a fresh reader. Before issuing
+a one-time token, the deployment reserves a login in the recovery vault.
+An interrupted run can replace only a token marked with that pending
+login's ID. Completed logins are read back and verified. A different token,
+an edited reservation or a foreign remote stops registration.
+
+Enrollment dispatches run the full fleet. A push reaching a joined host
+before that dispatch also includes management. Ordinary workload changes
+skip registration. After restarting a stopped dashboard, run a full Deploy.
+Retire decommissioned remotes explicitly after fencing the old host.

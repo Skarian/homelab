@@ -2,7 +2,9 @@
 
 import http.client
 from http.cookies import SimpleCookie
+import ipaddress
 import json
+import os
 import re
 import socket
 import ssl
@@ -19,9 +21,14 @@ def require(ok, reason):
 
 def bootstrap_login(password):
     # The initial Debian cloud login is locked. Never reset an existing account.
-    sshd = subprocess.check_output(["sshd", "-T", "-C", "user=root,host=localhost,addr=127.0.0.1"], text=True)
-    require({"passwordauthentication no", "kbdinteractiveauthentication no"} <= set(sshd.splitlines()),
-            "Require key-only SSH before enabling local recovery")
+    client = ipaddress.ip_address(os.environ["HOMELAB_CLIENT"])
+    for address in ("127.0.0.1", client):
+        context = f"user=root,host={address},addr={address}"
+        settings = set(subprocess.check_output(["sshd", "-T", "-C", context], text=True).splitlines())
+        require({"passwordauthentication no", "kbdinteractiveauthentication no"} <= settings and
+                settings.intersection({"permitrootlogin no", "permitrootlogin without-password",
+                                       "permitrootlogin prohibit-password"}),
+                "Require key-only SSH before enabling local recovery")
     shadow = subprocess.check_output(["getent", "shadow", "root"], text=True).split(":")[1]
     if shadow in {"!", "*", "!*", "!!"}:
         require(re.fullmatch("[a-zA-Z0-9]{32}", password), "Invalid recovery password")
@@ -47,6 +54,9 @@ class Dashboard:
         body = None if data is None else json.dumps(data)
         conn.request(method, "/api2/json/" + path, body=body, headers={**self.headers, "Content-Type": "application/json"})
         res = conn.getresponse()
+        if res.status in (502, 503, 504) and method == "GET":
+            conn.close()
+            raise ConnectionError(f"{self.product} unavailable")
         require(res.status == 200, f"{self.product} {method} {path} returned {res.status}")
         if path == "access/ticket":
             cookie = SimpleCookie()
@@ -71,37 +81,46 @@ AUDITOR = "operations@pdm"
 AGENT = AUDITOR + "!agent"
 
 
-def reader(dashboard, issue):
+def reader(dashboard, reservation=None):
     api = dashboard.api
-    users = {row["userid"]: row for row in api("access/users?include_tokens=1")}
+    users = {row["userid"]: row for row in api("access/users")}
     if AUDITOR not in users:
-        require(issue, "Expected auditor missing")
+        require(reservation, "Expected auditor missing")
         api("access/users", "POST", {"userid": AUDITOR, "comment": "homelab-platform"})
     else:
         require(users[AUDITOR].get("comment") == "homelab-platform", "Foreign auditor")
-    created = {}
-    if issue:
-        require(not users.get(AUDITOR, {}).get("tokens"), "Existing auditor token without vault login")
-        created = api(f"access/users/{AUDITOR}/token/agent", "POST", {})
+    endpoint = f"access/users/{AUDITOR}/token"
+    tokens = api(endpoint)
+    if reservation:
+        require(re.fullmatch(r"homelab-[a-z0-9]{26}", reservation), "Missing vault reservation")
+        require(not tokens or len(tokens) == 1 and tokens[0]["tokenid"] == AGENT and
+                tokens[0].get("comment") == reservation, "Unaccounted auditor token")
+    else:
+        require(len(tokens) == 1 and tokens[0]["tokenid"] == AGENT, "Unexpected dashboard tokens")
     grants = api("access/acl")
-    for auth in [AUDITOR, AGENT]:
+    for auth in ([AUDITOR] if reservation else [AUDITOR, AGENT]):
         current = [r for r in grants if r["ugid"] == auth]
         if not current:
             api("access/acl", "PUT", {"auth-id": auth, "path": "/resource", "role": "ResourceAuditor"})
         else:
             require(len(current) == 1 and current[0]["path"] == "/resource" and
                     current[0]["roleid"] == "ResourceAuditor" and current[0]["propagate"], "Unexpected dashboard ACL")
-    return created
+    if reservation:
+        if tokens:
+            api(endpoint + "/agent", "DELETE")
+        return api(endpoint + "/agent", "POST", {"comment": reservation})
 
 
 def register(api, remotes):
     current = {r["id"]: r for r in api("remotes/remote")}
+    updated = []
     for name, remote in remotes.items():
         require(re.fullmatch(r"[a-z][a-z0-9-]*", name), "Invalid PVE name")
         spec = {"authid": remote["authid"], "nodes": [remote["address"] + ",fingerprint=" + remote["fingerprint"]],
                 "token": remote["token"]}
         if name not in current:
             api("remotes/remote", "POST", {"id": name, "type": "pve", **spec})
+            updated.append(name)
         else:
             prior = current[name]
             require(prior["type"] == "pve" and re.fullmatch(r"homelab-pdm@pve!g[1-9][0-9]*", prior["authid"])
@@ -110,21 +129,30 @@ def register(api, remotes):
                 require(int(prior["authid"].split("!g")[1]) <= int(spec["authid"].split("!g")[1]),
                         "Refuse remote generation rollback")
                 api(f"remotes/remote/{name}", "PUT", spec)
+                updated.append(name)
+    return updated
 
 
 def management(request):
     dashboard = Dashboard("management")
     dashboard.admin(request["password"])
     if request["action"] == "issue":
-        return reader(dashboard, True)
+        return reader(dashboard, request["reservation"])
     require(request["action"] == "configure", "Unexpected operation")
-    reader(dashboard, False)
-    register(dashboard.api, request["remotes"])
+    reader(dashboard)
+    updated = register(dashboard.api, request["remotes"])
     dashboard.headers = {"Authorization": f"PDMAPIToken {AGENT}:" + request["agent"]}
     require(dashboard.api("access/permissions") == {"/resource": {"Resource.Audit": True}}, "Unexpected reader rights")
     for name in request["remotes"]:
         # The aggregate can still return cached resources just after a host goes offline.
-        nodes = dashboard.api(f"pve/remotes/{name}/nodes")
+        for attempt in range(3):
+            try:
+                nodes = dashboard.api(f"pve/remotes/{name}/nodes")
+                break
+            except ConnectionError:
+                if name not in updated or attempt == 2:
+                    raise
+                time.sleep(3)
         require(len(nodes) == 1 and nodes[0]["node"] == name and nodes[0]["status"] == "online",
                 f"Expected one online node named {name}")
     for attempt in range(5):
@@ -133,7 +161,8 @@ def management(request):
         inventory = {r["remote"]: r for r in dashboard.api("resources/list?max-age=0")}
         if all(name in inventory and not inventory[name].get("error") and inventory[name].get("resources")
                for name in request["remotes"]):
-            return {name: len(inventory[name]["resources"]) for name in request["remotes"]}
+            return {"updated": updated, "counts": {
+                name: len(inventory[name]["resources"]) for name in request["remotes"]}}
     raise ValueError("Missing dashboard inventory")
 
 
