@@ -16,25 +16,37 @@ cloudflare() {
   curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' \
     "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/$1" "${@:2}"
 }
+address_id() {
+  cloudflare "dns_records?name.exact=$1" | jq -er --arg name "$1" --arg type "$2" --arg owner "$3" '
+    if .success != true or (.result | type) != "array" or (.result_info.total_pages // 1) > 1 then
+      error("Incomplete DNS lookup for \($name)")
+    else [.result[] | select(.type == "A" or .type == "AAAA" or .type == "CNAME")] |
+      if length == 0 then ""
+      elif length == 1 and .[0].name == $name and .[0].type == $type and .[0].comment == $owner and .[0].id
+        then .[0].id
+      else error("Unrelated or conflicting DNS record for \($name)") end
+    end'
+}
 publish_address() {
   local fqdn=$1 address=$2 record id
-  record=$(jq -n --arg n "$fqdn" --arg a "$address" '{type: "A", name: $n, content: $a, proxied: false, ttl: 60} + (if env.TEST_HOST or ($n | startswith("app.")) then {comment: $n} else {} end)')
-  id=$(cloudflare "dns_records?type=A&name=$fqdn" | jq -r --argjson record "$record" '
-    .result[0] | if $record.comment and .id and .comment != $record.comment then error("Unrelated DNS record") else .id // empty end')
+  record=$(jq -nc --arg n "$fqdn" --arg a "$address" '{type:"A", name:$n, content:$a, proxied:false, ttl:60, comment:$n}')
+  id=$(address_id "$fqdn" A "$fqdn")
   cloudflare "dns_records${id:+/$id}" -X "$([[ -n $id ]] && echo PUT || echo POST)" --data "$record" |
     jq -er '.result.id' > /dev/null
   progress "Checking DNS for $fqdn"
   bash "$repo/deploy/wait-dns.sh" "$fqdn" "$address" "$(jq .ttl <<<"$record")"
 }
 sync_alias() {
-  local alias=$1 target=$node.$domain id record actual
+  local alias=$1 target=$node.$domain id record actual destination
   id=$(cloudflare "dns_records?type=CNAME&comment.exact=homelab-$node" |
     jq -er --arg target "$target" --arg owner "homelab-$node" '
-      if .success != true or (.result | length) > 1 then error("Cannot identify host alias")
+      if .success != true or (.result | type) != "array" or (.result | length) > 1 or (.result_info.total_pages // 1) > 1 then error("Cannot identify host alias")
       elif .result == [] then ""
       elif .result[0] | .comment == $owner and .content == $target and .type == "CNAME"
         then .result[0].id else error("Unrelated host alias") end')
   if [[ -n $alias ]]; then
+    destination=$(address_id "$alias.$domain" CNAME "homelab-$node")
+    [[ -z $destination || $destination == "$id" ]] || { echo 'Inconsistent alias lookup' >&2; exit 1; }
     record=$(jq -nc --arg name "$alias.$domain" --arg target "$target" --arg owner "homelab-$node" '
       {type:"CNAME", name:$name, content:$target, comment:$owner, proxied:false, ttl:60}')
     cloudflare "dns_records${id:+/$id}" -X "$([[ -n $id ]] && echo PUT || echo POST)" --data "$record" |
