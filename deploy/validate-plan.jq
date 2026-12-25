@@ -7,7 +7,10 @@ def growth_only:
 
 (.resource_changes // []) as $changes |
 ([$changes[] | select(.change.actions | index("delete")) | .address] - ($allowed | split(" "))) as $deletes |
-if any($changes[] | select(.type == "proxmox_virtual_environment_vm") | .change;
+[$changes[] | select(.type == "proxmox_virtual_environment_vm" and .mode != "data")] as $vms |
+if any($vms[]; .previous_address != null) and any($vms[]; .change.actions != ["no-op"])
+then error("Move VM addresses separately from VM changes")
+elif any($vms[].change;
        .actions == ["update"] and (growth_only | not))
 then error("Only disk growth is supported in place")
 elif ($deletes | length) > 0 then error("plan deletes \($deletes)")

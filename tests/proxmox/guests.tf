@@ -2,12 +2,19 @@ variable "owner_key" {
   type = string
 }
 
+moved {
+  from = proxmox_virtual_environment_vm.debian["delphi"]
+  to   = proxmox_virtual_environment_vm.workload["delphi"]
+}
+
 resource "proxmox_virtual_environment_vm" "workload" {
-  for_each  = local.workloads
-  name      = each.key
-  node_name = var.node_name
-  started   = true
-  on_boot   = true
+  for_each    = local.workloads
+  name        = each.key
+  node_name   = var.node_name
+  description = "Managed by Terraform"
+  tags        = ["terraform", "debian", "guest-${each.key}"]
+  started     = true
+  on_boot     = true
 
   clone {
     node_name = var.node_name
@@ -16,6 +23,10 @@ resource "proxmox_virtual_environment_vm" "workload" {
 
   agent {
     enabled = true
+  }
+
+  operating_system {
+    type = "l26"
   }
 
   cpu {
@@ -31,11 +42,22 @@ resource "proxmox_virtual_environment_vm" "workload" {
     interface    = "scsi0"
     datastore_id = var.vm_datastore_id
     size         = 20
+    discard      = "on"
   }
 
   network_device {
-    bridge = var.bridge
-    model  = "virtio"
+    bridge  = var.bridge
+    model   = "virtio"
+    enabled = true
+  }
+
+  dynamic "network_device" {
+    for_each = each.key == "experiments" ? [1] : []
+    content {
+      bridge       = var.bridge
+      model        = "virtio"
+      disconnected = true
+    }
   }
 
   serial_device {
@@ -55,7 +77,7 @@ resource "proxmox_virtual_environment_vm" "workload" {
     }
     user_account {
       username = "debian"
-      keys     = [var.owner_key]
+      keys     = each.key == "delphi" ? null : [var.owner_key]
     }
   }
 }

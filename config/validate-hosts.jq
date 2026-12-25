@@ -1,8 +1,11 @@
 def generation: type == "number" and . >= 1 and . <= 9007199254740991 and floor == .;
 if length != 1 or (.[0] | type) != "object" then error("Expected one host inventory") else .[0] end |
 [(keys[]), (.[] | select(has("alias")) | .alias)] as $names |
+[$ARGS.positional[] | split("/")[-1] | rtrimstr(".tf")] as $native |
 if any($names[]; test("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?\\z") | not) then error("Invalid host name")
 elif ($names | unique | length) != ($names | length) then error("Duplicate node ID or alias")
+elif ($native - keys | length) > 0 then error("Terraform file without a matching host: \($native - keys)")
+elif any(. as $hosts | $native[] | $hosts[.]; (.guests // {}) != {}) then error("Declare guests in Terraform or inventory, never both")
 elif any(.[]; .generation | generation | not) then error("Expected a positive integer generation")
 elif any(.[]; .replace_generation != null and
   ((.replace_generation | generation | not) or .generation != .replace_generation + 1))
