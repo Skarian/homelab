@@ -1,0 +1,38 @@
+name: VM proposal
+on:
+  pull_request:
+    paths:
+      - hosts.json
+      - terraform/**
+      - deploy/proposal.sh
+      - deploy/review.py
+      - deploy/capacity.py
+      - tests/proposal.sh
+      - tests/review.py
+      - .github/workflows/proposal.yml
+      - .github/workflows/capacity.yml
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: 1.14.0
+          terraform_wrapper: false
+      - run: python3 -B tests/review.py
+      - run: bash tests/proposal.sh
+      - run: bash deploy/proposal.sh hosts.json "$(git rev-parse HEAD^)" "$(git rev-parse HEAD^2)" > "$RUNNER_TEMP/proposal.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vm-proposal
+          path: ${{ runner.temp }}/proposal.json
+          if-no-files-found: error
+          retention-days: 1
