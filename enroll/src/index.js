@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { TOTP } from 'otpauth'
 import firstBoot from './first-boot.sh'
+import { alerts, event, report, tick } from './health.js'
 
 const text = (body, status = 200) => new Response(body, { status })
 const maxAttempts = 5
@@ -13,6 +14,7 @@ const str = JSON.stringify
 
 export default {
   fetch: (request, env) => env.STORE.get(env.STORE.idFromName('enrollment')).fetch(request),
+  scheduled: (_controller, env) => env.STORE.get(env.STORE.idFromName('enrollment')).checkHealth(),
 }
 
 export class Store extends DurableObject {
@@ -29,13 +31,29 @@ export class Store extends DurableObject {
       'GET hosts': this.deployer(this.hosts), 'POST verified': this.deployer(this.verified),
       'GET status': this.status, 'POST progress': this.deployer(this.progress),
       'POST backup': this.backup,
+      'GET alerts': alerts, 'PUT alerts': alerts,
+      'POST report': report, 'POST event': this.deployer(event),
       'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
       'POST open': this.deployer(this.open),
     }[`${request.method} ${route}`]
     if (!handler) return text('not found', 404)
     const response = await handler.call(this, request, arg)
-    if (route !== 'hosts' || !response.ok) console.log(request.method, route, response.status)
+    if (!['hosts', 'report'].includes(route) || !response.ok) console.log(request.method, route, response.status)
     return response
+  }
+
+  async reporter(request, name, generation) {
+    return this.env.DEPLOY_TOKEN && bearer(request) === await sha256(`${this.env.DEPLOY_TOKEN}:report:${name}:${generation}`)
+  }
+
+  async checkHealth() {
+    if (this.sending) return
+    this.sending = true
+    try {
+      await tick(this, Date.now(), message => this.env.MAIL.send(message))
+    } finally {
+      this.sending = false
+    }
   }
 
   checkCode(code) {
@@ -358,6 +376,7 @@ ordering = "network-online"
   export() {
     const records = Object.fromEntries(this.kv.list())
     delete records.grant
+    delete records.monitor
     return Response.json(records)
   }
 
@@ -365,8 +384,8 @@ ordering = "network-online"
     const entries = Object.entries(await request.json())
     this.ctx.storage.transactionSync(() => {
       const code = this.kv.get('code')
-      for (const [key] of this.kv.list()) this.kv.delete(key)
-      for (const [key, value] of entries) this.kv.put(key, value)
+      for (const [key] of this.kv.list()) if (key !== 'monitor') this.kv.delete(key)
+      for (const [key, value] of entries) if (key !== 'monitor') this.kv.put(key, value)
       this.kv.delete('grant')
       if (code) this.kv.put('code', { ...code, counter: Math.max(code.counter ?? -1, this.kv.get('code')?.counter ?? -1) })
       this.kv.put('open', false)
