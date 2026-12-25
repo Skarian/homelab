@@ -32,7 +32,7 @@ while :; do
   previous=$message
   sleep 5
 done
-blank=
+blank= selection=
 if [ "$(cat "$reply")" = ready ]; then
   report 'Checking internal disks for a completely blank install target'
   blank=$(/usr/bin/select-disk) || blank=
@@ -60,7 +60,7 @@ while :; do
   partition=$(json -er '.os_partition // ""' "$reply")
   retry=$(json -er '.retry_disk // ""' "$reply")
   if [ -n "$partition$retry" ]; then
-    selection=$(/usr/bin/select-disk "$partition" '' "$retry") || selection=
+    selection=$(/usr/bin/select-disk "$partition" "$selection" "$retry") || selection=
     [ -n "$selection" ] || { report 'Recorded system disk missing, changed or ambiguous'; exit 1; }
   elif [ -n "$blank" ]; then
     selection=$blank

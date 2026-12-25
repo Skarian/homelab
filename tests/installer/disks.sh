@@ -57,9 +57,15 @@ initial=$(sh select)
 fingerprint=${initial##* }
 [[ $fingerprint =~ ^[a-f0-9]{64}$ ]]
 [[ $(sh select '' '' "$fingerprint") == "$initial" ]]
+printf '%s\n' '#!/bin/sh' 'exit 1' > cmp
+chmod +x cmp
+refuse '' '' "$fingerprint"
+[[ $(sh select '' "$initial" "$fingerprint") == "$initial" ]]
+rm cmp
 refuse '' '' unknown
 echo 16 > pci/nvme0n1/diskseq
 refuse '' "$initial"
+refuse '' "$initial" "$fingerprint"
 echo 15 > pci/nvme0n1/diskseq
 echo '0 0 0 0 1 0 8 0 0 0 0 0 0 0 0 0 0' > pci/nvme0n1/stat
 refuse '' "$initial"
