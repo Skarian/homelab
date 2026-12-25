@@ -1,6 +1,21 @@
 #!/bin/sh
 set -eu
 umask 077
+# Leave the installer password locked until ordinary SSH is key-only.
+install -d /etc/ssh/sshd_config.d
+cat > /etc/ssh/sshd_config.d/00-homelab.conf <<'SSH'
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+SSH
+sshd -t
+policy=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
+echo "$policy" | grep -Eq '^permitrootlogin (without-password|prohibit-password)$'
+echo "$policy" | grep -qx 'passwordauthentication no'
+echo "$policy" | grep -qx 'kbdinteractiveauthentication no'
+systemctl reload ssh.service
+if getent shadow root | grep -q '^root:!\$6\$'; then passwd -u root; fi
+getent shadow root | grep -q '^root:\$6\$'
 mkdir -p /var/lib/homelab-enroll
 echo '__NONCE__' > /var/lib/homelab-enroll/nonce
 cat > /usr/local/sbin/homelab-enroll <<'EOF'

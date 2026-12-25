@@ -121,6 +121,11 @@ export class Store extends DurableObject {
     if (target instanceof Response) return step === 'answer' ? target : text('no eligible install', 409)
     if (step !== 'answer' && this.kv.get('code')?.attempts >= maxAttempts) return locked()
     const { name, host, macs, record, matches } = target
+    let recovery
+    try { recovery = JSON.parse(this.env.ROOT_HASHES)?.[name] } catch {}
+    if (recovery?.generation !== host.generation ||
+        !/^\$6\$[A-Za-z0-9./]{1,16}\$[A-Za-z0-9./]{86}$/.test(recovery.hash))
+      return text('emergency login unavailable', 500)
     const os_partition = matches.length ? record.os_partition ?? null : null
     const retry_disk = matches.length && record.state === 'answered' ? record.install_disk ?? 'unknown' : null
     if (step === 'ready') return text(os_partition || retry_disk ? 'reinstall' : 'ready')
@@ -144,10 +149,10 @@ export class Store extends DurableObject {
       nonce: nonceHash, last_seen: new Date().toISOString() })
     this.kv.put(`nonce:${nonceHash}`, name)
     console.log(`answered ${name} generation ${host.generation}`)
-    return text(this.render(name, host, nonce))
+    return text(this.render(name, host, nonce, recovery.hash))
   }
 
-  render(name, host, nonce) {
+  render(name, host, nonce, rootHash) {
     const network = host.network
       ? `source = "from-answer"\ncidr = ${str(host.network.cidr)}\ngateway = ${str(host.network.gateway)}\n` +
         `dns = ${str(host.network.dns)}\nfilter.ID_NET_NAME_MAC = ${str(`*${host.network.mac.replaceAll(':', '').toLowerCase()}`)}`
@@ -158,7 +163,7 @@ country = "us"
 fqdn = ${str(`${name}.${this.env.DOMAIN}`)}
 mailto = ${str(`root@${this.env.DOMAIN}`)}
 timezone = ${str(this.env.TIMEZONE)}
-root-password-hashed = "!"
+root-password-hashed = ${str('!' + rootHash)}
 root-ssh-keys = [${str(this.env.RECOVERY_SSH_KEY)}]
 
 [network]

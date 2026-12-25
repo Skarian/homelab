@@ -63,8 +63,10 @@ publish_enrollment() {
     (if env.ALERT_TO then .send_email = [{name:"MAIL",destination_address:env.ALERT_TO}] else . end) |
     .vars += {PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
               TAILSCALE_TAG:$tag, WORKER_COMMIT:(env.GITHUB_SHA // ""), GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' enroll/wrangler.jsonc > "$work/wrangler.json"
-  INSTALL_TOTP=${seed:?} jq -n '
-    {INSTALL_TOTP:env.INSTALL_TOTP,
+  INSTALL_TOTP=${seed:?} jq -ne --slurpfile declared "$HOSTS_FILE" --slurpfile roots "${RECOVERY_HASHES:?}" '
+    if ($roots | length) != 1 or ($roots[0] | map_values(.generation)) != ($declared[0] | map_values(.generation))
+      then error("Check recovery login generations") else . end |
+    {INSTALL_TOTP:env.INSTALL_TOTP, ROOT_HASHES:($roots[0] | tojson),
      OPERATIONS_TOKEN:env.OPERATIONS_TOKEN, ALERT_TO:env.ALERT_TO,
      DEPLOY_TOKEN:env.DEPLOY_TOKEN, TAILSCALE_CLIENT_ID:env.TAILSCALE_CLIENT_ID,
      TAILSCALE_CLIENT_SECRET:env.TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN:env.DISPATCH_TOKEN} |
@@ -74,7 +76,7 @@ publish_enrollment() {
 }
 
 if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
-  unset OPERATIONS_TOKEN ALERT_TO LAB_MONITORING
+  unset OPERATIONS_TOKEN ALERT_TO LAB_MONITORING RECOVERY_HASHES
   source tests/live/run.sh
   exit 0
 fi
