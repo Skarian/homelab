@@ -57,8 +57,8 @@ boot() {
   fi
   local extra=() usb=
   if (( $# >= 4 )); then
-    truncate -s 1G "$vm/new.raw"
-    extra=(-drive "if=virtio,format=raw,file=$vm/new.raw")
+    if [[ ! -f "$vm/new.raw" ]]; then truncate -s 6G "$vm/new.raw" "$vm/third.raw"; fi
+    extra=(-drive "if=virtio,format=raw,file=$vm/new.raw" -drive "if=virtio,format=raw,file=$vm/third.raw")
   fi
   if [[ ${5:-} == reinstall ]]; then
     cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$vm/vars.fd"
@@ -184,14 +184,19 @@ on 2221 "$vm/known_hosts" 'set -e
   iptables -D OUTPUT -p tcp --dport 8787 -j REJECT'
 check_key
 echo 'PASS: systemd recovered the same key when the Worker became reachable'
-storage() { on 2221 "$vm/known_hosts" bash -s < ../proxmox/storage.sh; }
+storage() { on 2221 "$vm/known_hosts" 'cat > /run/trial-storage && bash /run/trial-storage' < ../proxmox/storage.sh; }
 storage
 on 2221 "$vm/known_hosts" 'set -e
-  test "$(grep -c "^dir: data-" /etc/pve/storage.cfg)" = 2
+  test "$(grep -c "^dir: data-" /etc/pve/storage.cfg)" = 1
   grep -Fx before-install /mnt/pve/data-*/original
-  for path in /mnt/pve/data-*; do
-    test -e "$path/original" || echo persistent > "$path/marker"
-  done'
+  test "$(vgs --noheadings -o pv_count homelab | xargs)" = 1
+  pvesm alloc homelab 8899 vm-8899-disk-0 1G
+  volume=$(pvesm path homelab:vm-8899-disk-0)
+  mkfs.ext4 -q "$volume"
+  mkdir /mnt/trial
+  mount "$volume" /mnt/trial
+  echo persistent > /mnt/trial/marker
+  umount /mnt/trial'
 on 2221 "$vm/known_hosts" poweroff || true
 wait "$(cat "$vm/pid")"
 boot enroll-test 2221 52:54:00:00:00:11 10.0.2.45
@@ -204,14 +209,21 @@ on 2221 "$vm/known_hosts" 'set -e
   curl -fsS --cacert /etc/pve/pve-root-ca.pem https://enroll-test.lab.test:8006/ >/dev/null'
 check_key
 echo 'PASS: SSH identity, node name and Proxmox HTTPS survived a new DHCP lease'
-on 2221 "$vm/known_hosts" 'grep -Fx persistent /mnt/pve/data-*/marker'
 storage
 storage
 on 2221 "$vm/known_hosts" 'set -e
-  test "$(grep -c "^UUID=.* /mnt/pve/data-" /etc/fstab)" = 3
-  test "$(pvesm status | grep -c "^data-.*[[:space:]]active[[:space:]]")" = 3
+  test "$(grep -c "^UUID=.* /mnt/pve/data-" /etc/fstab)" = 1
+  test "$(vgs --noheadings -o pv_count homelab | xargs)" = 3
+  test "$(pvesm status | grep -c "^homelab[[:space:]].*active[[:space:]]")" = 1
   grep -Fx before-install /mnt/pve/data-*/original
-  grep -Fx persistent /mnt/pve/data-*/marker'
+  volume=$(pvesm path homelab:vm-8899-disk-0)
+  mount "$volume" /mnt/trial
+  grep -Fx persistent /mnt/trial/marker
+  lvextend -L 22G "$volume"
+  resize2fs "$volume"
+  test "$(findmnt -bno SIZE -M /mnt/trial)" -gt $((18*1024*1024*1024))
+  grep -Fx persistent /mnt/trial/marker
+  umount /mnt/trial'
 for disk in large tie-sata usb-data; do
   test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
 done
@@ -253,7 +265,13 @@ api export > "$work/records.json"
 known_hosts enroll-test 2221 > "$vm/known_hosts"
 on 2221 "$vm/known_hosts" lvs trial-pool/guests
 storage
-on 2221 "$vm/known_hosts" 'grep -Fx before-install /mnt/pve/data-*/original && grep -Fx persistent /mnt/pve/data-*/marker'
+on 2221 "$vm/known_hosts" 'set -e
+  grep -Fx before-install /mnt/pve/data-*/original
+  test "$(vgs --noheadings -o pv_count homelab | xargs)" = 3
+  mkdir -p /mnt/trial
+  mount "$(pvesm path homelab:vm-8899-disk-0)" /mnt/trial
+  grep -Fx persistent /mnt/trial/marker
+  umount /mnt/trial'
 for disk in large tie-sata usb-data; do
   test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
 done
