@@ -34,7 +34,25 @@ class Coverage(unittest.TestCase):
     def test_stopped_workload_is_included(self, get):
         get.return_value = [{"vmid": 1, "status": "stopped"}, {"vmid": 2, "template": 1},
                             {"vmid": 3, "tags": "terraform;homelab-platform"}, {"vmid": 4}]
-        self.assertEqual(backup.workloads("/nodes/first"), {1, 4})
+        self.assertEqual(backup.workloads("/nodes/first", [3]), {1, 4})
+        with self.assertRaisesRegex(RuntimeError, "Unrecognized platform"):
+            backup.workloads("/nodes/first", [])
+
+    @patch("backup.get")
+    @patch("backup.subprocess.check_output", return_value=b'{"fingerprint":"actual"}')
+    def test_repository_identity_matches_escrow(self, show, get):
+        get.return_value = {"type": "pbs", "namespace": "first", "encryption-key": "actual", "server": "pbs",
+                            "username": "trial@pbs!first", "datastore": "test"}
+        self.assertEqual(backup.repository("test", "first", "actual")[1], "actual")
+        with self.assertRaisesRegex(RuntimeError, "fingerprint"):
+            backup.repository("test", "first", "expected")
+        with self.assertRaisesRegex(RuntimeError, "namespace"):
+            backup.repository("test", "second", "actual")
+
+    def test_reporting_requires_https_backup_path(self):
+        for url in ["http://test/backup/first", "https://test/alerts"]:
+            with self.assertRaisesRegex(RuntimeError, "Invalid backup"):
+                backup.report({"url": url}, "failed")
 
     @patch("backup.subprocess.run")
     @patch("backup.get")
@@ -52,7 +70,7 @@ class Coverage(unittest.TestCase):
     @patch("backup.workloads")
     @patch("backup.repository", return_value=({}, "key"))
     def test_one_failure_reports_once_and_later_guests_run(self, repo, workloads, run, report):
-        config = {"storage": "store", "namespace": "first", "report": {"url": "test"}}
+        config = {"storage": "store", "namespace": "first", "recovery_fingerprint": "key", "report": {"url": "test"}}
         workloads.return_value = {100, 101}
         run.side_effect = [subprocess.CalledProcessError(1, "vzdump"), None]
         with self.assertRaises(RuntimeError), patch("sys.stderr", new_callable=StringIO) as errors:

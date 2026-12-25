@@ -47,7 +47,7 @@ def check_files(entries, expected):
     require(not missing, "Missing or unencrypted backup files " + ", ".join(sorted(missing)))
 
 
-def repository(storage, namespace):
+def repository(storage, namespace, recovery_fingerprint):
     require(re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", storage), "Invalid backup storage")
     backend = get("/storage/" + storage)
     require(backend["type"] == "pbs" and not backend.get("disable") and backend.get("namespace") == namespace
@@ -56,7 +56,7 @@ def repository(storage, namespace):
     key = json.loads(subprocess.check_output(["proxmox-backup-client", "key", "show",
                                               base / (storage + ".enc"), "--output-format", "json"]))
     fingerprint = key["fingerprint"]
-    require(fingerprint == backend["encryption-key"], "Backup key fingerprint changed")
+    require(fingerprint == backend["encryption-key"] == recovery_fingerprint, "Backup key fingerprint changed")
     repo = f"{backend['username']}@{backend['server']}:{backend.get('port', 8007)}:{backend['datastore']}"
     env = {"PATH": os.environ["PATH"], "HOME": "/root", "PBS_REPOSITORY": repo,
            "PBS_PASSWORD_FILE": str(base / (storage + ".pw"))}
@@ -90,25 +90,32 @@ def backup(node, storage, namespace, repo, fingerprint, vmid):
     print(f"Confirmed encrypted configuration and {len(expected)} disk(s) in {snapshot}", flush=True)
 
 
-def workloads(node):
-    return {vm["vmid"] for vm in get(node + "/qemu")
-            if not vm.get("template") and "homelab-platform" not in vm.get("tags", "").split(";")}
+def workloads(node, platform):
+    guests = set()
+    for vm in get(node + "/qemu"):
+        if vm.get("template"):
+            continue
+        if "homelab-platform" in vm.get("tags", "").split(";"):
+            require(vm["vmid"] in platform, "Unrecognized platform VM")
+            continue
+        guests.add(vm["vmid"])
+    return guests
 
 
-def run(storage, namespace):
+def run(storage, namespace, recovery_fingerprint, platform):
     node = "/nodes/" + socket.gethostname().split(".")[0]
-    repo, fingerprint = repository(storage, namespace)
-    guests = workloads(node)
+    repo, fingerprint = repository(storage, namespace, recovery_fingerprint)
+    guests = workloads(node, platform)
     require(guests, "No workload VMs found")
     failures = []
     for vmid in sorted(guests):
         try:
             backup(node, storage, namespace, repo, fingerprint, vmid)
-        except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError) as exc:
             print(f"VM {vmid} backup failed. {exc}", file=sys.stderr)
             failures.append(vmid)
     require(not failures, f"Failed VM backups {failures}")
-    require(guests == workloads(node), "Workloads changed during the backup")
+    require(guests == workloads(node, platform), "Workloads changed during the backup")
 
 
 def report(config, result):
@@ -126,7 +133,7 @@ def report(config, result):
 def main(config):
     result = "failed"
     try:
-        run(config["storage"], config["namespace"])
+        run(config["storage"], config["namespace"], config["recovery_fingerprint"], config.get("platform", []))
         result = "success"
     finally:
         if "report" in config:

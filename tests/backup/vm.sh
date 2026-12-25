@@ -6,7 +6,6 @@ export HOMELAB_WORKDIR=$work ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg
 export HOMELAB_SSH_CONFIG=$work/ssh_config
 export ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG"
 ssh-keygen -q -t ed25519 -N '' -f "$work/owner"
-printf '[proxmox]\npve1 ansible_user=root\n' > "$work/inventory"
 
 node() { ssh -F "$HOMELAB_SSH_CONFIG" pve1 "$@"; }
 guest() { ssh -F "$HOMELAB_SSH_CONFIG" delphi "$@"; }
@@ -73,7 +72,10 @@ attach() {
 PVE
 }
 scheduled() {
-  jq -n --arg ns "$1" '{storage: ("trial-" + $ns), namespace: $ns}' > "$work/vm-backup.json"
+  printf '[proxmox]\n%s ansible_host=pve1 ansible_user=root\n' "$1" > "$work/inventory"
+  docker exec "$server" proxmox-backup-client key show /fixture/key --output-format json |
+    jq -e --arg ns "$1" '{storage: ("trial-" + $ns), namespace: $ns, recovery_fingerprint: .fingerprint}' \
+      > "$work/vm-backup-$1.json"
   ansible-playbook -i "$work/inventory" "$repo/backups/vm/configure.yml"
   node bash -se < timer.sh
 }
@@ -100,7 +102,7 @@ PVE
 }
 
 connect trial
-node bash -se < "$repo/proxmox/storage.sh"
+node 'cat > /run/trial-storage && bash /run/trial-storage' < "$repo/proxmox/storage.sh"
 pin=$repo/images/debian/template.yml
 node bash -se -- local 9001 debian "$(awk '/^url:/ {print $2}' "$pin")" "$(awk '/^sha256:/ {print $2}' "$pin")" \
   < "$repo/images/prepare-template.sh"

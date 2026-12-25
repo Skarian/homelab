@@ -9,6 +9,9 @@ on:
       - images/debian/**
       - images/prepare-template.sh
       - tests/proxmox/cluster.yml
+      - deploy/requirements.txt
+      - proxmox/storage.sh
+      - proxmox/ansible.cfg
   workflow_dispatch:
     inputs:
       drive:
@@ -92,29 +95,36 @@ jobs:
           echo "PBS_PREVIOUS=$prefix" >> "$GITHUB_ENV"
       - if: env.NATIVE == 'true'
         uses: ./tests/backup/pve
-      - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+      - id: drive
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
-          export-env: true
+          export-env: false
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           RCLONE_DRIVE_CONFIG: op://${{ env.VAULT }}/backup/rclone-config
       - name: Measure storage growth and prove recovery without the first cache
         if: ${{ !inputs.retry_cleanup && !inputs.native }}
+        env:
+          RCLONE_DRIVE_CONFIG: ${{ steps.drive.outputs.RCLONE_DRIVE_CONFIG }}
         timeout-minutes: 60
         run: bash tests/backup/run.sh drive
       - name: Run the nightly timer and boot a cold restore from Drive
         if: env.NATIVE == 'true'
+        env:
+          RCLONE_DRIVE_CONFIG: ${{ steps.drive.outputs.RCLONE_DRIVE_CONFIG }}
         timeout-minutes: 115
         run: bash tests/backup/run.sh drive vm
       - name: Remove the previous rehearsal's marked directory
         if: inputs.retry_cleanup
+        env:
+          RCLONE_DRIVE_CONFIG: ${{ steps.drive.outputs.RCLONE_DRIVE_CONFIG }}
         run: bash tests/backup/run.sh retry
       - name: Stop remaining writers and remove only this run's marked test directory
         if: always() && env.PBS_TRIAL != ''
+        env:
+          RCLONE_DRIVE_CONFIG: ${{ steps.drive.outputs.RCLONE_DRIVE_CONFIG }}
         timeout-minutes: 30
         run: bash tests/backup/run.sh clean
       - name: Remove disposable Proxmox nodes
         if: always() && env.NATIVE == 'true'
-        env:
-          RCLONE_DRIVE_CONFIG: ''
         run: bash tests/backup/destroy.sh

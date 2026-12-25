@@ -3,14 +3,17 @@
 The timer belongs on each standalone Proxmox host. It runs daily between
 03:00 and 04:00 UTC, catches up after downtime and works without Actions.
 Use `systemctl start homelab-vm-backup.service` for the same serialized
-pass on demand. Inspect its journal before retrying a failed run.
+pass on demand. A pass times out after 18 hours. Inspect its journal before
+retrying a failed run, including a missed run at boot before PBS was ready.
+Missing success reports also need an independent deadline outside this host.
 
 The host needs an encrypted PBS storage entry scoped to its namespace.
-The playbook installs the timer from a private `vm-backup.json` in the
-deployment directory. It contains `storage`, `namespace` and an optional
+The playbook installs the timer from a private `vm-backup-<host>.json` in the
+deployment directory. It contains `storage`, `namespace` matching the inventory
+name, `recovery_fingerprint` from the separately held key, and an optional
 `report` with the HTTPS `url` and generation-specific `token`. The timer
-includes stopped guests. Templates and the two rebuildable platform VMs
-tagged `homelab-platform` are excluded. Detached disks, device paths and
+includes stopped QEMU guests. This covers VMs only. Templates and declared
+`platform` VM IDs tagged `homelab-platform` are excluded. Detached disks, device paths and
 excluded data disks require attention. A successful pass needs a new
 encrypted configuration and all expected disk indexes for every workload.
 This checks coverage. Server verification and a boot test check recovery.
@@ -24,7 +27,8 @@ The old VM shuts down, loses its network link and stays off. The first PBS
 container and its cache exit before the new server opens the same datastore.
 The recovery key survives separately in a temporary volume.
 
-The second host boots the older point on an isolated bridge. Owner SSH
+Recreate the same namespace and token identity to retain group ownership
+when rebuilding PBS. The second host boots the older point on an isolated bridge. Owner SSH
 verifies identity and data before the next backup in its own namespace.
 The test never promotes that copy or points live traffic at it.
 

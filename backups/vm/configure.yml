@@ -2,7 +2,15 @@
 - name: Install independent VM backups on a prepared Proxmox host
   hosts: proxmox
   gather_facts: false
+  vars:
+    backup_config: "{{ lookup('env', 'HOMELAB_WORKDIR') }}/vm-backup-{{ inventory_hostname }}.json"
   tasks:
+    - name: Check the namespace belongs to this host
+      ansible.builtin.assert:
+        that:
+          - (lookup('file', backup_config) | from_json).namespace == inventory_hostname
+      no_log: true
+
     - name: Protect backup configuration
       ansible.builtin.file:
         path: /etc/homelab
@@ -11,7 +19,7 @@
 
     - name: Install namespace and generation-specific report credential
       ansible.builtin.copy:
-        src: "{{ lookup('env', 'HOMELAB_WORKDIR') }}/vm-backup.json"
+        src: "{{ backup_config }}"
         dest: /etc/homelab/vm-backup.json
         mode: "0600"
       no_log: true
