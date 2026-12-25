@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { TOTP } from 'otpauth'
 import firstBoot from './first-boot.sh'
+import { alerts, event, overdue, report, tick } from './health.js'
 
 const text = (body, status = 200) => new Response(body, { status })
 const maxAttempts = 5
@@ -13,6 +14,7 @@ const str = JSON.stringify
 
 export default {
   fetch: (request, env) => env.STORE.get(env.STORE.idFromName('enrollment')).fetch(request),
+  scheduled: (_controller, env) => env.STORE.get(env.STORE.idFromName('enrollment')).checkHealth(),
 }
 
 export class Store extends DurableObject {
@@ -29,13 +31,29 @@ export class Store extends DurableObject {
       'GET hosts': this.deployer(this.hosts), 'POST verified': this.deployer(this.verified),
       'GET status': this.status, 'POST progress': this.deployer(this.progress),
       'POST backup': this.backup,
+      'GET alerts': alerts, 'PUT alerts': alerts,
+      'POST report': report, 'POST event': this.deployer(event),
       'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
       'POST open': this.deployer(this.open),
     }[`${request.method} ${route}`]
     if (!handler) return text('not found', 404)
     const response = await handler.call(this, request, arg)
-    if (route !== 'hosts' || !response.ok) console.log(request.method, route, response.status)
+    if (!['hosts', 'report'].includes(route) || !response.ok) console.log(request.method, route, response.status)
     return response
+  }
+
+  async reporter(request, name, generation) {
+    return this.env.DEPLOY_TOKEN && bearer(request) === await sha256(`${this.env.DEPLOY_TOKEN}:report:${name}:${generation}`)
+  }
+
+  async checkHealth() {
+    if (this.sending) return
+    this.sending = true
+    try {
+      await tick(this, Date.now(), message => this.env.MAIL.send(message))
+    } finally {
+      this.sending = false
+    }
   }
 
   checkCode(code) {
@@ -103,6 +121,11 @@ export class Store extends DurableObject {
     if (target instanceof Response) return step === 'answer' ? target : text('no eligible install', 409)
     if (step !== 'answer' && this.kv.get('code')?.attempts >= maxAttempts) return locked()
     const { name, host, macs, record, matches } = target
+    let recovery
+    try { recovery = JSON.parse(this.env.ROOT_HASHES)?.[name] } catch {}
+    if (recovery?.generation !== host.generation ||
+        !/^\$6\$[A-Za-z0-9./]{1,16}\$[A-Za-z0-9./]{86}$/.test(recovery.hash))
+      return text('emergency login unavailable', 500)
     const os_partition = matches.length ? record.os_partition ?? null : null
     const retry_disk = matches.length && record.state === 'answered' ? record.install_disk ?? 'unknown' : null
     if (step === 'ready') return text(os_partition || retry_disk ? 'reinstall' : 'ready')
@@ -126,10 +149,10 @@ export class Store extends DurableObject {
       nonce: nonceHash, last_seen: new Date().toISOString() })
     this.kv.put(`nonce:${nonceHash}`, name)
     console.log(`answered ${name} generation ${host.generation}`)
-    return text(this.render(name, host, nonce))
+    return text(this.render(name, host, nonce, recovery.hash))
   }
 
-  render(name, host, nonce) {
+  render(name, host, nonce, rootHash) {
     const network = host.network
       ? `source = "from-answer"\ncidr = ${str(host.network.cidr)}\ngateway = ${str(host.network.gateway)}\n` +
         `dns = ${str(host.network.dns)}\nfilter.ID_NET_NAME_MAC = ${str(`*${host.network.mac.replaceAll(':', '').toLowerCase()}`)}`
@@ -140,7 +163,7 @@ country = "us"
 fqdn = ${str(`${name}.${this.env.DOMAIN}`)}
 mailto = ${str(`root@${this.env.DOMAIN}`)}
 timezone = ${str(this.env.TIMEZONE)}
-root-password-hashed = "!"
+root-password-hashed = ${str('!' + rootHash)}
 root-ssh-keys = [${str(this.env.RECOVERY_SSH_KEY)}]
 
 [network]
@@ -308,7 +331,8 @@ ordering = "network-online"
     const host = this.kv.get('host:' + name)
     if (!expected || bearer(request) !== expected || host?.generation !== generation) return text('unauthorized', 401)
     const at = new Date().toISOString()
-    host.backup = { at, lastSuccess: result === 'success' ? at : host.backup?.lastSuccess, failed: result !== 'success' }
+    host.backup = { at, since: host.backup?.since ?? host.backup?.at ?? at,
+      lastSuccess: result === 'success' ? at : host.backup?.lastSuccess, failed: result !== 'success' }
     this.kv.put('host:' + name, host)
     return text('ok')
   }
@@ -323,7 +347,7 @@ ordering = "network-online"
       const d = h.deployment ?? {}
       const run = d.run || h.run
       const b = h.backup
-      const stale = b && Date.parse(b.at) < Date.now() - 2 * 86400000
+      const stale = overdue(b, Date.now())
       const health = stale ? (b.failed ? 'Overdue (last attempt failed)' : 'Overdue')
         : b?.failed ? 'Failed' : b?.lastSuccess ? 'Succeeded' : 'Pending'
       const retry = h.retry && `${h.retry.phase} ×${h.retry.count} (exit ${h.retry.code})`
@@ -358,6 +382,7 @@ ordering = "network-online"
   export() {
     const records = Object.fromEntries(this.kv.list())
     delete records.grant
+    delete records.monitor
     return Response.json(records)
   }
 
@@ -365,8 +390,8 @@ ordering = "network-online"
     const entries = Object.entries(await request.json())
     this.ctx.storage.transactionSync(() => {
       const code = this.kv.get('code')
-      for (const [key] of this.kv.list()) this.kv.delete(key)
-      for (const [key, value] of entries) this.kv.put(key, value)
+      for (const [key] of this.kv.list()) if (key !== 'monitor') this.kv.delete(key)
+      for (const [key, value] of entries) if (key !== 'monitor') this.kv.put(key, value)
       this.kv.delete('grant')
       if (code) this.kv.put('code', { ...code, counter: Math.max(code.counter ?? -1, this.kv.get('code')?.counter ?? -1) })
       this.kv.put('open', false)

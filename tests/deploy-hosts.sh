@@ -10,7 +10,7 @@ cp enroll/wrangler.jsonc "$tmp/enroll/"
 cp guests/ssh.sh "$tmp/guests/"
 cp backups/compose.sh "$tmp/backups/"
 cd "$tmp"
-unset DOMAIN
+unset DOMAIN LAB_MONITORING
 echo lab.test > config/domain
 jq -se -f config/validate-hosts.jq <<< '{"first":{"generation":2,"replace_generation":1}}'
 jq -se -f config/validate-hosts.jq --args terraform/hosts/first.tf <<< '{"first":{"generation":1}}'
@@ -58,6 +58,7 @@ curl() {
 dig() { echo 'lab.test. 240 IN SOA ns.example.org. admin.example.org. 1 2 3 4 300'; }
 ssh() {
   echo "$*" >> ssh.log
+  if [[ $* == *"getent shadow root"* ]]; then echo "installed" | sha256sum; return; fi
   if [[ $* == *" hostname -s" ]]; then
     local host=${@: -3:1}
     if [[ $host == "${offline:-}" ]]; then return 255; fi
@@ -123,6 +124,10 @@ done
 if wrong=second bash deploy/hosts.sh 2>refusal; then exit 1; fi
 grep -F 'Wrong host identity for second' refusal
 if nopam=first bash deploy/hosts.sh; then exit 1; fi
+echo '{"first":{"hash":"installed"},"second":{"hash":"changed"}}' > check-login.json
+if RECOVERY_HASHES=$tmp/check-login.json bash deploy/hosts.sh 2>refusal; then exit 1; fi
+grep -F 'Emergency login mismatch on second' refusal
+test ! -s plans
 (
   jq '.third=.second | .third.name="third"' records.json.in > three.json
   cp records.json.in original.json
@@ -153,7 +158,20 @@ test "$(wc -l < plans)" = 1
 test ! -s verified
 : > plans
 jq '.second.canary_order=1 | .first.canary_order=2' hosts.json > retry.json
-HOSTS_FILE=$tmp/retry.json success=true bash deploy/hosts.sh
+(
+  ansible-playbook() {
+    [[ $* == "-i $HOMELAB_INVENTORY $tmp/proxmox/health/configure.yml" ]] || return 1
+    [[ $(stat -c %a "$HOMELAB_WORKDIR/report.json") == 600 ]] || return 1
+    local token
+    token=$(printf 'fake:report:%s:1' "$HOMELAB_NODE" | sha256sum | cut -d' ' -f1)
+    jq -e --arg t "$token" '.token == $t and .url == (env.ENROLL_URL + "/report/" + env.HOMELAB_NODE)' \
+      "$HOMELAB_WORKDIR/report.json" || return 1
+    echo "$HOMELAB_NODE" >> reported
+  }
+  export -f ansible-playbook
+  LAB_MONITORING=true HOSTS_FILE=$tmp/retry.json success=true bash deploy/hosts.sh
+  diff -u <(printf 'second\nfirst\n') reported
+)
 head -1 plans | grep -Fx -- '-backend-config=key=production/second/terraform.tfstate {"web":{"app":"web"}}'
 test "$(wc -l < verified)" = 2
 grep -q '/verified/second' verified
@@ -375,12 +393,16 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
   chmod +x deploy/hosts.sh
   export INSTALLER_OTP=otpauth://totp/Homelab?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
   export RECOVERY_SSH_KEY=fake GITHUB_EVENT_NAME=push
+  export RECOVERY_HASHES=$tmp/recovery.json
+  jq 'map_values({generation, hash: "fixture-hash"})' hosts.json > "$RECOVERY_HASHES"
   if INSTALLER_OTP=123456 bash deploy/run.sh > rollout 2>&1; then exit 1; fi
   grep -F 'Expected a 32-character' rollout
   unlink enroll/node_modules/.bin/wrangler
   cat > enroll/node_modules/.bin/wrangler <<'SH'
 #!/bin/bash
-jq -e '.INSTALL_TOTP == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" and (has("USB_TOKEN_SHA256") | not)' "$5" >/dev/null
+jq -e '.INSTALL_TOTP == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" and (has("USB_TOKEN_SHA256") | not)
+       and ((.ROOT_HASHES | fromjson).first == {generation: 1, hash: "fixture-hash"})' "$5" >/dev/null
+! grep -Fq fixture-hash "$3"
 SH
   chmod +x enroll/node_modules/.bin/wrangler
   export PUSH_BASE=$(git rev-parse HEAD)
@@ -398,6 +420,9 @@ SH
     grep -Fx deployed rollout
   }
   current=$(jq -n --arg rev "$PUSH_BASE" '{worker_commit:$rev}')
+  jq '.first.generation=3' "$RECOVERY_HASHES" > mismatched.json
+  if RECOVERY_HASHES=$tmp/mismatched.json GITHUB_EVENT_NAME=workflow_dispatch bash deploy/run.sh > rollout 2>&1; then exit 1; fi
+  grep -F 'Check recovery login generations' rollout
   check_worker "$current" "Keeping enrollment Worker"
   mkdir -p terraform/hosts
   echo 'locals { name = "delphi" }' > terraform/hosts/first.tf
