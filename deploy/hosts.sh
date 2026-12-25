@@ -98,6 +98,7 @@ check_access() {
 
 deploy_node() (
   set -e
+  umask 077
   node=$1 address=$2 role=$3 records=$work/records.json
   if [[ -z ${TEST_HOST:-} ]]; then
     work=$work/nodes/$node
@@ -161,6 +162,16 @@ deploy_node() (
     exit "$status"
   fi
 
+  if [[ -z ${TEST_HOST:-} && ${LAB_MONITORING:-} =~ ^(true|false)$ ]]; then
+    progress "Configuring host reports for $node"
+    if [[ $LAB_MONITORING == true ]]; then
+      generation=$(jq -er --arg h "$node" '.hosts[$h].generation' "$records")
+      printf '%s' "${DEPLOY_TOKEN:?}:report:$node:$generation" | sha256sum |
+        jq -R --arg url "${ENROLL_URL:?}/report/$node" '{url:$url,token:split(" ")[0]}' > "$work/report.json"
+    fi
+    ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" \
+      ansible-playbook -i "$HOMELAB_INVENTORY" "$repo/proxmox/health/configure.yml"
+  fi
   if (( multiple )); then
     progress "Rechecking access after deployment on $node"
     check_access "$node" "$address" "$work"

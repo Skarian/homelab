@@ -44,8 +44,10 @@ test('separate report, deployment and operator rights, bound to a generation', a
   expect((await call('POST', 'report/first', ops, normal)).status).toBe(401)
   expect((await report(normal, 2)).status).toBe(401)
   expect((await report({ ...normal, metadata: 110 })).status).toBe(400)
+  expect((await report({ ...normal, diskUnknown: -1 })).status).toBe(400)
   expect((await report({ ...normal, lastBackup: Date.now() + 60000 })).status).toBe(400)
-  expect((await report({ ...normal, note: 'not stored' })).status).toBe(200)
+  expect((await report({ ...normal, diskUnknown: 2, note: 'not stored' })).status).toBe(200)
+  expect((await status()).reports.first.diskUnknown).toBe(2)
   expect((await status()).reports.first).not.toHaveProperty('note')
 })
 

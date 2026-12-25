@@ -52,9 +52,10 @@ export async function report(request, name) {
   if (!generation || !await this.reporter(request, name, generation)) return refused()
   const body = await request.json().catch(() => null)
   if (!body) return invalid()
-  const { storage, metadata, diskErrors, updates, security, lastBackup, failed } = body
+  const { storage, metadata, diskErrors, diskUnknown, updates, security, lastBackup, failed } = body
   const at = Date.now()
   if (![storage, metadata].every(percent) || !validCount(diskErrors) ||
+      (diskUnknown !== undefined && !validCount(diskUnknown)) ||
       ![updates, security].every(n => n === null || validCount(n)) ||
       (lastBackup !== undefined && (!validCount(lastBackup) || lastBackup > at)) ||
       (failed !== undefined && typeof failed !== 'boolean')) return invalid()
@@ -64,7 +65,7 @@ export async function report(request, name) {
   const previous = state.reports[name]
   if (previous?.generation === generation && previous.lastBackup !== undefined && lastBackup === undefined)
     return invalid()
-  state.reports[name] = { at, generation, storage, metadata, diskErrors, updates, security, lastBackup, failed }
+  state.reports[name] = { at, generation, storage, metadata, diskErrors, diskUnknown, updates, security, lastBackup, failed }
   refresh(this, state, at)
   return new Response('ok')
 }

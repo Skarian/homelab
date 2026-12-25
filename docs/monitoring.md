@@ -14,6 +14,19 @@ variable `LAB_MONITORING` to `true` and run Deploy manually on main. The Worker
 takes the sending domain from `config/domain` or its normal deployment override.
 Disposable enrollment trials never load these credentials.
 
+The same deployment installs a systemd timer and tests a report before marking
+each host verified. A host has only a report token for its own generation.
+Check its log with `journalctl -u homelab-report`. Set `LAB_MONITORING` explicitly
+to `false` and run a full Deploy to remove the timers and host credentials.
+Use the email switch below to mute mail while keeping the checks running.
+
+Each report contains the fullest local store, the highest thin metadata usage,
+the counts of failed and unknown disk health readings, and the pending package
+and security update counts. Stale or absent package lists give null counts.
+No packages are installed by this check. When VM backup reporting is configured,
+`/var/lib/homelab/backup.json` supplies `lastBackup` in UTC milliseconds and a
+boolean `failed` for the latest attempt. A previous success must survive a failure.
+
 Email starts muted. Use the operations credential only on the private client.
 From the repository root with `OPERATIONS_TOKEN` loaded, inspect alerts and
 confirm the new setting with a second read.

@@ -1,0 +1,12 @@
+[Unit]
+Description=Report Proxmox storage, updates and VM backup health
+After=network-online.target pve-cluster.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/homelab-report
+UMask=0077
+PrivateTmp=yes
+ProtectHome=read-only
+NoNewPrivileges=yes
