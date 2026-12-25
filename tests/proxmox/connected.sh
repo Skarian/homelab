@@ -131,6 +131,9 @@ update() {
 grep -E '^pve1 +: .* changed=0 ' "$workdir/update.log"
 grep 'No changes. Your infrastructure matches the configuration.' "$workdir/update.log"
 check_app v2 "persistent-record-$GITHUB_RUN_ID" read
+(
+  source "$fixture/inspect-capacity.sh"
+)
 tokens_gone
 }
 
