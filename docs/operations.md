@@ -321,14 +321,23 @@ also checked DNS cutover. Unexpected host loss is a separate recovery test.
 
 ## Additional storage
 
-Bootstrap skips containers and checks unpartitioned internal disks after installation.
-It reads a candidate end to end before formatting it. Large blank drives can take
-hours. A nonzero byte or read error leaves the disk alone. The script creates a
-separate ext4 filesystem per blank disk and registers it as `data-<UUID>` on its
-owning node. Existing guests stay in place. Large scans can exceed the runner's
-job limit. The disks are independent and provide no redundancy.
+Bootstrap reads unpartitioned internal drives end to end. A nonzero byte or read
+error leaves the disk alone. Large scans can take hours. Blank drives extend the
+host's `homelab` LVM group. Its `guests` thin pool uses 90% of the group. The
+remaining extents provide space for metadata and repairs. The OS disk stays separate.
 
-Reserve the label `homelab-data` for these filesystems. Bootstrap remounts them
+Set `datastore_id = "homelab"` in a native Terraform disk block to use the pool.
+Legacy guest declarations use `datastore: homelab`. Increasing
+that disk's size can use space from several drives. The guest sees one disk.
+Check the filesystem size after growing it. A lost member can cost the whole
+pool. Restore from an independent backup before resuming service.
+
+If a run stops with a missing or foreign volume group, check `pvs`, `vgs -o +vg_tags`
+and `lvs -a -o +devices` before reconnecting any missing drives. A physical volume
+left without a group after an interrupted addition is preserved for inspection.
+An end-to-end scan of a very large drive can exceed the Actions job limit.
+
+Existing ext4 drives labeled `homelab-data` remain separate. Bootstrap remounts them
 by UUID after reinstall. Rebuild the USB before using this feature. Older images
 can erase a smaller data disk. Reinstalling still erases everything on the
 confirmed OS disk, including any guests on its local storage.
