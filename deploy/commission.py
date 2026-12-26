@@ -195,6 +195,10 @@ def commission(work):
         manage(services["management"], hosts, domain, vault)
     elif os.environ.get("LAB_PLATFORM") == "true":
         print("No running management VM in this deployment. Run a full Deploy after starting it.")
+    if os.environ.get("LAB_SSO") == "true":
+        from dashboards import single_sign_on
+        require(os.environ.get("LAB_DASHBOARDS") == "true", "Private endpoints required")
+        single_sign_on(services, domain, vault)
 
 
 if __name__ == "__main__":

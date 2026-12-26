@@ -56,14 +56,20 @@ The issuer owns both appliance tags and has no network permissions.
 "tagOwners": {
   "tag:homelab-issuer": ["autogroup:admin"],
   "tag:homelab-pdm": ["tag:homelab-issuer"],
-  "tag:homelab-pbs": ["tag:homelab-issuer"]
+  "tag:homelab-pbs": ["tag:homelab-issuer"],
+  "tag:homelab-idp": ["tag:homelab-issuer"]
 },
 "grants": [
   { "src": ["owner@example.com", "tag:ci"], "dst": ["tag:homelab-pdm", "tag:homelab-pbs"], "ip": ["tcp:443"] },
   { "src": ["tag:homelab-pdm"], "dst": ["tag:homelab"], "ip": ["tcp:8006"] },
-  { "src": ["tag:homelab"], "dst": ["tag:homelab-pbs"], "ip": ["tcp:443"] }
+  { "src": ["tag:homelab"], "dst": ["tag:homelab-pbs"], "ip": ["tcp:443"] },
+  { "src": ["owner@example.com", "tag:homelab-pdm", "tag:homelab-pbs"], "dst": ["tag:homelab-idp"], "ip": ["tcp:443"] }
 ]
 ```
+
+The `homelab-idp` entries are only for [owner sign-in](../platform/README.md#owner-sign-in).
+Leave the issuer's management UI and dynamic client registration capabilities
+ungranted. The workflow manages both registrations.
 
 ## Live test
 

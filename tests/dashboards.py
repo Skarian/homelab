@@ -14,10 +14,97 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "deploy"), str(ROOT / "platform")]
 import certificates
 import dashboards
+import identity
 import tailnet
 
 
 class PrivateAccess(unittest.TestCase):
+    def test_owner_and_issuer_never_fall_back_to_another_realm(self):
+        issuer = "https://homelab-idp.lab.ts.net"
+        owner = "owner@lab.test"
+        for role in ("management", "backup"):
+            members, grants, registrations, tokens = [], [], [], []
+
+            def api(path, method="GET", data=None):
+                if path == "config/access/openid/tailscale":
+                    return registrations[0]
+                if path == "access/domains":
+                    return [{"realm": "pam"}]
+                if path == "access/users/owner%40lab.test%40tailscale/token":
+                    return tokens
+                rows = {"config/access/openid": registrations, "access/users": members,
+                        "access/acl": grants}[path]
+                if method != "GET":
+                    if path == "access/acl":
+                        self.assertEqual(method, "PUT")
+                        rows.append({"ugid": data["auth-id"], "roleid": data["role"],
+                                     "propagate": data["propagate"], "path": data["path"]})
+                    else:
+                        self.assertEqual(method, "POST")
+                        rows.append(data)
+                return rows
+
+            def configure(user=owner):
+                return identity.realm(api, role, issuer, user, "a"*32)
+
+            self.assertEqual(configure(), {"realm": "tailscale"})
+            self.assertEqual(configure(), {"realm": "tailscale"})
+            self.assertEqual([len(registrations), len(members), len(grants)], [1, 1, 1])
+            self.assertFalse(registrations[0]["autocreate"])
+            self.assertEqual(grants[0]["ugid"], "owner@lab.test@tailscale")
+            self.assertEqual(grants[0]["roleid"], "Administrator" if role == "management" else "Audit")
+            tokens.append({"tokenid": "unexpected"})
+            with self.assertRaisesRegex(ValueError, "owner API tokens"):
+                configure()
+            tokens.clear()
+            with self.assertRaises(ValueError):
+                configure("other@lab.test")
+            for item, delta in ((registrations, {"autocreate": True}), (members, {"enable": False}),
+                                (registrations, {"issuer-url": "https://other.lab.test"}),
+                                (registrations, {"client-key": "b"*32}), (grants, {"path": "/resource"}),
+                                (grants, {"roleid": "Admin"})):
+                with patch.dict(item[0], delta), self.assertRaises(ValueError):
+                    configure()
+            members.append({"userid": "other@lab.test@tailscale"})
+            with self.assertRaises(ValueError):
+                configure()
+
+    @patch("identity.public_key", return_value={"kid": "local"})
+    @patch("identity.discovery")
+    def test_private_endpoint_must_be_this_instance(self, lookup, local_key):
+        issuer = "https://homelab-idp.lab.ts.net"
+        config = {"issuer": issuer, "token_endpoint": issuer + "/token",
+                  "authorization_endpoint": issuer + "/authorize", "jwks_uri": issuer + "/.well-known/jwks.json"}
+        local = {"keys": [local_key.return_value]}
+        lookup.side_effect = [config, local]
+        identity.available(issuer, local=True)
+        for other in ({"keys": ["retired"]}, {"keys": []}):
+            lookup.side_effect = [config, other]
+            with self.assertRaises(ValueError):
+                identity.available(issuer, local=True)
+        lookup.side_effect = [{**config, "issuer": "https://unrelated.lab.test"}]
+        with self.assertRaises(ValueError):
+            identity.available(issuer)
+
+    @patch.dict(os.environ, {"PLATFORM_TAILNET": "lab.ts.net", "DASHBOARD_OWNER": "owner@lab.test"})
+    @patch("dashboards.login")
+    @patch("dashboards.one_use_key", return_value="one-use")
+    def test_the_backup_guest_gets_only_its_own_client(self, issue, login):
+        issuer = {"issuer": "https://homelab-idp.lab.ts.net"}
+        roles = {"management": Mock(), "backup": Mock()}
+        roles["management"].script.side_effect = [{"needs_login": True}, issuer, {"realm": "tailscale"}]
+        roles["backup"].script.return_value = {"realm": "tailscale"}
+        login.side_effect = [("id", v*32) for v in "abcd"]
+        dashboards.single_sign_on(roles, "lab.test", "vault")
+        issue.assert_called_once_with("tag:homelab-idp")
+        backup = roles["backup"].script.call_args.kwargs
+        self.assertNotIn("clients", backup)
+        self.assertNotIn("key", backup)
+        self.assertEqual(backup["secret"], "b"*32)
+        self.assertEqual(backup["password"], "d"*32)
+        self.assertEqual(identity.registration("lab.test", "backup", backup["secret"])["redirect_uris"],
+                         ["https://backup.lab.test"])
+
     @patch.dict(os.environ, {"PLATFORM_CLIENT_ID": "id", "PLATFORM_CLIENT_SECRET": "fixture-only"})
     @patch("dashboards.http.client.HTTPSConnection")
     def test_auth_key_is_single_use_and_limited_to_one_role(self, connection):

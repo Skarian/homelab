@@ -1,0 +1,62 @@
+---
+- name: Install the reviewed tsidp binary
+  vars:
+    version: "0.0.23"
+    archive: "tsidp_{{ version }}_linux_amd64.tar.gz"
+  block:
+    - name: Fetch the Linux release and check its digest
+      ansible.builtin.get_url:
+        url: "https://github.com/tailscale/tsidp/releases/download/v{{ version }}/{{ archive }}"
+        dest: "/var/cache/{{ archive }}"
+        checksum: sha256:bbadcdccb3be78dc4684beea44a4de397be36ca14b6367ea1a25cdf6bfc8f992
+        mode: "0644"
+        timeout: 120
+
+    - name: Extract only the verified identity server
+      ansible.builtin.unarchive:
+        src: "/var/cache/{{ archive }}"
+        dest: /usr/local/bin
+        include: [tsidp]
+        owner: root
+        group: root
+        mode: "0755"
+        remote_src: true
+      register: idp_binary
+
+- name: Keep the issuer separate from the manager and its network credentials
+  ansible.builtin.user:
+    name: homelab-idp
+    home: /var/lib/homelab-idp
+    create_home: false
+    shell: /usr/sbin/nologin
+    system: true
+
+- name: Install the Debian public-key reader
+  ansible.builtin.apt:
+    name: python3-cryptography
+    install_recommends: false
+
+- name: Verify the local issuer without opening its privileged localhost API
+  ansible.builtin.copy:
+    src: issuer-key.py
+    dest: /usr/local/sbin/homelab-issuer-key
+    mode: "0644"
+
+- name: Install the private tsnet service
+  ansible.builtin.copy:
+    src: homelab-idp.service
+    dest: /etc/systemd/system/homelab-idp.service
+    mode: "0644"
+  register: idp_unit
+
+- name: Check whether this VM has already been commissioned
+  ansible.builtin.stat:
+    path: /etc/homelab-idp.json
+  register: clients
+
+- name: Reload a commissioned issuer after updating its binary or service
+  ansible.builtin.systemd_service:
+    name: homelab-idp.service
+    daemon_reload: true
+    state: "{{ 'restarted' if clients.stat.exists else 'stopped' }}"
+  when: idp_unit.changed or idp_binary.changed

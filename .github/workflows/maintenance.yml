@@ -6,6 +6,7 @@ on:
       - .github/workflows/maintenance.yml
       - maintenance/**
       - platform/base.yml
+      - platform/identity.yml
   schedule:
     - cron: '37 16 1 * *'
   workflow_dispatch:

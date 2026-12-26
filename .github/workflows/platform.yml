@@ -17,6 +17,7 @@ on:
       - tests/dashboards.py
       - deploy/recovery.py
       - tests/recovery.py
+      - tests/commission.py
       - tests/proxmox/commission.sh
       - tests/proxmox/writer.sh
       - tests/proxmox/gateway.py

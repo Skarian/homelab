@@ -2,7 +2,7 @@
 # Sourced by connected.sh on a fresh, isolated Proxmox host.
 setup_node trial
 export TF_VAR_guests='{}'
-export LAB_VM_BACKUP=true
+export LAB_VM_BACKUP=true LAB_SSO=true LAB_DASHBOARDS=true
 sed 's/node = null/node = "pve1"/g' "$repo/terraform/platform.tf" > "$TF_DIR/platform.tf"
 "$repo/deploy/node.sh"
 tokens_gone
@@ -12,7 +12,9 @@ test ! -s "$workdir/guests.tsv"
 dashboard() { ssh -n -F "$workdir/platform/guest-ssh-config" "$@"; }
 test_services() {
   local role port pem ip timer
+  dashboard management 'tsidp -version && test ! -e /etc/homelab-idp.json && ! systemctl is-active --quiet homelab-idp'
   for role in management backup; do
+    dashboard "$role" 'systemctl is-active tailscaled.service'
     if [[ $role == management ]]; then
       port=8443 pem=/etc/proxmox-datacenter-manager/auth/api.pem timer=proxmox-datacenter-manager
     else

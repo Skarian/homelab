@@ -92,9 +92,9 @@ jobs:
       WRANGLER_SEND_METRICS: "false"
     steps:
       - name: Check private dashboard dependencies before touching the fleet
-        if: ${{ !inputs.live_test && !inputs.trial && (vars.LAB_VM_BACKUP == 'true' || vars.LAB_PLATFORM == 'true') && vars.LAB_DASHBOARDS != 'true' }}
+        if: ${{ !inputs.live_test && !inputs.trial && (vars.LAB_VM_BACKUP == 'true' || vars.LAB_PLATFORM == 'true' || vars.LAB_SSO == 'true') && vars.LAB_DASHBOARDS != 'true' }}
         run: |
-          echo "PDM registration and VM backups require LAB_DASHBOARDS and its private access settings." >&2
+          echo "PDM registration, SSO and VM backups require LAB_DASHBOARDS and its private access settings." >&2
           exit 1
 
       - name: Check the backup setup request before touching the fleet
@@ -194,6 +194,7 @@ jobs:
       - name: Publish enrollment and deploy
         id: hosts
         env:
+          LAB_SSO: ${{ vars.LAB_SSO }}
           LAB_DASHBOARDS: ${{ vars.LAB_DASHBOARDS }}
           LAB_PLATFORM: ${{ vars.LAB_PLATFORM }}
           LAB_VM_BACKUP: ${{ vars.LAB_VM_BACKUP }}
@@ -216,6 +217,16 @@ jobs:
           PLATFORM_CLIENT_ID: op://${{ env.VAULT }}/dashboards/client-id
           PLATFORM_CLIENT_SECRET: op://${{ env.VAULT }}/dashboards/client-secret
 
+      - name: Read the authorized owner login
+        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work && vars.LAB_SSO == 'true' }}
+        id: owner
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          DASHBOARD_OWNER: op://${{ env.VAULT }}/dashboards/owner
+
       - name: Read the dedicated backup server grant
         if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work && vars.LAB_VM_BACKUP == 'true' }}
         id: vm_drive
@@ -230,6 +241,8 @@ jobs:
         env:
           PLATFORM_WORK: ${{ steps.hosts.outputs.platform_work }}
           LAB_DASHBOARDS: ${{ vars.LAB_DASHBOARDS }}
+          LAB_SSO: ${{ vars.LAB_SSO }}
+          DASHBOARD_OWNER: ${{ steps.owner.outputs.DASHBOARD_OWNER }}
           PLATFORM_TAILNET: ${{ vars.PLATFORM_TAILNET }}
           ACME_TERMS: ${{ vars.ACME_TERMS }}
           ACME_DNS_TOKEN: ${{ steps.private.outputs.ACME_DNS_TOKEN }}

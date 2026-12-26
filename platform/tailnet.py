@@ -51,7 +51,7 @@ def configure(request):
         with TemporaryDirectory(dir="/run") as directory:
             key = Path(directory) / "join"
             key.write_text(request["key"])
-            command("up", "--timeout=90s", "--accept-routes=false", "--hostname=" + name,
+            command("up", "--timeout=90s", "--accept-routes=false", "--accept-dns=true", "--hostname=" + name,
                     "--auth-key=file:" + str(key))
         address = state(name, suffix)
         require(address, "Private network login failed")
