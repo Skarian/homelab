@@ -32,7 +32,9 @@
 
   # A diskless VM is enough for the full noVNC handshake. Never open a
   # platform VM's console or expose the test ticket outside management.
+  node qm create 9198 --name outside-test --memory 128 --onboot 0 --vga std
   node qm create 9199 --name console-test --memory 128 --onboot 0 --vga std
+  node qm start 9198
   node qm start 9199
   cat > "$TF_DIR/console.tf" <<'TF'
 resource "proxmox_virtual_environment_pool_membership" "console" {
@@ -49,6 +51,8 @@ TF
   cmp issued db.json
   node qm stop 9199
   node qm destroy 9199
+  node qm stop 9198
+  node qm destroy 9198
 
   # Forward the private listener over the same pinned test connections.
   # The nested machines have no public certificates or Tailscale grants.

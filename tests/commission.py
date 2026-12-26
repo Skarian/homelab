@@ -19,6 +19,26 @@ spec.loader.exec_module(dashboard)
 
 
 class NativeAPI(unittest.TestCase):
+    def test_remote_failure_reports_only_script_and_line_numbers(self):
+        code = r'''
+import commission, subprocess
+from pathlib import Path
+from unittest.mock import patch
+host = commission.Machine(Path("commission.py"), "test")
+err = subprocess.CalledProcessError(1, "secret-command", stderr=(
+    b'  File "<string>", line 93, in secret_helper\nValueError: secret-response\n'))
+with patch.object(host, "python", side_effect=err):
+    try:
+        host.script("pve-access.py", action="verify", tokens=["secret-input"])
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError("failure was swallowed")
+'''
+        run = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT / "deploy",
+                             check=True, capture_output=True)
+        self.assertEqual(run.stdout + run.stderr, b"pve-access.py (verify) failed at lines 93\n")
+
     @patch("http.client.HTTPSConnection")
     @patch("ssl.SSLContext")
     @patch.object(dashboard.socket, "gethostname", return_value="backup")

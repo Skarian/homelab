@@ -56,7 +56,7 @@ print(json.dumps([owner, other, open_console(request["selected"])]))
 _, services = connections(Path.cwd())
 withdrawn = sys.argv[1:] == ["withdrawn"]
 result = services["management"].python(probe, {
-    "node": "pve1", "selected": 9199, "outside": 9102, "withdrawn": withdrawn,
+    "node": "pve1", "selected": 9199, "outside": 9198, "withdrawn": withdrawn,
     "password": password("Proxmox management console"),
     "agent": password("Proxmox management reader "),
 })
