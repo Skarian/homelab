@@ -189,9 +189,12 @@ that excludes the first. Only the lowest numbered target goes first. A
 single-target change skips this selection.
 
 Deploy checks SSH and HTTPS on every selected host before a multi-host
-rollout. If the designated host is unavailable, fix that host and rerun
-Deploy. A failed deployment stops the remaining hosts. The Actions summary
-shows the order and results.
+rollout. After each apply it rechecks access and compares managed VMs with
+the saved plan, including on a retry with no changes. It checks VM IDs,
+names and power states, then pings enabled guest agents on running VMs.
+Deliberately stopped VMs stay stopped. Application health stays inside the
+guest. A failed check leaves later hosts untouched. See the order and results
+in the Actions summary, fix the first failure and rerun Deploy.
 
 Adding another host does not move a VM. Superseded enrollment records stay
 available for recovery.

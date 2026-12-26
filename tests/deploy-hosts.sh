@@ -4,7 +4,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{deploy,config,enroll/node_modules/.bin}
 cp config/validate-hosts.jq "$tmp/config/"
-cp deploy/changed-targets.sh deploy/order-hosts.jq deploy/{hosts,progress,dns,wait-dns}.sh "$tmp/deploy/"
+cp deploy/changed-targets.sh deploy/order-hosts.jq deploy/{hosts,progress,dns,wait-dns,verify-vms}.sh "$tmp/deploy/"
 cp deploy/run.sh "$tmp/deploy/"
 cp enroll/wrangler.jsonc "$tmp/enroll/"
 cd "$tmp"
@@ -24,7 +24,12 @@ done
 export tmp HOMELAB_WORKDIR=$tmp GITHUB_STEP_SUMMARY=$tmp/summary ENROLL_URL=https://example.invalid DEPLOY_TOKEN=fake
 export CLOUDFLARE_API_TOKEN=fake CLOUDFLARE_ZONE_ID=fake
 git() { echo test-commit; }
-terraform() { echo '{}'; }
+terraform() {
+  if [[ $* == *' show -json'* && -n ${sample_vm:-} && $HOMELAB_NODE == first ]]; then
+    echo '{"values":{"root_module":{"child_modules":[{"resources":[{"address":"module.vm.example[0]",
+      "values":{"node_name":"first","vm_id":321,"name":"data","agent":[{"enabled":true}]}}]}]}}}'
+  else echo '{}'; fi
+}
 sudo() { [[ $* == 'tee -a /etc/hosts' ]] && cat >> pinned; }
 export RUNNER_ENVIRONMENT=github-hosted
 getent() {
@@ -53,6 +58,20 @@ curl() {
 dig() { echo 'lab.test. 240 IN SOA ns.example.org. admin.example.org. 1 2 3 4 300'; }
 ssh() {
   echo "$*" >> ssh.log
+  if [[ $* == *"qm guest cmd 321 ping" ]]; then
+    if [[ $sample_vm == broken-agent ]]; then SECONDS=$((SECONDS+200)); return 1; fi
+    return 0
+  fi
+  if [[ $* == *"/nodes/first/qemu --full 1"* ]]; then
+    case $sample_vm in
+      missing) echo '[]' ;;
+      renamed) echo '[{"vmid":321,"name":"other","status":"running","qmpstatus":"running"}]' ;;
+      paused) echo '[{"vmid":321,"name":"data","status":"running","qmpstatus":"paused"}]' ;;
+      stopped|crashed) echo '[{"vmid":321,"name":"data","status":"stopped","qmpstatus":"stopped"}]' ;;
+      *) echo '[{"vmid":321,"name":"data","status":"running","qmpstatus":"running"}]' ;;
+    esac
+    return
+  fi
   if [[ $* == *"pvesh get /nodes/"* ]]; then
     if [[ $* == *"/nodes/second/"* ]]; then echo '[{"vmid":101,"status":"stopped"}]'
     else echo '[{"vmid":9101},{"vmid":9003,"template":1}]'; fi
@@ -79,6 +98,13 @@ cat > deploy/node.sh <<'EOF'
 [[ $TF_VAR_node_name == "$HOMELAB_NODE" && $TF_VAR_pve_endpoint == "https://$HOMELAB_NODE.lab.test:8006/" ]] || exit 1
 grep -Fxq "127.0.0.1 $HOMELAB_NODE.lab.test" "$tmp/pinned" || exit 1
 echo '{"management":9101}' > "$HOMELAB_WORKDIR/platform.json"
+if [[ -n ${sample_vm:-} && $HOMELAB_NODE == first ]]; then
+  jq -n --arg test "$sample_vm" '{resource_changes:[{
+    mode:"managed", type:"proxmox_virtual_environment_vm", address:"module.vm.example[0]",
+    change:{actions:(if $test=="new" then ["create"] else ["no-op"] end),
+      after:{started:($test!="stopped"),name:"data",
+             vm_id:(if $test=="new" then null elif $test=="wrong-id" then 123 else 321 end)}}}]}' > "$HOMELAB_WORKDIR/plan.json"
+else echo '{"resource_changes":[]}' > "$HOMELAB_WORKDIR/plan.json"; fi
 [[ $# == 0 && ! -v TF_VAR_guests && ! -v RCLONE_DRIVE_CONFIG ]] || exit 1
 echo "$TF_CLI_ARGS_init" >> "$tmp/plans"
 if [[ -f $tmp/terraform/hosts/$HOMELAB_NODE.tf ]]; then
@@ -159,6 +185,27 @@ if lost=first success=true bash deploy/hosts.sh; then exit 1; fi
 test "$(wc -l < plans)" = 1
 test ! -s verified
 : > plans
+(
+  export success=true
+  for scenario in missing renamed paused crashed wrong-id broken-agent; do
+    if sample_vm=$scenario bash deploy/hosts.sh 2> refusal; then exit 1; fi
+    grep -F 'first failed at Verifying managed VMs on first' stage
+    test "$(wc -l < plans)" = 1
+    test ! -s verified
+    : > plans
+  done
+  grep -F 'VM 321 guest agent did not respond' refusal
+  for scenario in stopped new running; do
+    : > ssh.log
+    sample_vm=$scenario bash deploy/hosts.sh
+    if [[ $scenario == stopped ]]; then
+      if grep -F 'guest cmd' ssh.log; then exit 1; fi
+    else grep -F 'qm guest cmd 321 ping' ssh.log; fi
+    test "$(wc -l < verified)" = 2
+    : > plans
+    : > verified
+  done
+)
 jq '.second.canary_order=1 | .first.canary_order=2' hosts.json > retry.json
 (
   ansible-playbook() {

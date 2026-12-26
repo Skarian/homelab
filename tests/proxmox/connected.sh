@@ -154,6 +154,7 @@ GUEST
   grep 'No changes. Your infrastructure matches the configuration.' "$workdir/update.log"
   jq -e 'all(.resource_changes[]; .change.actions == ["no-op"])' "$workdir/plan.json"
   node qm status "$second" | grep -Fx 'status: stopped'
+  bash "$repo/deploy/verify-vms.sh" "$TF_DIR" pve1
   identity | cmp "$workdir/before" -
   isolate_and_restart
   tokens_gone

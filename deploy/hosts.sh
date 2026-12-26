@@ -138,6 +138,8 @@ deploy_node() (
   if (( multiple )); then
     progress "Rechecking access after deployment on $node"
     check_access "$node" "$address" "$work"
+    progress "Verifying managed VMs on $node before continuing rollout"
+    bash "$repo/deploy/verify-vms.sh" "$tf" "$node"
   fi
   backups=false
   if [[ ${LAB_VM_BACKUP:-} == true ]]; then
