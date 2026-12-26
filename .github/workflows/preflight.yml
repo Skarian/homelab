@@ -27,6 +27,15 @@ jobs:
           }
           ssh-keygen -lf - <<< "$RECOVERY_SSH_KEY" >/dev/null
           unset INSTALLER_OTP RECOVERY_SSH_KEY
-          GH_TOKEN="${DISPATCH_TOKEN:?}" gh api -H 'X-GitHub-Api-Version: 2026-03-10' \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/enrollment.yml/dispatches" \
-            -f ref=main --jq '.html_url'
+          export GH_TOKEN="${DISPATCH_TOKEN:?}"
+          api() { gh api -H 'X-GitHub-Api-Version: 2026-03-10' "repos/$GITHUB_REPOSITORY/actions/$1" "${@:2}"; }
+          check=$(api workflows/deploy.yml/dispatches -f ref=main -f 'inputs[check_dispatch]=true' --jq '.workflow_run_id')
+          [[ $check =~ ^[1-9][0-9]*$ ]]
+          echo "Checking https://github.com/$GITHUB_REPOSITORY/actions/runs/$check"
+          until [[ $(api "runs/$check" --jq '.status') == completed ]]; do
+            (( SECONDS < 300 )) || exit 1
+            sleep 5
+          done
+          api "runs/$check/jobs?per_page=100" |
+            jq -e '.total_count == (.jobs | length) and all(.jobs[]; .conclusion == "skipped")'
+          api workflows/enrollment.yml/dispatches -f ref=main --jq '.html_url'

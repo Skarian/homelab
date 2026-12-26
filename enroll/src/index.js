@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { TOTP } from 'otpauth'
 import firstBoot from './first-boot.sh'
-import { alerts, event, overdue, report, tick } from './health.js'
+import { alerts, checkDispatch, event, overdue, report, tick } from './health.js'
 
 const text = (body, status = 200) => new Response(body, { status })
 const maxAttempts = 5
@@ -52,6 +52,7 @@ export class Store extends DurableObject {
     if (this.sending) return
     this.sending = true
     try {
+      await this.ctx.blockConcurrencyWhile(() => checkDispatch(this, Date.now()))
       await tick(this, Date.now(), message => this.env.MAIL.send(message))
     } finally {
       this.sending = false
@@ -134,9 +135,13 @@ export class Store extends DurableObject {
     if (step === 'authorize') {
       const failure = this.checkCode(bearer(request))
       if (failure) return failure
-      const preview = { name, generation: host.generation, os_partition, retry_disk }
-      this.kv.put('grant', { ...preview, hash: nonceHash, macs, until: Date.now() + 10 * 60_000 })
-      return Response.json({ ...preview, token: nonce }, { headers: { 'Cache-Control': 'no-store' } })
+      return this.ctx.blockConcurrencyWhile(async () => {
+        this.kv.delete('grant')
+        if (!await checkDispatch(this, Date.now(), true)) return text('dispatch unavailable', 503)
+        const preview = { name, generation: host.generation, os_partition, retry_disk }
+        this.kv.put('grant', { ...preview, hash: nonceHash, macs, until: Date.now() + 10 * 60_000 })
+        return Response.json({ ...preview, token: nonce }, { headers: { 'Cache-Control': 'no-store' } })
+      })
     }
     if (typeof install_disk !== 'string' || !/^(?:unknown|[a-f0-9]{64})$/.test(install_disk))
       return text('confirm the disk with current installation media', 422)
@@ -290,18 +295,23 @@ ordering = "network-online"
     return this.tailscale(`/device/${encodeURIComponent(id)}`)
   }
 
-  async dispatchDeploy(reason) {
-    if (!this.env.GITHUB_TOKEN) return
+  async dispatchDeploy(reason, check = false) {
+    if (this.env.FAKE_GITHUB === '1') return check ? { run: 1 } : undefined
+    if (!this.env.GITHUB_TOKEN || !this.env.GITHUB_REPO) return { dispatch_failed: true }
+    const inputs = check ? { check_dispatch: 'true' } : { reason, trial: this.env.TRIAL || '' }
     const response = await fetch(`https://api.github.com/repos/${this.env.GITHUB_REPO}/actions/workflows/deploy.yml/dispatches`, {
-      method: 'POST',
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
       headers: { Authorization: `Bearer ${this.env.GITHUB_TOKEN}`, 'User-Agent': 'homelab-enroll', 'X-GitHub-Api-Version': '2026-03-10' },
-      body: JSON.stringify({ ref: 'main', inputs: { reason, trial: this.env.TRIAL || '' } }),
+      body: JSON.stringify({ ref: 'main', inputs }),
     })
     if (!response.ok) {
       console.error('deploy dispatch', response.status)
       return { dispatch_failed: true }
     }
-    return { run: (await response.json()).workflow_run_id }
+    const run = (await response.json()).workflow_run_id
+    if (!Number.isSafeInteger(run) || run <= 0) throw new Error('missing workflow run')
+    const expires = Date.parse(response.headers.get('GitHub-Authentication-Token-Expiration'))
+    return check && Number.isFinite(expires) ? { run, expires } : { run }
   }
 
   deployer(handler) {

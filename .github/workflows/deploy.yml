@@ -1,4 +1,5 @@
 name: Deploy
+run-name: ${{ inputs.check_dispatch && 'Enrollment dispatch check' || '' }}
 
 on:
   push:
@@ -6,6 +7,10 @@ on:
     paths-ignore: ["**/*.md"]
   workflow_dispatch:
     inputs:
+      check_dispatch:
+        description: Test the enrollment Worker's permission to start this workflow. Skip every job.
+        type: boolean
+        default: false
       backup_setup:
         description: Verify VM backups, initialize empty storage once or reattach after fencing the old server
         type: choice
@@ -28,7 +33,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: ${{ inputs.live_test && 'host-trial' || inputs.trial && 'trial-deploy' || 'deploy' }}
+  group: ${{ inputs.check_dispatch && 'check-dispatch' || inputs.live_test && 'host-trial' || inputs.trial && 'trial-deploy' || 'deploy' }}
   queue: max
 
 jobs:
@@ -37,7 +42,7 @@ jobs:
       max-parallel: 1
       matrix:
         pass: ${{ fromJSON(inputs.trial && '["interrupt","resume"]' || '["deploy"]') }}
-    if: github.ref == 'refs/heads/main' && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
+    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
     runs-on: ubuntu-24.04
     environment: production
     env:
@@ -240,7 +245,7 @@ jobs:
 
   report-deployment:
     needs: deploy
-    if: always() && needs.deploy.result != 'skipped' && !inputs.live_test && !inputs.trial && github.ref == 'refs/heads/main' && vars.LAB_ENABLED == 'true' && vars.LAB_MONITORING == 'true'
+    if: always() && !inputs.check_dispatch && needs.deploy.result != 'skipped' && !inputs.live_test && !inputs.trial && github.ref == 'refs/heads/main' && vars.LAB_ENABLED == 'true' && vars.LAB_MONITORING == 'true'
     runs-on: ubuntu-24.04
     environment: production
     permissions:
@@ -271,7 +276,7 @@ jobs:
               --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID}')"
 
   tunnel-domain:
-    if: inputs.live_test && github.ref == 'refs/heads/main'
+    if: inputs.live_test && !inputs.check_dispatch && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -288,7 +293,7 @@ jobs:
 
   public-tunnel:
     needs: tunnel-domain
-    if: inputs.live_test && github.ref == 'refs/heads/main'
+    if: inputs.live_test && !inputs.check_dispatch && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: production
     permissions: {}
@@ -321,7 +326,7 @@ jobs:
 
   cleanup:
     needs: deploy
-    if: always() && inputs.live_test && github.ref == 'refs/heads/main'
+    if: always() && !inputs.check_dispatch && inputs.live_test && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: production
     permissions:

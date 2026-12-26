@@ -22,7 +22,7 @@ worker() {
     --persist-to "$work/state-$generation" --var "HOSTS:$(jq -c --argjson g "$generation" '.["enroll-test"].generation=$g' test/hosts.json)" \
     --var "INSTALL_TOTP:$seed" --var DOMAIN:lab.test --var "ROOT_HASHES:$roots" \
     --var DEPLOY_TOKEN:deploy-test-token --var "RECOVERY_SSH_KEY:$(cat "$work/recovery.pub")" \
-    --var "PUBLIC_URL:http://10.0.2.2:$port" --var FAKE_TAILSCALE:1 >> "$work/worker.log" 2>&1 &
+    --var "PUBLIC_URL:http://10.0.2.2:$port" --var FAKE_TAILSCALE:1 --var FAKE_GITHUB:1 >> "$work/worker.log" 2>&1 &
   local pid=$!
   until api hosts >/dev/null; do kill -0 "$pid" || { tail "$work/worker.log"; exit 1; }; sleep 1; done
 }

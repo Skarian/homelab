@@ -258,6 +258,18 @@ disk before typing `erase`. Enter alone cancels. Confirmation expires after ten
 minutes. Five consecutive bad codes across all clients lock enrollment. Reopen it and reboot the USB.
 If the final response is lost, check the enrollment record before retrying.
 
+After a valid code, the Worker checks GitHub's acceptance of an
+`Enrollment dispatch check` run on main before offering the erase prompt.
+It uses the actual Deploy workflow with `check_dispatch` set. Every job skips.
+No machine name or install details go into this request. A missing token, denial,
+timeout or unconfirmed response consumes the code and issues no grant. Restore
+the repository's Actions write access, refresh `github/actions-token` in the
+vault when necessary and run **Enrollment preflight** on main. It checks the
+vault token, verifies that all jobs skipped and starts the disposable ISO test.
+Run **Deploy** manually to republish a changed token, then use a fresh code.
+If the host already joined, that manual deployment also picks it up. Keep
+its generation and installed system intact.
+
 The host installs, reboots from its
 disk, registers its SSH host keys and CA, joins Tailscale with a single-use key, and
 the Worker starts the deploy workflow. That workflow verifies the host, adds

@@ -53,6 +53,7 @@ while :; do
   case "$status" in
     200) ;;
     401) report 'Invalid or used code'; continue;;
+    503) report 'GitHub dispatch unavailable. No erase authorized. Fix access and enter a fresh code.'; continue;;
     429) report 'Reopen enrollment to reset attempts, then reboot from USB'; exit 1;;
     000) report 'Connection lost. Check the network and enter a fresh code'; continue;;
     *) report 'Authorization failed'; exit 1;;
