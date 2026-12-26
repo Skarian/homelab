@@ -35,6 +35,9 @@ for name in $(jq -r 'keys[]' "$manifest"); do
     {node:$node, generation:$generation, resources: [
       .resource_changes[]? | select(.mode == "managed") |
       {address,type, after:(.change.after | {node_name,name,vm_id,
+        map:[.map[]? | {node,id,path,iommu_group,subsystem_id}],
+        usb:[.usb[]? | {host,mapping}], hostpci:[.hostpci[]? | {id,mapping,mdev}],
+        network_device:[.network_device[]? | {bridge}],
         cpu:[.cpu[]? | {cores,sockets}], memory:[.memory[]? | {dedicated}],
         clone:[.clone[]? | {node_name,vm_id}],
         disk:[.disk[]? | {interface,datastore_id,size}],
