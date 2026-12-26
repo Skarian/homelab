@@ -82,5 +82,9 @@ attach second
 scheduled second
 points second 402 > "$work/moved"
 [[ $(wc -l < "$work/moved") == 1 ]]
+if [[ ${STAGING_DIR:-} ]]; then
+  node systemctl disable --now homelab-vm-backup.timer
+  bash staging/session.sh "$server"
+fi
 finish
 echo 'Verified cold restore, pinned guest identity, older data, owner SSH and a new backup in the destination namespace'

@@ -47,11 +47,25 @@ if [[ $phase == check-cleanup ]]; then
   [[ ! -e $dir && -e /tmp/fake/unrelated ]]
   exit
 fi
+if [[ $phase == staging-clean ]]; then
+  [[ $prefix =~ ^homelab-pbs-[1-9][0-9]*-[1-9][0-9]*-$ ]]
+  cat > "$RCLONE_CONFIG"
+  bash /test/staging/storage.sh
+  rclone lsf --dirs-only gdrive: > /tmp/directories
+  mapfile -t found < <(sed -nE "s|^($prefix[0-9a-f]{32})/$|\1|p" /tmp/directories)
+  if (( ${#found[@]} == 0 )); then echo "No staging data left for $prefix"; exit 0; fi
+  (( ${#found[@]} == 1 )) || { echo 'Ambiguous staging directory' >&2; exit 1; }
+  prefix=${found[0]}
+  root=gdrive:$prefix
+  clean
+  exit
+fi
 if [[ -n $prefix ]]; then
   [[ $prefix =~ ^homelab-pbs-[0-9]+-[0-9]+-[a-f0-9]{32}$ ]]
   cat > "$RCLONE_CONFIG"
   [[ -s $RCLONE_CONFIG ]]
   root=gdrive:$prefix
+  if [[ ${STAGING_CHECK:-} == true ]]; then bash /test/staging/storage.sh; fi
   export RCLONE_DRIVE_USE_TRASH=false
   if [[ $phase == seed ]]; then
     echo 'Deletes in this disposable prefix bypass Drive trash'
@@ -157,6 +171,7 @@ bin=/usr/lib/x86_64-linux-gnu/proxmox-backup
 "$bin/proxmox-backup-api" >/tmp/api.log 2>&1 &
 api=$!
 until [[ -s /etc/proxmox-backup/proxy.pem ]]; do kill -0 "$api"; sleep 1; done
+if [[ -f /run/staging/host ]]; then bash /test/staging/login.sh certificate; fi
 runuser -u backup -- "$bin/proxmox-backup-proxy" >/tmp/proxy.log 2>&1 &
 proxy=$!
 until curl -kfs https://127.0.0.1:8007/ -o /dev/null; do kill -0 "$proxy"; sleep 1; done
@@ -177,6 +192,7 @@ for node in first second; do
 done
 
 if [[ ${3:-} == vm ]]; then
+  if [[ -f /run/staging/host ]]; then bash /test/staging/login.sh account; fi
   printf '%s\n' "$PBS_FINGERPRINT" > /tmp/fingerprint
   touch /tmp/ready
   until [[ -e /tmp/finish ]]; do

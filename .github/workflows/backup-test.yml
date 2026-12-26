@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/backup-test.yml
+      - .github/workflows/staging.yml
+      - .github/workflows/staging-cleanup.yml
       - backups/vm/**
       - tests/backup/**
       - tests/live/backup.sh
@@ -49,8 +51,12 @@ jobs:
       - name: Check backup coverage and rehearsal scripts
         run: |
           python3 -B tests/backup/coverage.py
-          for file in tests/backup/*.sh tests/live/*.sh; do bash -n "$file"; done
+          for file in tests/backup/*.sh tests/backup/staging/*.sh tests/live/*.sh; do bash -n "$file"; done
       - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
+      - name: Check staging isolation and teardown without networking
+        run: |
+          docker run --rm --network none --mount "type=bind,source=$PWD/tests/backup,target=/test,readonly" \
+            --entrypoint bash homelab-pbs-trial:4.2.16 /test/staging/test.sh
       - name: Back up and recover with networking disabled
         run: bash tests/backup/run.sh
       - if: env.NATIVE == 'true'
@@ -58,7 +64,12 @@ jobs:
       - name: Boot the selected encrypted restore on another isolated node
         if: env.NATIVE == 'true'
         timeout-minutes: 105
-        run: bash tests/backup/run.sh local vm
+        env:
+          STAGING_LOCAL: 'true'
+        run: |
+          export STAGING_DIR=$RUNNER_TEMP/staging
+          bash tests/backup/staging/prepare.sh
+          bash tests/backup/run.sh local vm
       - name: Remove disposable Proxmox nodes
         if: always() && env.NATIVE == 'true'
         run: bash tests/backup/destroy.sh

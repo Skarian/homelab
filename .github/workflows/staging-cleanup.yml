@@ -1,0 +1,52 @@
+name: Staging recovery cleanup
+
+# The owner can cancel a session at any point. A lost runner cannot rely on
+# its shell trap or a final step. Repeating this job checks the same attempt.
+on:
+  workflow_run:
+    workflows: [Backup staging]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    if: >-
+      vars.LAB_STAGING == 'true' &&
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.path == '.github/workflows/staging.yml' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      github.event.workflow_run.actor.login == github.repository_owner &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-24.04
+    environment: staging
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
+      - id: stage
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.STAGING_VAULT_TOKEN }}
+          DRIVE: op://homelab-staging/backup/rclone-config
+      - name: Check only the cancelled or failed run and verify removal
+        env:
+          PREVIOUS: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          STAGING_ACCOUNT: ${{ vars.STAGING_DRIVE_ACCOUNT }}
+          DENIED_FILE: ${{ secrets.STAGING_DENIED_FILE }}
+          DRIVE: ${{ steps.stage.outputs.DRIVE }}
+        run: |
+          set -euo pipefail
+          [[ $PREVIOUS =~ ^[1-9][0-9]*$ && $ATTEMPT == 1 ]]
+          printf %s "${DRIVE:?}" | docker run --rm --init -i --env STAGING_ACCOUNT --env DENIED_FILE \
+            --mount "type=bind,source=$PWD/tests/backup,target=/test,readonly" \
+            homelab-pbs-trial:4.2.16 staging-clean "homelab-pbs-$PREVIOUS-$ATTEMPT-"
+          echo "Confirmed no marked staging backup remains for run $PREVIOUS." >> "$GITHUB_STEP_SUMMARY"
