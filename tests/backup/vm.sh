@@ -12,7 +12,7 @@ source ../live/backup.sh
 source "$repo/proxmox/api-token.sh"
 export HOMELAB_NODE=pve1 HOMELAB_INVENTORY=$work/node.ini TEST_HOST=pve1
 export PVE_CA_FILE=$work/ca.pem TF_DIR=$work/terraform
-export PVE_VM_STORAGE=local-lvm TF_VAR_vm_datastore_id=local-lvm TF_VAR_pve_endpoint TF_VAR_owner_key
+export PVE_VM_STORAGE=local-lvm TF_VAR_vm_datastore_id=homelab TF_VAR_pve_endpoint TF_VAR_owner_key
 TF_VAR_owner_key=$(cat "$work/owner.pub")
 printf '[proxmox]\npve1 ansible_host=pve1 ansible_user=root\n' > "$HOMELAB_INVENTORY"
 mkdir "$TF_DIR"
@@ -43,20 +43,64 @@ EOF
   node bash -se -- "$TEST_HOST" < network.sh
 }
 
+layout() {
+  node pvs --noheadings --units b --nosuffix -o vg_name,pv_size |
+    awk -v count="$1" '$1=="homelab" { n++; if (($2 < 20*1024^3) != (count == 3)) exit 1 }
+      END { if (n != count) exit 1 }'
+  node qm config 302 | grep '^scsi0: homelab:'
+  guest 'test "$(lsblk -dn -o TYPE | grep -cx disk)" = 1 &&
+    test "$(sudo blockdev --getsize64 /dev/sda)" = "$((20*1024*1024*1024))" &&
+    test "$(df --output=size -B1 / | tail -1)" -gt "$((12*1024*1024*1024))" &&
+    test "$(findmnt -n -o TARGET -T "$HOME")" = /'
+  echo "One 20 GiB workload disk on $1 physical volume(s)"
+}
+
+return_source() (
+  export HOMELAB_SSH_CONFIG=$work/source
+  proxbase start trial
+  ready_by=$((SECONDS+360))
+  until restarted=$(node cat /proc/sys/kernel/random/boot_id); do
+    (( SECONDS < ready_by )) || { echo 'Original host did not return' >&2; exit 1; }
+    sleep 3
+  done
+  [[ $restarted != "$boot_id" ]]
+  node 'systemctl is-system-running --wait; systemctl is-active pve-guests.service'
+  [[ $(node qm status 302) == 'status: stopped' ]]
+  node qm config 302 | grep -E '^net0: .*link_down=1'
+  node pvesh get /nodes/pve1/qemu/302/config --output-format json | jq -e '(.onboot // 0) == 0'
+  [[ $(node systemctl is-enabled homelab-vm-backup.timer) == disabled ]]
+  for storage in homelab trial-first; do
+    node pvesh get "/storage/$storage" --output-format json | jq -e '.disable == 1'
+  done
+  echo 'Returning source kept the original VM, pool and backup writer offline'
+)
+
 connect trial
 bash "$repo/deploy/node.sh"
 TRIAL_PASS=resume bash "$repo/deploy/node.sh"
+verify_guest 302
+layout 3
 trial_seed incremental
 node qm set 302 --onboot 0 --net0 virtio,bridge=vmbr8,link_down=1
+node pvesm set homelab --disable 1
+node vgchange -an homelab
+boot_id=$(node cat /proc/sys/kernel/random/boot_id)
+cp "$HOMELAB_SSH_CONFIG" "$work/source"
 
-echo 'Source fenced and the first backup server and cache are gone'
-sed 's/name: trial/name: target/; s/memory: .*/memory: 4G/; s/dataDisks:.*/dataDisks: []/' \
+sed 's/name: trial/name: target/; s/memory: .*/memory: 4G/; s/dataDisks:.*/dataDisks: [{size: 36G}]/' \
   ../proxmox/cluster.yml > "$work/target.yml"
 proxbase create target -f "$work/target.yml" --pve-version 9.2-1
+proxbase stop trial
+echo 'Source host and three-drive pool offline. The first backup server and cache are gone.'
 connect target
-trial_recover
+node 'cat > /run/trial-storage && bash /run/trial-storage' < "$repo/proxmox/storage.sh"
+trial_recover homelab
+layout 1
 RESTORED_TRIAL=1 bash "$repo/deploy/node.sh"
 echo 'Replacement adopted VM 302 without a Terraform change'
+return_source
+guest 'grep -Fx saved marker'
+proxbase stop trial
 
 # Also prove that the same point can boot under a new VMID on a different store.
 (

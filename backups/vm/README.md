@@ -21,15 +21,19 @@ This checks coverage. Server verification and a boot test check recovery.
 ## Disposable rehearsal
 
 Run **Backup rehearsal** with **native**. A pinned Debian VM gets one
-14 GiB disk on a pool made from three smaller disks. The first backup uses
+20 GiB disk on a pool made from three 12 GiB disks. The first backup uses
 the installed timer with a transient trigger. A second pass follows a write.
 The old VM shuts down, loses its network link and stays off. The first PBS
 container and its cache exit before the new server opens the same datastore.
-The recovery key survives separately in a temporary volume.
+The recovery key survives separately in the runner's private workspace.
 
 Recreate the same namespace and token identity to retain group ownership
-when rebuilding PBS. The second host boots the older point on an isolated bridge. Owner SSH
-verifies identity and data before the next backup in its own namespace.
+when rebuilding PBS. With the source host off and its pool disabled, the
+second host boots the older point on an isolated bridge using one 36 GiB
+drive. The guest still sees one 20 GiB disk. Owner SSH verifies the data
+and identity, and Terraform must adopt the restored VM without changes.
+The source returns with the original VM, network link and backup timer
+disabled. A restore under a new VM ID tests backup in the new namespace.
 The test never promotes that copy or points live traffic at it.
 
 Only a manual main run with **drive** repeats against the existing

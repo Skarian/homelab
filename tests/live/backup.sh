@@ -49,7 +49,7 @@ PY
 }
 
 trial_recover() {
-  local selected net
+  local selected net store=${1:-local-lvm}
   [[ $(node hostname -s) == "$TEST_HOST" && $(node systemd-detect-virt) =~ ^(qemu|kvm)$ ]]
   node 'test -d /sys/class/net/vmbr8/brif && test -z "$(ls -A /sys/class/net/vmbr8/brif)"'
   [[ -s $work/known_hosts && -s $work/recovery-key && -s $work/selected ]]
@@ -59,7 +59,7 @@ trial_recover() {
   docker exec -i "$server" sh -ec 'umask 077; test ! -e /fixture/key; cat > /fixture/key' < "$work/recovery-key"
   attach first
   points first 302 | cmp - "$work/latest"
-  node qmrestore "$selected" 302 --storage local-lvm
+  node qmrestore "$selected" 302 --storage "$store"
   [[ $(node qm status 302) == 'status: stopped' ]]
   net=$(node qm config 302 | grep '^net[0-9]')
   [[ $net != *$'\n'* && $net =~ ^net0:.*bridge=vmbr8(,|$) ]]
