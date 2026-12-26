@@ -173,6 +173,48 @@ before that dispatch also includes management. Ordinary workload changes
 skip registration. After restarting a stopped dashboard, run a full Deploy.
 Retire decommissioned remotes explicitly after fencing the old host.
 
+### Owner-requested power
+
+Use PDM for interactive power controls. For an agent-assisted change,
+first inspect the online node with the reader and report the exact VM
+or the complete impact of shutting down or rebooting a host. Include
+running guests, stopped guests that might start at boot, and placement
+of management and backup. Check for active backup jobs. Get the owner's
+instruction for this action and target. Leave the reader read-only.
+
+The optional **Requested power action** workflow is off by default. It
+requires `LAB_ENABLED`, `LAB_PLATFORM` and `LAB_POWER` set to `true` and a
+fresh dispatch by the repository owner on `main`. Keep the production
+environment restricted to that branch. The runner uses the existing
+generation-specific PDM connection token on the target host. No agent
+needs a copy. It takes the same deployment lock as Deploy.
+
+Generate a command from the checked inventory in the repository root.
+The arguments are host key, generation, VM ID or `host`, operation and
+one `ID:name:state` per affected guest. A whole-host operation requires
+every non-template VM and container, including stopped ones.
+
+```sh
+python3 deploy/power.py node01 1 202 shutdown 202:delphi:running
+python3 deploy/power.py node01 1 202 start 202:delphi:stopped
+python3 deploy/power.py node02 3 host reboot 207:lab:running 208:test:stopped
+```
+
+The helper only prints the target and a `gh workflow run` command. Review
+that output before dispatching. The workflow authenticates the owner and
+compares the confirmation with live inventory. It expires in 15 minutes, including time
+spent waiting in the deploy queue. The job checks the declared and enrolled
+generation and the node CA, then compares IDs, names, states and locks.
+If the inputs changed, inspect again. Never rerun a failed power job.
+
+The VM path checks the task result and actual state. A reboot needs a
+new VM process. Check guest readiness separately. For a host, success
+means Proxmox **accepted** the request. Confirm a shutdown through the
+offline alert, or confirm a reboot with fresh uptime and a recovery
+report. An unreachable host alone cannot prove a clean shutdown. Use
+the physical power button to bring it back. There is no force-stop action
+or alert suppression.
+
 ## Encrypted VM backups
 
 Keep `LAB_VM_BACKUP` unset until the backup VM has a trusted private
