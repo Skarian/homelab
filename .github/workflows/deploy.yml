@@ -175,16 +175,31 @@ jobs:
           ALERT_TO: op://${{ env.VAULT }}/monitoring/email
 
       - name: Publish enrollment and deploy
+        id: hosts
         env:
+          LAB_PLATFORM: ${{ vars.LAB_PLATFORM }}
           RECOVERY_HASHES: ${{ runner.temp }}/recovery.json
           LAB_MONITORING: ${{ vars.LAB_MONITORING }}
           PUSH_BASE: ${{ github.event.before }}
           TRIAL_PASS: ${{ matrix.pass }}
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
         run: bash deploy/run.sh
+      - name: Register the fleet using the verified platform VM sessions
+        if: ${{ !inputs.live_test && !inputs.trial && vars.LAB_PLATFORM == 'true' && steps.hosts.outputs.platform_work }}
+        env:
+          PLATFORM_WORK: ${{ steps.hosts.outputs.platform_work }}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+        run: |
+          export DOMAIN=${DOMAIN:-$(<config/domain)}
+          python3 -B deploy/commission.py "$PLATFORM_WORK"
       - name: Remove temporary recovery hashes
         if: always() && !inputs.live_test && !inputs.trial
-        run: rm -f -- "$RUNNER_TEMP/recovery.json"
+        env:
+          PLATFORM_WORK: ${{ steps.hosts.outputs.platform_work }}
+        run: |
+          rm -f -- "$RUNNER_TEMP/recovery.json"
+          if [[ $PLATFORM_WORK =~ ^/tmp/homelab-[a-zA-Z0-9]{10}$ ]]; then rm -rf -- "$PLATFORM_WORK"; fi
 
   report-deployment:
     needs: deploy
