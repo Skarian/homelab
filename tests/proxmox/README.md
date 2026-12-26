@@ -19,8 +19,8 @@ The owner keys are generated for the test. No live provider access is needed.
 5. Confirm a manual stop survives an apply. Reboot the host, verify both
    owner logins, then check that experiments cannot connect to hypervisor
    management or peer SSH. Destroy the VMs and check that the tokens are gone.
-6. For image and provisioning changes, boot pinned Ubuntu with a separate
-   owner account and verify cloud-init and SSH.
+6. For image and provisioning changes, boot pinned Ubuntu from Terraform
+   alone. Check the generated cloud-init data, owner SSH and sudo.
 
 The [platform job](../../.github/workflows/platform.yml) uses the same
 harness on a fresh node for PDM and PBS. See [backup recovery](../../backups/vm/README.md)
