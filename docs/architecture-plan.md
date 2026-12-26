@@ -1,10 +1,11 @@
 # Homelab architecture plan
 
-Updated 2026-12-22. This is the working plan for skaria.cloud.
-Start with the [milestones](#milestones) for what to build and the
-[build status](#build-status) for what has actually passed.
-Earlier candidates and reviews are summarized in [the history](architecture-history.md);
-they are not decisions.
+This document records the design as of 2026-12-22. Use the
+[first-host walkthrough](first-host.md) and [operations guide](operations.md)
+for the current implementation. In particular, native Terraform now owns VM
+placement, the guest owner manages applications, and backups cover whole VMs.
+The sections below preserve previous milestones, tradeoffs and evidence.
+Earlier candidates and reviews are summarized in [the history](architecture-history.md).
 
 On 2026-12-08 the user asked Opus to implement this plan, keep it lean, and expect
 evaluation on additional lines. Proceed through the build sequence with small,

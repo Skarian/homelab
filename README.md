@@ -17,8 +17,12 @@ configured from `main` by GitHub Actions.
 - [Backups](backups/vm/README.md) schedules encrypted whole-VM backups.
 - [Tests](tests/) contain the disposable Proxmox and live replacement rehearsals.
 
-## Docs
+## Start here
 
-- [Architecture plan](docs/architecture-plan.md): decisions, design, and build status
-- [Operations](docs/operations.md): one-time setup, USB image, onboarding, recovery
-- [Connected test](tests/proxmox/README.md)
+1. [Walk through the first host, a VM change and recovery](docs/first-host.md).
+2. [Configure the providers and installer](docs/operations.md).
+3. [Check the virtual tests](tests/proxmox/README.md) and [rehearse a restore](backups/vm/README.md).
+
+See [monitoring](docs/monitoring.md), [maintenance](maintenance/README.md)
+and [interactive staging](docs/staging.md) for day-to-day work.
+The [earlier architecture plan](docs/architecture-plan.md) records the original design.
