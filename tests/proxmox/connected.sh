@@ -149,6 +149,7 @@ GUEST
   connections open
   echo 'Preserving a deliberate stop across a routine deployment'
   node qm shutdown "$second" --timeout 120
+  bash "$repo/deploy/verify-vms.sh" --before pve1
   "$repo/deploy/node.sh" | tee "$workdir/update.log"
   grep -E '^pve1 +: .* changed=0 ' "$workdir/update.log"
   grep 'No changes. Your infrastructure matches the configuration.' "$workdir/update.log"

@@ -189,12 +189,15 @@ that excludes the first. Only the lowest numbered target goes first. A
 single-target change skips this selection.
 
 Deploy checks SSH and HTTPS on every selected host before a multi-host
-rollout. After each apply it rechecks access and compares managed VMs with
-the saved plan, including on a retry with no changes. It checks VM IDs,
-names and power states, then pings enabled guest agents on running VMs.
-Deliberately stopped VMs stay stopped. Application health stays inside the
-guest. A failed check leaves later hosts untouched. See the order and results
-in the Actions summary, fix the first failure and rerun Deploy.
+rollout and records VM power before bootstrap. An unexpected stop between
+that check and the Terraform plan blocks rollout. After each apply, Deploy
+rechecks access and compares VM IDs, names and power states with the plan,
+including on a no-change retry. It pings enabled agents on running VMs.
+The summary flags stopped VMs as unverified. A VM already off at preflight
+stays off with `ignore_changes = [started]`. Check the Proxmox task log to
+distinguish a deliberate stop from an earlier crash. Application health
+stays inside the guest. A failed check leaves later hosts untouched. Fix the
+first failure in the Actions summary and rerun Deploy.
 
 Adding another host does not move a VM. Superseded enrollment records stay
 available for recovery.

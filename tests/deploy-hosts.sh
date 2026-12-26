@@ -63,11 +63,14 @@ ssh() {
     return 0
   fi
   if [[ $* == *"/nodes/first/qemu --full 1"* ]]; then
-    case $sample_vm in
+    case ${sample_vm:-} in
+      before-plan)
+        if [[ -s $tmp/plans ]]; then echo '[{"vmid":321,"name":"data","status":"stopped","qmpstatus":"stopped"}]'
+        else echo '[{"vmid":321,"name":"data","status":"running","qmpstatus":"running"}]'; fi ;;
       missing) echo '[]' ;;
       renamed) echo '[{"vmid":321,"name":"other","status":"running","qmpstatus":"running"}]' ;;
       paused) echo '[{"vmid":321,"name":"data","status":"running","qmpstatus":"paused"}]' ;;
-      stopped|crashed) echo '[{"vmid":321,"name":"data","status":"stopped","qmpstatus":"stopped"}]' ;;
+      stopped|after-plan) echo '[{"vmid":321,"name":"data","status":"stopped","qmpstatus":"stopped"}]' ;;
       *) echo '[{"vmid":321,"name":"data","status":"running","qmpstatus":"running"}]' ;;
     esac
     return
@@ -102,7 +105,7 @@ if [[ -n ${sample_vm:-} && $HOMELAB_NODE == first ]]; then
   jq -n --arg test "$sample_vm" '{resource_changes:[{
     mode:"managed", type:"proxmox_virtual_environment_vm", address:"module.vm.example[0]",
     change:{actions:(if $test=="new" then ["create"] else ["no-op"] end),
-      after:{started:($test!="stopped"),name:"data",
+      after:{started:($test!="stopped" and $test!="before-plan"),name:"data",
              vm_id:(if $test=="new" then null elif $test=="wrong-id" then 123 else 321 end)}}}]}' > "$HOMELAB_WORKDIR/plan.json"
 else echo '{"resource_changes":[]}' > "$HOMELAB_WORKDIR/plan.json"; fi
 [[ $# == 0 && ! -v TF_VAR_guests && ! -v RCLONE_DRIVE_CONFIG ]] || exit 1
@@ -187,9 +190,10 @@ test ! -s verified
 : > plans
 (
   export success=true
-  for scenario in missing renamed paused crashed wrong-id broken-agent; do
+  for scenario in missing renamed paused before-plan after-plan wrong-id broken-agent; do
     if sample_vm=$scenario bash deploy/hosts.sh 2> refusal; then exit 1; fi
     grep -F 'first failed at Verifying managed VMs on first' stage
+    if [[ $scenario == before-plan ]]; then grep -F 'stopped between preflight and planning' refusal; fi
     test "$(wc -l < plans)" = 1
     test ! -s verified
     : > plans
@@ -200,6 +204,7 @@ test ! -s verified
     sample_vm=$scenario bash deploy/hosts.sh
     if [[ $scenario == stopped ]]; then
       if grep -F 'guest cmd' ssh.log; then exit 1; fi
+      grep -F 'first has stopped VMs. Their health is unknown.' summary
     else grep -F 'qm guest cmd 321 ping' ssh.log; fi
     test "$(wc -l < verified)" = 2
     : > plans
