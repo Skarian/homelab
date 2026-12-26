@@ -37,7 +37,16 @@ class Machine:
         return out.stdout.decode().strip()
 
     def script(self, script, **data):
-        return self.python((SCRIPTS / script).read_text(), data)
+        try:
+            return self.python((SCRIPTS / script).read_text(), data)
+        except subprocess.CalledProcessError as exc:
+            # Remote errors may contain credentials. Identify the stage and
+            # source locations without printing the command, input or traceback.
+            frames = re.findall(rb'^  File "<string>", line ([0-9]{1,5}), in ', exc.stderr or b"", re.M)
+            lines = ", ".join(n.decode() for n in frames[-4:])
+            stage = f"{script} ({data.get('action', 'setup')})"
+            print(f"{stage} failed" + (f" at lines {lines}" if lines else ""), file=sys.stderr)
+            raise
 
     def python(self, program, data):
         prefix = 'sudo -n env PYTHONPATH=/usr/local/sbin HOMELAB_CLIENT="${SSH_CONNECTION%% *}" ' if self.guest else ""

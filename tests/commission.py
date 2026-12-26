@@ -19,6 +19,26 @@ spec.loader.exec_module(dashboard)
 
 
 class NativeAPI(unittest.TestCase):
+    def test_remote_failure_reports_only_script_and_line_numbers(self):
+        code = r'''
+import commission, subprocess
+from pathlib import Path
+from unittest.mock import patch
+host = commission.Machine(Path("commission.py"), "test")
+err = subprocess.CalledProcessError(1, "secret-command", stderr=(
+    b'  File "<string>", line 93, in secret_helper\nValueError: secret-response\n'))
+with patch.object(host, "python", side_effect=err):
+    try:
+        host.script("pve-access.py", action="verify", tokens=["secret-input"])
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError("failure was swallowed")
+'''
+        run = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT / "deploy",
+                             check=True, capture_output=True)
+        self.assertEqual(run.stdout + run.stderr, b"pve-access.py (verify) failed at lines 93\n")
+
     @patch("http.client.HTTPSConnection")
     @patch("ssl.SSLContext")
     @patch.object(dashboard.socket, "gethostname", return_value="backup")
@@ -104,6 +124,48 @@ assert value == 'x'*36
         self.assertEqual(dashboard.reader(server, marker), {"value": "fake"})
         self.assertEqual([c.args[1] for c in server.api.call_args_list if len(c.args) > 1],
                          ["PUT", "DELETE", "POST"])
+
+    def test_console_grant_is_limited_to_the_managed_pool(self):
+        spec = importlib.util.spec_from_file_location("access", ROOT / "platform/pve-access.py")
+        access = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(access)
+        request = {"node": access.socket.gethostname().split(".")[0], "action": "prepare"}
+        users = ["homelab-pdm@pve", "homelab-agent@pve"]
+        roles = [{"roleid": "HomelabPower", "privs": "Sys.PowerMgmt,VM.PowerMgmt"},
+                 {"roleid": "HomelabConsole", "privs": "VM.Console"}]
+        pool = {"poolid": "homelab-console", "comment": "homelab-platform"}
+        accounts = [{"userid": user, "enable": 1, "comment": "homelab-platform"} for user in users]
+        acl = [{"ugid": user, "roleid": "PVEAuditor", "path": "/", "propagate": 1} for user in users]
+        acl.append({"ugid": users[0], "roleid": "HomelabPower", "path": "/", "propagate": 1})
+        with patch.object(access, "pve") as pve, patch.object(access.subprocess, "run") as run:
+            member = {"type": "qemu", "vmid": 300}
+            details = [dict(pool, members=[member])]
+            pve.return_value = details
+            self.assertEqual(access.console_paths(), {"/pool/homelab-console", "/vms/300"})
+            pve.side_effect = [[pool], details, roles, accounts, acl]
+            access.main(request)
+            run.assert_called_once_with(["pveum", "acl", "modify", "/pool/homelab-console", "--users",
+                                         users[0], "--roles", "HomelabConsole", "--propagate", "1"],
+                                        check=True, timeout=45)
+            run.reset_mock()
+            grant = {"ugid": users[0], "roleid": "HomelabConsole", "path": "/pool/homelab-console", "propagate": 1}
+            pve.side_effect = [[pool], details, roles, accounts, acl + [grant]]
+            access.main(request)
+            for responses in (
+                [[pool], [dict(pool, comment="foreign")]],
+                [[pool, dict(pool, poolid="homelab-console/nested")]],
+                [[pool], details, [roles[0], dict(roles[1], privs="VM.Console,Sys.Console")]],
+                [[pool], details, roles, accounts, acl + [dict(grant, path="/")]],
+                [[pool], details, roles, accounts, acl + [grant, dict(grant, ugid=users[1])]],
+            ):
+                pve.side_effect = responses
+                with self.assertRaises(ValueError):
+                    access.main(request)
+            for vmid in (9101, 9102, "9101"):
+                pve.side_effect = [[pool], [dict(pool, members=[dict(member, vmid=vmid)])]]
+                with self.assertRaises(ValueError):
+                    access.main(request)
+            run.assert_not_called()
 
     def test_pve_orphan_must_match_the_generation_and_vault_login(self):
         spec = importlib.util.spec_from_file_location("access", ROOT / "platform/pve-access.py")

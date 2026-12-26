@@ -20,6 +20,26 @@ validate() {
 }
 validate '.after.disk |= reverse'
 validate '.after.disk[1].size = 3'
+validate '(.before.pool_id,.after.pool_id) = "homelab-console"'
+if message=$(validate '.after.pool_id = "homelab-console"' 2>&1); then exit 1; fi
+grep -Fq 'Use separate pool membership' <<< "$message"
+console() {
+  jq -n '{pool_id:"homelab-console", type:"vm", vm_id:300, id:"homelab-console/vm/300"} as $member |
+    {resource_changes:[{mode:"managed",type:"proxmox_virtual_environment_pool_membership",
+       provider_name:"registry.terraform.io/bpg/proxmox", address:"membership.console",
+       change:{actions:["create"], after:$member}}]}' |
+    jq ".resource_changes[0] |= ($1)" | jq -e --arg allowed '' -f deploy/validate-plan.jq
+}
+console '.'
+withdraw='.change |= {actions:["delete"],before:.after,after:null}'
+console "$withdraw"
+for bad in '.change.after.vm_id=9101' '.change.after.vm_id=9102' 'del(.change.after.vm_id)' \
+           '.change.after.pool_id="homelab-console/nested"' '.type="proxmox_virtual_environment_pool"' \
+           "$withdraw | .change.before.pool_id=\"other\"" "$withdraw | .change.before.type=\"storage\"" \
+           "$withdraw | .type=\"proxmox_virtual_environment_vm\"" "$withdraw | .change.actions=[\"delete\",\"create\"]"; do
+  if message=$(console "$bad" 2>&1); then exit 1; fi
+  grep -Eq 'Reserve the guest console pool|plan deletes' <<< "$message"
+done
 for field in '.after.name="management"' '.after.vm_id=9102' '.after.tags=["homelab-platform"]' '.after.tags=["guest-management"]'; do
   if message=$(validate "$field" 2>&1); then exit 1; fi
   grep -Fq "Platform VM identities are reserved" <<< "$message"

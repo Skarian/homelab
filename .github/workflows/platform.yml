@@ -18,6 +18,7 @@ on:
       - tests/recovery.py
       - tests/commission.py
       - tests/proxmox/commission.sh
+      - tests/proxmox/console.py
       - tests/proxmox/writer.sh
       - tests/proxmox/gateway.py
       - tests/backup/gateway.py

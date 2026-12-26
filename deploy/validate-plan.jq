@@ -5,13 +5,32 @@ def growth_only:
   all(.before.disk[]; . as $old | any($new.disk[];
     .interface == $old.interface and .size >= $old.size));
 
+def console_pool: type == "string" and test("^homelab-console(/|$)");
+def membership: .type == "proxmox_virtual_environment_pool_membership";
+# Removing this specific link withdraws console access. The VM and pool stay.
+def withdrawal:
+  membership and .provider_name == "registry.terraform.io/bpg/proxmox" and
+  .change.actions == ["delete"] and (.change.before |
+    .pool_id == "homelab-console" and .type == "vm" and (.vm_id | type) == "number" and
+    .id == "homelab-console/vm/\(.vm_id)");
+
 (.resource_changes // []) as $changes |
-([$changes[] | select(.change.actions | index("delete")) | .address] - ($allowed | split(" "))) as $deletes |
+([$changes[] | select(.change.actions | index("delete")) | select(withdrawal | not) | .address] -
+  ($allowed | split(" "))) as $deletes |
 [$changes[] | select(.type == "proxmox_virtual_environment_vm" and .mode != "data")] as $vms |
 if any($vms[]; (.address | startswith("proxmox_virtual_environment_vm.platform[") | not) and
         (.change.after | .name == "management" or .name == "backup" or .vm_id == 9101 or .vm_id == 9102 or
           any(.tags[]?; . == "homelab-platform" or . == "guest-management" or . == "guest-backup")))
 then error("Platform VM identities are reserved")
+elif any($vms[]; (.change.after.pool_id | console_pool) and
+       ((.address | startswith("proxmox_virtual_environment_vm.platform[")) or
+        .change.before.pool_id != .change.after.pool_id))
+then error("Use separate pool membership for workload consoles")
+elif any($changes[]; .mode == "managed" and (.change.after.pool_id | console_pool) and
+       (.type == "proxmox_virtual_environment_pool" or
+        (membership and (.change.after |
+          .pool_id != "homelab-console" or (.vm_id | type) != "number" or .vm_id == 9101 or .vm_id == 9102))))
+then error("Reserve the guest console pool for known workload IDs")
 elif any($vms[]; .previous_address != null) and any($vms[]; .change.actions != ["no-op"])
 then error("Move VM addresses separately from VM changes")
 elif any(.output_changes.guests.before[]?, .prior_state.values.outputs.guests.value[]?; .app)

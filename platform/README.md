@@ -142,7 +142,7 @@ The agent uses native APIs. It never needs to invoke commissioning itself.
 | --- | --- | --- |
 | `operations@pdm!agent` | Agent reads the fleet | `ResourceAuditor` at `/resource` |
 | `homelab-agent@pve!gN` | Agent reads a node directly | `PVEAuditor` |
-| `homelab-pdm@pve!gN` | PDM connects to an enrolled host | `PVEAuditor`, `VM.PowerMgmt` and `Sys.PowerMgmt` |
+| `homelab-pdm@pve!gN` | PDM connects to an enrolled host | `PVEAuditor`, `VM.PowerMgmt` and `Sys.PowerMgmt`, plus `VM.Console` in `homelab-console` only |
 | `Proxmox management console` | Owner recovery in the VM console or dashboard | `root@pam` with SSH password login disabled |
 
 Grant the agent access only to the reader credentials. Never share the vault
@@ -150,6 +150,32 @@ writer, management console login, backing PDM tokens or deployment credentials.
 No agent power privileges or `Sys.Modify` are granted. USB enumeration may
 require `Sys.Modify` on PVE. Even without propagation it permits datacenter
 writes. Leave that decision to the owner.
+
+### Open a workload console
+
+The first full PDM registration creates an empty Proxmox resource pool
+named `homelab-console` on each host. Wait until the host is registered
+and the VM ID is known. For an existing VM named `delphi`, add a separate
+membership in its host's Terraform file and review the plan.
+
+```hcl
+resource "proxmox_virtual_environment_pool_membership" "delphi_console" {
+  pool_id = "homelab-console"
+  vm_id   = proxmox_virtual_environment_vm.delphi.vm_id
+}
+```
+
+Use the actual VM resource address. In PDM select the VM and open
+**Console**. The guest controls login. Membership gives the PDM connection
+interactive access, including the boot screen. Keep the two platform VMs,
+storage and subpools out. If the guest already belongs to another pool,
+use SSH or the host's interface. Neither reader gets a console.
+
+To withdraw access for new sessions, remove just the membership block.
+Check the plan deletes only that link, then verify the console is refused.
+Other deletions still require approval. Avoid setting `pool_id` directly
+on the VM. The [pinned provider](https://github.com/bpg/terraform-provider-proxmox/blob/v0.91.0/proxmoxtf/resource/vm/vm.go#L1292-L1299)
+ignores clearing that field, which can leave access in place.
 
 Use `GET /api2/json/resources/list?max-age=0` to find a VM. A cached result
 can survive a disconnect. Confirm the chosen host through
