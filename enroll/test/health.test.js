@@ -67,20 +67,20 @@ test('platform summaries expose only health, and stopped machines cannot clear e
   await toggle(true)
   expect((await send({ ...healthy, extra: 'private detail', security: 1, expires: 0 })).status).toBe(200)
   expect(JSON.stringify(await status())).not.toContain('private detail')
-  expect(await deliver()).toEqual(['Alert first/management-security\nAlert first/management-certificate'])
+  expect(await deliver()).toEqual(['Alert first/management/security\nAlert first/management/certificate'])
   await send({ ...healthy, ready: false, security: 1, expires: null })
-  expect(await deliver()).toEqual(['Alert first/management-offline'])
+  expect(await deliver()).toEqual(['Alert first/management/offline'])
   await send(null)
   expect(await deliver()).toEqual([])
   await report(normal)
-  expect(await deliver()).toEqual(['Alert first/backup-offline'])
+  expect(await deliver()).toEqual(['Alert first/backup/offline'])
   await send(healthy, { ...healthy, ready: false })
-  expect((await status()).active).toEqual(['first/backup-offline'])
+  expect((await status()).active).toEqual(['first/backup/offline'])
   await send(healthy)
   expect((await status()).active).toEqual([])
-  expect((await deliver())[0]).toContain('Recovered first/backup-offline')
+  expect((await deliver())[0]).toContain('Recovered first/backup/offline')
   await send({ ...healthy, expires: Math.floor(Date.now() / 1000) + 13 * 86400, updates: null, security: null })
-  expect((await status()).active).toEqual(['first/management-updates-unknown', 'first/management-certificate'])
+  expect((await status()).active).toEqual(['first/management/updates-unknown', 'first/management/certificate'])
   await report({ ...normal, appliances: {} })
   expect((await status()).active).toEqual([])
   for (const appliances of [null, [], { personal: healthy }, { backup: 'private' },
@@ -250,6 +250,21 @@ test('failure messages link to the run and health events do not leak enrollment 
   expect(await deliver()).toEqual(['Recovered deployment/failed https://github.com/example/homelab/actions/runs/23456'])
   await call('POST', 'event/deployment', admin, { ok: false, run: '12345' })
   expect((await status()).jobs.deployment.run).toBe('23456')
+})
+
+test('a backup callback clears its own incidents while the PBS guest agent is offline', async () => {
+  const old = new Date(Date.now() - 32 * 3600_000).toISOString()
+  await session(store => store.kv.put('host:first', {
+    state: 'verified', generation: 1, backup: { kind: 'vm', at: old, lastSuccess: old },
+  }))
+  await toggle(true)
+  await backup('failure')
+  await report({ ...normal, appliances: { backup: null } })
+  await deliver()
+  await backup('success')
+  const recovered = await deliver()
+  expect(recovered).toEqual(['Recovered first/backup-failed\nRecovered first/backup-overdue'])
+  expect((await status()).active).toEqual(['first/backup/offline'])
 })
 
 test('a failed backup stays overdue despite heartbeats or repeated failures', async () => {

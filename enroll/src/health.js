@@ -87,7 +87,7 @@ function refresh(store, state, now) {
     if (report.diskErrors) active.push(name + '/disk')
     packages(name + '/', report, state.active, active)
     for (const [role, sample] of Object.entries(report.appliances ?? {})) {
-      const prefix = name + '/' + role + '-'
+      const prefix = name + '/' + role + '/'
       if (!sample?.ready) active.push(prefix + 'offline')
       if (!sample) {
         // Losing the guest agent does not repair a bad certificate or apply updates.

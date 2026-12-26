@@ -34,7 +34,7 @@ Each host checks only the platform VMs assigned to it by Terraform. It checks
 the current VM name and tags before passing a read-only probe through the QEMU
 guest agent. The guest receives no report credential. A stopped VM, an
 unavailable agent or a failed check raises a separate incident, such as
-`first/backup-offline`. The host can still report on itself and the other VM.
+`first/backup/offline`. The host can still report on itself and the other VM.
 The check never starts a stopped guest.
 
 The probe checks the native dashboard page, daily renewal timer and package
