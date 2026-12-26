@@ -170,7 +170,19 @@ ln -s /dev/shm/pbs /run/proxmox-backup/shmem
 bin=/usr/lib/x86_64-linux-gnu/proxmox-backup
 "$bin/proxmox-backup-api" >/tmp/api.log 2>&1 &
 api=$!
-until [[ -s /etc/proxmox-backup/proxy.pem ]]; do kill -0 "$api"; sleep 1; done
+until [[ -s /etc/proxmox-backup/proxy.pem ]]; do
+  if ! kill -0 "$api" 2>/dev/null; then
+    status=0
+    wait "$api" || status=$?
+    # Keep the daemon log private when using real providers.
+    echo "PBS API exited before certificate creation (status $status)" >&2
+    if grep -Fq 'string too long' /tmp/api.log && grep -Fq 'maxsize=64' /tmp/api.log; then
+      echo 'Check the container hostname and DNS search suffix against the 64-byte certificate name limit' >&2
+    fi
+    exit 1
+  fi
+  sleep 1
+done
 if [[ -f /run/staging/host ]]; then bash /test/staging/login.sh certificate; fi
 runuser -u backup -- "$bin/proxmox-backup-proxy" >/tmp/proxy.log 2>&1 &
 proxy=$!
