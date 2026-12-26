@@ -44,10 +44,17 @@ beforeEach(async () => {
   })
 })
 
-test('the scheduled Worker delivers a single fleet incident and recovery through its mail binding', async () => {
+test('the scheduled Worker sends one fleet incident and recovery to a local mail sink', async ({ onTestFinished }) => {
   const nodes = ['first', 'second', 'third', 'fourth', 'fifth']
+  // The test runtime resolves the handler directly. Failures reject its promise.
   const scheduled = () => exports.default.scheduled({ cron: '*/5 * * * *' })
   const inbox = () => session(store => store.kv.get('test-inbox') ?? [])
+  onTestFinished(() => session(store => {
+    delete store.env.FAKE_GITHUB
+    delete store.env.MAIL
+    store.kv.delete('test-inbox')
+    for (const name of nodes.slice(1)) store.kv.delete('host:' + name)
+  }))
   await session(store => {
     store.env.FAKE_GITHUB = '1'
     store.env.HOSTS = JSON.stringify(Object.fromEntries(nodes.map(name => [name, { generation: 1 }])))
