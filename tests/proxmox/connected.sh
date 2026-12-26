@@ -73,6 +73,8 @@ independent_vms() (
   sed 's/"workload"/"debian"/; s/\.workload :/.debian :/' \
     "$fixture/guests.tf" > "$TF_DIR/host.tf"
   echo 'locals { workloads = toset(["delphi"]) }' > "$TF_DIR/names.tf"
+  # Pool.Allocate can create the pool even when provider readback is denied.
+  echo 'resource "proxmox_virtual_environment_pool" "workloads" { pool_id = "trial-workloads" }' > "$TF_DIR/pool.tf"
   "$repo/deploy/node.sh"
   id=$(terraform -chdir="$TF_DIR" output -json workload_ids | jq -er .delphi)
   pin delphi "$id"
@@ -95,6 +97,8 @@ TF
     length == 1 and (.[0] | .previous_address == "proxmox_virtual_environment_vm.debian[\"delphi\"]" and
       .address == "proxmox_virtual_environment_vm.workload[\"delphi\"]" and .change.actions == ["no-op"] and
       (.change.after.vm_id | tostring) == $id)' "$workdir/plan.json"
+  jq -e 'any(.resource_changes[]; .address=="proxmox_virtual_environment_pool.workloads" and
+    .change.after.pool_id=="trial-workloads" and .change.actions==["no-op"])' "$workdir/plan.json"
   identity | cmp "$workdir/before" -
   test ! -e "$workdir/guest-ssh-config"
   check_tls
@@ -158,7 +162,7 @@ GUEST
   isolate_and_restart
   tokens_gone
   destroy
-  rm "$TF_DIR"/{names,host,move}.tf
+  rm "$TF_DIR"/{names,host,move,pool}.tf
 )
 
 deploy() {
