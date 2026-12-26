@@ -58,6 +58,12 @@ a warning, unreadable state, a run lasting 24 hours or eight days without
 success. The first run has the same eight-day window. A retry in progress
 keeps the incident open. A successful nightly backup cannot clear it.
 
+The Saturday job checks new snapshots across all host namespaces.
+After 21 days, a successful verification becomes eligible for another
+check on the next weekly pass. Budget for reads of retained data, including
+downloads when chunks have left the cache. See the
+[PBS verification guidance](https://pbs.proxmox.com/docs/maintenance.html#verification).
+
 Inspect the job in the backup dashboard, correct the problem and rerun that
 job. Check the next report in `/alerts`. The probe reads the two local PBS
 4.2 scheduler records in `/var/lib/proxmox-backup/jobstates`. Only the status

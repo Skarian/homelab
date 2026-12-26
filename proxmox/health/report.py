@@ -82,15 +82,19 @@ def weekly_job(path):
             if not isinstance(record, dict) or len(record) != 1:
                 return "unknown"
             if "started" in record:
-                if not record["started"]["upid"]:
+                if not isinstance(record["started"]["upid"], str) or not record["started"]["upid"]:
                     return "unknown"
                 # Do not clear an incident until the in-progress retry finishes.
                 age = time.time() - os.fstat(stream.fileno()).st_mtime
-                return "pending" if 0 <= age < 86400 else "overdue"
+                if age < 0:
+                    return "unknown"
+                return "pending" if age < 86400 else "overdue"
         if "created" in record:
             at, status = record["created"]["time"], "pending"
         else:
             result = record["finished"]["state"]
+            if not isinstance(result, dict) or len(result) != 1:
+                return "unknown"
             if "OK" not in result:
                 return "failed"
             at, status = result["OK"]["endtime"], "ok"

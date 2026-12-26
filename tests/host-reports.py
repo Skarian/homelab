@@ -22,6 +22,10 @@ class Reports(unittest.TestCase):
             self.assertEqual(weekly_job(path), "unknown")
             for record, expected in [
                 ({"created": {"time": now}}, "pending"),
+                ({"created": {"time": now + 1}}, "unknown"),
+                ({"started": {"upid": ""}}, "unknown"),
+                ({"finished": {"state": "OK"}}, "unknown"),
+                ({"finished": {"state": {"Warning": {"count": 1, "endtime": now}}}}, "failed"),
                 ({"created": {"time": now - 8 * 86400}}, "overdue"),
                 ({"finished": {"state": {"OK": {"endtime": now - 7 * 86400}}}}, "ok"),
                 ({"finished": {"state": {"OK": {"endtime": now - 8 * 86400}}}}, "overdue"),
@@ -36,6 +40,8 @@ class Reports(unittest.TestCase):
             self.assertEqual(weekly_job(path), "pending")
             os.utime(path, (now, now - 86400))
             self.assertEqual(weekly_job(path), "overdue")
+            os.utime(path, (now, now + 1))
+            self.assertEqual(weekly_job(path), "unknown")
 
     def setUp(self):
         self.store = dict(type="lvmthin", active=1, enabled=1, used=9, total=10)

@@ -47,9 +47,17 @@
   MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
   cmp issued db.json
   node bash -se < "$repo/tests/backup/timer.sh" | grep -F 'No workload VMs.'
+  # Back up a stopped guest through the commissioned writer. A completed
+  # verification of an empty store would prove only that the scheduler ran.
+  node qm create 9197 --name verify-test --onboot 0 --memory 128 --scsi0 local-lvm:1
+  node bash -se < "$repo/tests/backup/timer.sh" |
+    grep -F 'Confirmed encrypted configuration and 1 disk(s) in vm/9197/'
+  node qm destroy 9197
+  dashboard backup 'sudo proxmox-backup-manager verify-job list --output-format json' |
+    jq -e 'any(.[]; .id == "homelab" and ."outdated-after" == 21)'
   # Exercise the scheduler itself. A manual datastore verification uses
   # another task type and cannot clear a failed scheduled job.
-  dashboard backup 'sudo proxmox-backup-manager verify-job run homelab'
+  dashboard backup 'sudo proxmox-backup-manager verify-job run homelab' | grep -E '^verify .+:vm/9197/'
   dashboard backup 'sudo proxmox-backup-manager garbage-collection start homelab'
   node "cd /run/platform-report && python3 -B -c 'import json, report; print(json.dumps(report.appliance(\"backup\", 9102, {\"bridge\": True})))'" |
     jq -e '.ready and .verify == "ok" and .gc == "ok"'

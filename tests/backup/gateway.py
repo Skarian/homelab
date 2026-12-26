@@ -17,6 +17,25 @@ MACHINE = "a" * 32
 
 
 class Gateway(unittest.TestCase):
+    @patch("gateway.run")
+    def test_weekly_job_covers_all_namespaces_and_rechecks_old_points(self, run):
+        job = {"id": "homelab", "store": "homelab", "schedule": "sat 13:00"}
+        gateway.verification(lambda _: [])
+        run.assert_called_once_with("proxmox-backup-manager", "verify-job", "create", "homelab",
+                                    "--store", "homelab", "--schedule", "sat 13:00", "--outdated-after", "21")
+        for change in ({}, {"outdated-after": 90}):
+            run.reset_mock()
+            gateway.verification(lambda _: [job | change])
+            run.assert_called_once_with("proxmox-backup-manager", "verify-job", "update", "homelab",
+                                        "--outdated-after", "21")
+        run.reset_mock()
+        for change in ({"outdated-after": 21}, {"outdated-after": 7}, {"ignore-verified": False}):
+            gateway.verification(lambda _: [job | change])
+        for change in ({"store": "other"}, {"ns": "first"}, {"max-depth": 0}, {"schedule": ""}):
+            with self.assertRaises(ValueError):
+                gateway.verification(lambda _: [job | change])
+        run.assert_not_called()
+
     def test_drive_requires_its_own_app_and_ignores_only_refreshed_access(self):
         base = """[gdrive]
 type = drive
