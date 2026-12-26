@@ -15,6 +15,7 @@ MiB = 1024**2
 GiB = 1024**3
 HOST_MEMORY = 2 * GiB
 PINNED_TEMPLATES = {9001, 9002, 9003}
+DISK_UNITS = {"": 1, "K": 1024, "M": MiB, "G": GiB, "T": 1024 * GiB}
 
 
 def require(condition, message):
@@ -90,7 +91,7 @@ def online_growth(get, current, edits):
         guest = current["guests"][vmid]
         if guest["status"] == "stopped":
             continue
-        live = get(f"nodes/{current['node']}/qemu/{vmid}/config?current=1")
+        live = get(f"nodes/{quote(current['node'], safe='')}/qemu/{vmid}/config?current=1")
         for disk in disks:
             port = disk["interface"]
             require(live.get(port) == guest["config"][port], f"VM {vmid} has pending changes on {port}")
@@ -99,9 +100,12 @@ def online_growth(get, current, edits):
 
 
 def verify_growth(plan, get):
+    growing = list(resizes(changes(plan)[0]))
+    if not growing:
+        return
+    root = "nodes/" + quote(plan["variables"]["node_name"]["value"], safe="") + "/"
     sizes = {}
-    for vmid, _, larger in resizes(changes(plan)[0]):
-        root = "nodes/" + quote(plan["variables"]["node_name"]["value"], safe="") + "/"
+    for vmid, _, larger in growing:
         path = f"{root}qemu/{vmid}/config"
         config, live = get(path), get(path + "?current=1")
         for disk in larger:
@@ -112,9 +116,8 @@ def verify_growth(plan, get):
             volid = dict(volumes(config))[port]
             size = re.search(r",size=(\d+)([KMGT]?)(?:,|$)", config[port])
             expected = disk["size"] * GiB
-            units = {"": 1, "K": 1024, "M": MiB, "G": GiB, "T": 1024 * GiB}
             require(config[port] == live.get(port) and sizes[store].get(volid) == expected and size and
-                    int(size[1]) * units[size[2]] == expected,
+                    int(size[1]) * DISK_UNITS[size[2]] == expected,
                     f"Check VM {vmid} {port} in Proxmox before retrying. Configuration and volume must both match the plan")
 
 

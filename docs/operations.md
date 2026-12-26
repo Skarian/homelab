@@ -431,9 +431,12 @@ To add space to a VM, increase only the existing disk's `size` in Terraform.
 Deploy checks the live disk options first. On an imported VM, Proxmox may
 omit `aio` even when Terraform shows `io_uring`. Writing that default can
 reboot the VM and leave a stale size in its configuration. If the check
-asks for a stop, inspect `qm pending <id>`, arrange a graceful shutdown,
-then deploy while stopped. Check the guest's `started` lifecycle rule
-before applying. Keep other changes separate.
+asks for a stop, inspect `qm pending <id>` first. Plan the outage from the
+live capacity recheck through deployment. A VM with `started = true` needs
+`ignore_changes = [started]` to preserve a deliberate stop. Shut it down
+gracefully, rerun the check and deploy while stopped. The first offline
+resize writes the explicit I/O mode. Check `qm config <id>` before restarting.
+Change disk options separately from growing disks.
 
 After a resize, Deploy checks the active and next-boot disk configurations
 and the size of the backing volume. If they disagree, stop and inspect

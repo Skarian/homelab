@@ -19,5 +19,10 @@ then error("Hand off managed applications and their backups before moving VM add
 elif any($vms[].change;
        .actions == ["update"] and (growth_only | not))
 then error("Only disk growth is supported in place")
+elif any($vms[].change; .actions == ["update"] and
+       ([.before.disk[].size] | add) != ([.after.disk[].size] | add) and
+       (.before.disk | map(del(.size)) | sort_by(.interface)) !=
+       (.after.disk | map(del(.size)) | sort_by(.interface)))
+then error("Separate disk growth from disk option changes")
 elif ($deletes | length) > 0 then error("plan deletes \($deletes)")
 else true end
