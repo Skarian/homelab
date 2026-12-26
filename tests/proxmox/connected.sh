@@ -153,11 +153,13 @@ GUEST
   connections open
   echo 'Preserving a deliberate stop across a routine deployment'
   node qm shutdown "$second" --timeout 120
+  bash "$repo/deploy/verify-vms.sh" --before pve1
   "$repo/deploy/node.sh" | tee "$workdir/update.log"
   grep -E '^pve1 +: .* changed=0 ' "$workdir/update.log"
   grep 'No changes. Your infrastructure matches the configuration.' "$workdir/update.log"
   jq -e 'all(.resource_changes[]; .change.actions == ["no-op"])' "$workdir/plan.json"
   node qm status "$second" | grep -Fx 'status: stopped'
+  bash "$repo/deploy/verify-vms.sh" "$TF_DIR" pve1
   identity | cmp "$workdir/before" -
   isolate_and_restart
   tokens_gone

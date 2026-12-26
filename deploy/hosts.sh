@@ -138,6 +138,8 @@ deploy_node() (
   if (( multiple )); then
     progress "Rechecking access after deployment on $node"
     check_access "$node" "$address" "$work"
+    progress "Verifying managed VMs on $node before continuing rollout"
+    bash "$repo/deploy/verify-vms.sh" "$tf" "$node"
   fi
   backups=false
   if [[ ${LAB_VM_BACKUP:-} == true ]]; then
@@ -209,6 +211,8 @@ fi
     if (( multiple )); then
       progress "Checking access to $name before rollout"
       check_access "$name" "$address" "$dir"
+      HOMELAB_SSH_CONFIG=$dir/ssh_config HOMELAB_NODE=$name HOMELAB_WORKDIR=$dir \
+        bash "$repo/deploy/verify-vms.sh" --before "$name"
     fi
     if [[ -n ${RECOVERY_HASHES:-} ]]; then
       expected=$(jq -er --arg node "$name" '.[$node].hash' "$RECOVERY_HASHES" | sha256sum)
