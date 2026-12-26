@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Send a small health summary without disk, VM or package identifiers."""
 
+from email.utils import parsedate_to_datetime
 from http.client import HTTPSConnection
 import json
 from pathlib import Path
@@ -18,18 +19,37 @@ def read(path, *options, timeout=None):
         ["pvesh", "get", f"/nodes/{node}/{path}", *options, "--output-format", "json"], timeout=timeout))
 
 
+def security_current(apt_pkg):
+    # A fresh PVE or Debian updates list says nothing about the security feed.
+    sources = apt_pkg.SourceList()
+    sources.read_main_list()
+    lists = Path(apt_pkg.config.find_dir("Dir::State::lists"))
+    arch = apt_pkg.config.find("APT::Architecture")
+    security = [s for s in sources.list if s.dist.endswith("-security")]
+    for source in security:
+        prefix = apt_pkg.uri_to_filename(f"{source.uri}dists/{source.dist}/")
+        packages = lists.glob(f"{prefix}main_binary-{arch}_Packages*")
+        if not source.is_trusted or not any(p.is_file() and p.stat().st_size for p in packages):
+            return False
+        release = (lists / (prefix + "InRelease")).read_text()
+        until = next((line.removeprefix("Valid-Until:").strip() for line in release.splitlines()
+                      if line.startswith("Valid-Until:")), None)
+        if not until or parsedate_to_datetime(until).timestamp() <= time.time():
+            return False
+    return bool(security)
+
+
 def updates():
-    # Unpopulated or stale indices must not be interpreted as a clean bill of health.
     try:
         import apt
-        lists = Path("/var/lib/apt/lists")
-        if not any(time.time() - p.stat().st_ctime < 7 * 86400 for p in lists.glob("*InRelease")):
+        import apt_pkg
+        if not security_current(apt_pkg):
             return None, None
         candidates = [pkg.candidate for pkg in apt.Cache() if pkg.is_upgradable]
         security = sum(any("security" in (src.label + " " + src.archive).lower()
                            for src in ver.origins) for ver in candidates)
         return len(candidates), security
-    except (ImportError, OSError, SystemError):
+    except (ImportError, OSError, SystemError, ValueError, OverflowError):
         return None, None
 
 

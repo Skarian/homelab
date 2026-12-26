@@ -22,7 +22,10 @@ Use the email switch below to mute mail while keeping the checks running.
 
 Each report contains the fullest local store, the highest thin metadata usage,
 the counts of failed and unknown disk health readings, and the pending package
-and security update counts. Stale or absent package lists give null counts.
+and security update counts. On these Debian hosts and appliances the collector
+checks the configured security feed, its main package index for this architecture
+and the signed metadata's validity deadline. A missing, untrusted or expired
+security feed gives unknown counts even if another repository just refreshed.
 No packages are installed by this check. An unknown package count raises an
 incident until a current result arrives. A host report cannot mark a backup
 successful. The status page and the monitor both use the separate authenticated
