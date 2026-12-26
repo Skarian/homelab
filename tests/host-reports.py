@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import ssl
 import subprocess
@@ -8,10 +9,34 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxmox" / "health"))
-from report import appliance, dashboard_health, summary, send, updates
+from report import appliance, dashboard_health, summary, send, updates, weekly_job
 
 
 class Reports(unittest.TestCase):
+    def test_weekly_pbs_checks_require_recent_success(self):
+        now = 1800000000
+        with TemporaryDirectory() as directory, patch("report.time.time", return_value=now):
+            path = Path(directory) / "job.json"
+            self.assertEqual(weekly_job(path), "unknown")
+            path.write_text("{")
+            self.assertEqual(weekly_job(path), "unknown")
+            for record, expected in [
+                ({"created": {"time": now}}, "pending"),
+                ({"created": {"time": now - 8 * 86400}}, "overdue"),
+                ({"finished": {"state": {"OK": {"endtime": now - 7 * 86400}}}}, "ok"),
+                ({"finished": {"state": {"OK": {"endtime": now - 8 * 86400}}}}, "overdue"),
+                ({"finished": {"state": {"OK": {"endtime": now + 1}}}}, "unknown"),
+                ({"finished": {"state": {"Error": {"message": "private", "endtime": now}}}}, "failed"),
+                ({"unexpected": "private"}, "unknown"),
+            ]:
+                path.write_text(json.dumps(record))
+                self.assertEqual(weekly_job(path), expected)
+            path.write_text(json.dumps({"started": {"upid": "private"}}))
+            os.utime(path, (now, now))
+            self.assertEqual(weekly_job(path), "pending")
+            os.utime(path, (now, now - 86400))
+            self.assertEqual(weekly_job(path), "overdue")
+
     def setUp(self):
         self.store = dict(type="lvmthin", active=1, enabled=1, used=9, total=10)
         self.pool = dict(lv_state="a", metadata_used=1, metadata_size=4)
@@ -70,12 +95,17 @@ class Reports(unittest.TestCase):
     def test_agent_only_visits_current_platform_guests(self, read, execute):
         config = dict(domain="lab.test", token="never-forward-this", sso=True, bridge=True)
         read.return_value = dict(name="backup", tags="homelab-platform;guest-backup;terraform")
-        sample = dict(ready=True, updates=1, security=0, expires=1800000000)
+        sample = dict(ready=True, updates=1, security=0, expires=1800000000, verify="failed", gc="ok")
         execute.return_value = json.dumps({"exitcode": 0, "out-data": json.dumps(dict(sample, private=1))})
         self.assertEqual(appliance("backup", 9102, config), sample)
         read.assert_called_once_with("qemu/9102/config", "--current", "1", timeout=15)
         self.assertEqual(execute.call_args.args[0][-3:], ["backup", "lab.test", "homelab-bridge.service"])
         self.assertNotIn(config["token"], str(execute.call_args))
+        execute.return_value = json.dumps({"exitcode": 0, "out-data": json.dumps(
+            dict(sample, verify="private", gc="disabled"))})
+        self.assertEqual(appliance("backup", 9102, config), dict(sample, verify="unknown", gc="unknown"))
+        self.assertEqual(appliance("backup", 9102, dict(config, bridge=False)),
+                         dict(sample, verify="disabled", gc="disabled"))
         for response in ({"pid": 12}, {"exitcode": 0, "out-data": "invalid"},
                          {"exitcode": 0, "out-data": json.dumps(dict(sample, updates="private"))}):
             execute.return_value = json.dumps(response)

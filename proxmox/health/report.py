@@ -4,6 +4,7 @@
 from email.utils import parsedate_to_datetime
 from http.client import HTTPSConnection
 import json
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -69,6 +70,37 @@ def summary(stores, pools, disks, packages):
     }
 
 
+JOB_STATES = ("ok", "pending", "failed", "overdue", "unknown")
+
+
+def weekly_job(path):
+    # PBS 4.2 records one state per scheduled job. Task history also contains
+    # unrelated manual checks and can rotate away before the next weekly run.
+    try:
+        with path.open() as stream:
+            record = json.load(stream)
+            if not isinstance(record, dict) or len(record) != 1:
+                return "unknown"
+            if "started" in record:
+                if not record["started"]["upid"]:
+                    return "unknown"
+                # Do not clear an incident until the in-progress retry finishes.
+                age = time.time() - os.fstat(stream.fileno()).st_mtime
+                return "pending" if 0 <= age < 86400 else "overdue"
+        if "created" in record:
+            at, status = record["created"]["time"], "pending"
+        else:
+            result = record["finished"]["state"]
+            if "OK" not in result:
+                return "failed"
+            at, status = result["OK"]["endtime"], "ok"
+        if type(at) is int and 0 < at <= time.time():
+            return status if time.time() - at < 8 * 86400 else "overdue"
+    except (KeyError, OSError, TypeError, ValueError):
+        pass
+    return "unknown"
+
+
 def dashboard_health(role, domain, extra):
     # Run inside a platform VM. The caller supplies no credentials or host settings.
     sys.path.insert(0, "/usr/local/sbin")
@@ -83,6 +115,10 @@ def dashboard_health(role, domain, extra):
     services.append(f"proxmox-{product}-daily-update.timer")
     packages, security = updates()
     result = dict(ready=False, updates=packages, security=security, expires=None)
+    if role == "backup":
+        state = Path("/var/lib/proxmox-backup/jobstates")
+        result["verify"] = weekly_job(state / "verificationjob-homelab.json") if extra else "disabled"
+        result["gc"] = weekly_job(state / "garbage_collection-homelab.json") if extra else "disabled"
     if domain:
         # A stopped service cannot tell us whether its certificate is valid.
         try:
@@ -137,7 +173,12 @@ def appliance(role, vmid, config):
         fields = ("updates", "security", "expires")
         if not all(data[k] is None or type(data[k]) is int and 0 <= data[k] < 2**53 for k in fields):
             return None
-        return {k: data[k] for k in ("ready", *fields)}
+        sample = {k: data[k] for k in ("ready", *fields)}
+        if role == "backup":
+            for job in ("verify", "gc"):
+                value = data.get(job)
+                sample[job] = (value if value in JOB_STATES else "unknown") if extra else "disabled"
+        return sample
     except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
         # Stopped VM or an unavailable agent. Keep reporting host and other VM health.
         return None

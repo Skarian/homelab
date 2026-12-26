@@ -47,6 +47,12 @@
   MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
   cmp issued db.json
   node bash -se < "$repo/tests/backup/timer.sh" | grep -F 'No workload VMs.'
+  # Exercise the scheduler itself. A manual datastore verification uses
+  # another task type and cannot clear a failed scheduled job.
+  dashboard backup 'sudo proxmox-backup-manager verify-job run homelab'
+  dashboard backup 'sudo proxmox-backup-manager garbage-collection start homelab'
+  node "cd /run/platform-report && python3 -B -c 'import json, report; print(json.dumps(report.appliance(\"backup\", 9102, {\"bridge\": True})))'" |
+    jq -e '.ready and .verify == "ok" and .gc == "ok"'
   ssh -F "$guest" backup sudo bash -se < "$repo/tests/proxmox/writer.sh"
   MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
   cmp issued db.json

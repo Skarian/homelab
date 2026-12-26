@@ -1,5 +1,7 @@
 const minute = 60_000, day = 1440 * minute
 const key = 'monitor'
+const backupJobs = ['verify', 'gc']
+const jobStates = ['ok', 'pending', 'failed', 'overdue', 'unknown', 'disabled']
 const read = store => store.kv.get(key) ?? {
   enabled: false, since: Date.now(), reports: {}, jobs: {}, active: [], mailed: [], history: [],
 }
@@ -95,6 +97,14 @@ function refresh(store, state, now) {
         continue
       }
       packages(prefix, sample, state.active, active)
+      if (role === 'backup') {
+        for (const job of backupJobs) {
+          const id = prefix + job
+          // An in-progress retry or older collector cannot certify recovery.
+          if (['pending', undefined].includes(sample[job]) ? state.active.includes(id)
+            : !['ok', 'disabled'].includes(sample[job])) active.push(id)
+        }
+      }
       if (sample.expires === null
         ? !sample.ready && state.active.includes(prefix + 'certificate')
         : sample.expires * 1000 - now < 14 * day)
@@ -143,6 +153,10 @@ export async function report(request, name) {
       const { ready, updates, security, expires } = sample
       if (typeof ready !== 'boolean' || ![updates, security, expires].every(nullableCount)) return invalid()
       appliances[role] = { ready, updates, security, expires }
+      if (role === 'backup' && backupJobs.some(job => job in sample)) {
+        if (!backupJobs.every(job => jobStates.includes(sample[job]))) return invalid()
+        for (const job of backupJobs) appliances[role][job] = sample[job]
+      }
     }
   }
   const current = this.kv.get('host:' + name)
