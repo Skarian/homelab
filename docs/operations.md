@@ -1,7 +1,7 @@
 # Operations
 
-How the implemented pieces are set up and used. Status and evidence live in the
-[architecture plan](architecture-plan.md#build-status).
+Start with the [first-host walkthrough](first-host.md) for the order of
+operations and what the disposable tests cover.
 
 ## One-time setup
 
@@ -15,7 +15,8 @@ needs a separate recovery vault as described below.
 To copy the setup, use the item and field names below in your own vault. Set the domain in
 [`config/domain`](../config/domain). GitHub can override it with `LAB_DOMAIN`, and local commands with `DOMAIN`.
 Set `OP_VAULT` if the vault differs from `skaria.cloud`. Put the listed
-non-secret variables in the GitHub environment.
+non-secret service settings in the GitHub environment. Use repository
+variables for the switches evaluated before a job enters that environment.
 
 | Service | Vault item and fields | Provider setup and GitHub variables |
 | --- | --- | --- |
@@ -124,12 +125,21 @@ for the exact folder and state key. Use **Backup rehearsal** with
 `retry_cleanup` and the completed parent run ID to retry Drive cleanup.
 These jobs can access real providers. Run only trusted main code.
 
-For the physical lab, open enrollment once after the initial Worker deployment.
-A new or restored store stays closed until you reconcile its records.
+For the physical lab, open enrollment once after the initial Worker deployment
+and approval to accept the declared host. A new or restored store stays closed
+until you reconcile its records. Keep the bearer token out of arguments and logs.
 
 ```bash
-curl -fsS -X POST -H "Authorization: Bearer $(op read op://skaria.cloud/deploy-token/password)" https://enroll.skaria.cloud/open
+token=$(op read "op://${OP_VAULT:-skaria.cloud}/deploy-token/password") &&
+  printf 'Authorization: Bearer %s\n' "$token" |
+  curl -fsS -X POST -H @- "https://enroll.${DOMAIN:-$(<config/domain)}/open"
+unset token
 ```
+
+The global open flag stays set after a claim. A served generation is
+ineligible for another install. Without a pending name, a new machine cannot
+claim one. Reopening also resets failed attempts and preserves code replay
+protection. Disabling Deploy alone does not revoke a published Worker.
 
 For interactive inspection of a restored backup on disposable infrastructure,
 see [Interactive backup rehearsal](staging.md). It has a separate environment,
@@ -140,7 +150,7 @@ tailnet identity and Google account.
 In the dedicated vault, use a Login named `installer` with a one-time password
 field named `otp`. Use a random 20-byte Base32 secret (32 characters) in
 `otpauth://totp/Homelab?secret=<seed>` without extra parameters. Keep the default six digits and 30 seconds.
-After rotation, run **Actions ? Deploy ? Run workflow** on `main` with default
+After rotation, run **Actions → Deploy → Run workflow** on `main` with default
 inputs and verify publication. Keep old password-bearing images private.
 
 Build with Docker on Linux or in Git Bash with Docker Desktop in Linux mode.
@@ -250,7 +260,7 @@ the measurements and base at review time only, and reserves no capacity.
 - First boot records the system partition UUID. On a reinstall the installer
   requires that partition and the original Proxmox layout. A missing or duplicated
   target, extra partition, device change or write during confirmation stops the install.
-  A machine enrolled without a recorded partition needs a blank disk.
+  A legacy registered machine without a recorded partition needs a blank disk.
 - If the first boot never registered, bump the generation. The retry must match
   the confirmed disk's hardware identity and capacity. It accepts a blank disk
   or the expected installer layout. Missing or duplicate identifiers stop the retry.
@@ -417,8 +427,8 @@ To use the pool, set `datastore_id = "homelab"` in the clone, disk and
 cloud-init blocks. Enlarge the existing disk in Terraform. Extend the
 partition and filesystem inside the VM if the OS does not grow them at
 boot. The [disposable test](../tests/proxmox/connected.sh) exercises this
-on a Debian VM with an ext4 root. Check the size before and after.
-Check the filesystem size after growing it. A lost member can cost the whole
+on a Debian VM with an ext4 root. Check the disk and filesystem sizes before
+and after. A lost member can cost the whole
 pool. Restore from an independent backup before resuming service.
 
 If a run stops with a missing or foreign volume group, check `pvs`, `vgs -o +vg_tags`
@@ -501,5 +511,5 @@ backup failure from a lost report. The token covers one host and generation.
   not restore disks or undo completed Proxmox operations.
 - **Whole VM recovery** requires a verified encrypted point and its matching
   key. Follow [the PBS recovery steps](../platform/README.md#encrypted-vm-backups).
-  Fence the old writer and boot the recovered VM without an uplink.
-  Verify its data, identity and Terraform plan before restoring traffic.
+  [Keep the original VM offline](../backups/vm/README.md#recover-a-workload)
+  and verify data, identity and the Terraform plan before restoring traffic.

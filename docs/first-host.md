@@ -1,0 +1,111 @@
+# From an empty lab to a first VM
+
+Each machine is an independent Proxmox host. Git names the hosts, places VMs
+and records the changes you approved. Proxmox runs them. A broken dashboard
+doesn't have to take a running VM or its backups down with it.
+
+## Before using the USB
+
+1. Review [provider setup](operations.md#one-time-setup) together. Check the
+   repository, the protected main-only environment, job permissions, vault
+   access, tailnet policy and ownership of the DNS names. Keep `LAB_ENABLED`
+   off while testing. A successful pull request or a manual rehearsal
+   doesn't authorize a production install.
+2. Verify you can open the installer Login on your phone and the recovery
+   vault from a second device. Check that you hold the private key matching
+   the **LAN recovery** public key in the vault. In a private terminal,
+   compare the two SHA256 fingerprints below. Use a trusted public-key
+   copy. Neither file belongs in Git or Actions.
+
+   ```bash
+   set -o pipefail
+   ssh-keygen -y -f /secure/path/recovery-key | ssh-keygen -lf -
+   ssh-keygen -lf /secure/path/trusted-recovery-key.pub
+   ```
+
+3. Run **Enrollment preflight** on main. Check the resulting ISO run and
+   the skipped **Enrollment dispatch check** jobs. Rehearse **Deploy**
+   with `live_test` selected. Confirm both generations, the restored VM,
+   the callbacks and the [cleanup results](operations.md#live-test).
+   Run **Backup rehearsal** with `native` and `drive` to test a different
+   disk layout. These use disposable machines. Real providers are involved.
+4. Stop if any required check failed, the wrong account is selected or the
+   recovery material is missing.
+   Get approval before provisioning real credentials, changing access,
+   enabling production or preparing private media. Confirm the exact
+   physical machine, intended erase target and connected drives separately.
+
+## First enrollment, after approval
+
+- In a short branch add one permanent name with `generation` 1 to
+  [the enrollment inventory](../hosts.json). Start with **no workloads**.
+  Open a pull request, review the diff and checks, then merge. A generation
+  authorizes an installation. Ordinary VM changes keep that number.
+- Once the real provider setup is complete, enable `LAB_ENABLED` and run
+  **Deploy** on main. Check that the correct recovery Login exists in
+  1Password, the right Worker is published and its ledger matches the
+  inventory. Only then [open enrollment](operations.md#live-test).
+- Use the [current installer](operations.md#usb-image) on the approved
+  machine. Check the name, generation, model, size and disk identity at
+  the console before confirming. Cancel on any discrepancy. A reinstall
+  destroys the OS disk, including guests on its local storage.
+- Follow [the status page](operations.md#watching-progress) through first
+  boot, registration, Tailscale join and the Deploy callback. Check the
+  verified commit and the host's SSH and HTTPS identities. A failed
+  callback after a successful join usually needs a **Deploy** retry.
+  Check the ledger before authorizing another erase.
+
+## Bring up management and backups
+
+Place the two [platform VMs](../platform/README.md) on verified hosts in
+[platform.tf](../terraform/platform.tf). Check the RAM, CPU, storage and
+cache budget first. Both can start on one machine and be rebuilt elsewhere.
+Changing their placement alone cannot migrate a running service.
+
+| Step | What to verify |
+| --- | --- |
+| `LAB_DASHBOARDS` | Both private URLs open over Tailscale with valid certificates. Direct LAN access to the native ports stays closed. |
+| `LAB_PLATFORM` | `https://home.<domain>` lists each expected host. Check a VM against its host directly. The agent's reader must be refused writes. |
+| `LAB_SSO` | The owner's login works, a second identity is refused and independent emergency logins still work. |
+| `LAB_VM_BACKUP` | Follow [first datastore setup](../platform/README.md#encrypted-vm-backups) once. Test a restore from `https://backup.<domain>` before trusting the schedule. |
+| `LAB_MONITORING` | Check [reports and mail controls](monitoring.md) from outside the host. Mail starts muted. Test an incident and its recovery using an approved recipient. |
+
+Use a full Deploy for commissioning. Power actions have a
+[separate switch and confirmation](../platform/README.md#owner-requested-power).
+A deliberate shutdown can still trigger alerts.
+
+## Ask an agent to add a VM
+
+For example, “Add a Debian VM called experiments on node01. Give it two
+cores, 2 GiB of RAM, one 24 GiB disk and my public SSH key. Leave Delphi
+alone. Open a PR and show me the capacity result.”
+
+1. Look up the host and current guests through the reader. Check pool
+   capacity, device assignments and the intended SSH key. Give the VM
+   a free ID and stable name. Follow the [image guide](../images/README.md).
+2. Edit `terraform/hosts/node01.tf` on a branch. Review the commit and the
+   [VM proposal](operations.md#onboarding-a-host). A disposable integration
+   test exercises the deployment code. It doesn't boot an exact copy of
+   your home machine. Wait for **Live capacity** when applicable. Resolve
+   a failure using the private diagnostic before merging.
+3. The merge triggers Deploy. It checks the saved plan against live
+   measurements again before applying it. Check the Actions summary,
+   owner SSH, guest disk size and the next encrypted backup. Run Docker
+   and manage apps, ingress and application-specific backups inside the VM.
+4. For shared changes, choose a low-impact first host with `canary_order`.
+   A failure stops the remaining rollout. Fix the cause before retrying.
+   For interactive backup testing use [temporary staging](staging.md).
+
+## Normal operation
+
+VM backups run on the hosts every night. The [monthly review](../maintenance/README.md)
+collects updates for later review. A quiet repository needs no daily deploy.
+Check [alerts](monitoring.md) for missing reports, backup age and problems
+on the management and backup VMs. Before adding space, check
+[pool membership](operations.md#additional-storage) and whether a guest
+filesystem also needs to grow.
+
+If the host fails, keep the old writer offline and
+[recover a workload](../backups/vm/README.md#recover-a-workload). If only
+the tailnet or management VM is down, first try pinned LAN SSH and the
+[emergency login](operations.md#emergency-login). Neither needs the dashboard.

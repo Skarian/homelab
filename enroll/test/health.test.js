@@ -11,10 +11,10 @@ const call = (method, path, token, body) => exports.default.fetch('https://lab.t
 const toggle = enabled => call('PUT', 'alerts', ops, { enabled })
 const status = async () => (await call('GET', 'alerts', ops)).json()
 const normal = { storage: 10, metadata: 5, diskErrors: 0, updates: 7, security: 0 }
-const report = async (body, generation = 1) => {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(admin + ':report:first:' + generation))
+const report = async (body, generation = 1, name = 'first') => {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode([admin, 'report', name, generation].join(':')))
   const key = [...new Uint8Array(hash)].map(n => n.toString(16).padStart(2, '0')).join('')
-  return call('POST', 'report/first', key, body)
+  return call('POST', 'report/' + name, key, body)
 }
 const backup = async result => {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(admin + ':vm-backup:first:1'))
@@ -42,6 +42,47 @@ beforeEach(async () => {
     store.kv.delete('monitor')
     store.kv.put('host:first', { state: 'verified', generation: 1 })
   })
+})
+
+test('the scheduled Worker sends one fleet incident and recovery to a local mail sink', async ({ onTestFinished }) => {
+  const nodes = ['first', 'second', 'third', 'fourth', 'fifth']
+  // The test runtime resolves the handler directly. Failures reject its promise.
+  const scheduled = () => exports.default.scheduled({ cron: '*/5 * * * *' })
+  const inbox = () => session(store => store.kv.get('test-inbox') ?? [])
+  onTestFinished(() => session(store => {
+    delete store.env.FAKE_GITHUB
+    delete store.env.MAIL
+    store.kv.delete('test-inbox')
+    for (const name of nodes.slice(1)) store.kv.delete('host:' + name)
+  }))
+  await session(store => {
+    store.env.FAKE_GITHUB = '1'
+    store.env.HOSTS = JSON.stringify(Object.fromEntries(nodes.map(name => [name, { generation: 1 }])))
+    for (const name of nodes) store.kv.put('host:' + name, { generation: 1, state: 'verified' })
+    store.env.MAIL = {
+      send: async message => store.kv.put('test-inbox', [...(store.kv.get('test-inbox') ?? []), message]),
+    }
+  })
+  for (const name of nodes) {
+    const response = await report({ ...normal, metadata: name === 'fifth' ? 92 : 5 }, 1, name)
+    expect(response.status).toBe(200)
+  }
+  await scheduled()
+  expect((await status()).jobs.dispatch).toMatchObject({ ok: true, run: '1' })
+  expect(await inbox()).toEqual([])
+  expect((await toggle(true)).status).toBe(200)
+  await scheduled()
+  await scheduled()
+  const envelope = { from: 'alerts@lab.test', to: 'test@example.invalid', subject: 'Home Lab status' }
+  expect(await inbox()).toEqual([{ ...envelope, text: 'Alert fifth/metadata' }])
+  await report(normal, 1, 'fifth')
+  await scheduled()
+  await scheduled()
+  expect(await inbox()).toEqual([
+    { ...envelope, text: 'Alert fifth/metadata' },
+    { ...envelope, text: 'Recovered fifth/metadata' },
+  ])
+  expect((await status()).active).toEqual([])
 })
 
 test('separate report, deployment and operator rights, bound to a generation', async () => {
