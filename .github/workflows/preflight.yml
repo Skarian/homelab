@@ -1,8 +1,42 @@
 name: Enrollment preflight
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      check_recovery:
+        description: Also create or reuse two test Logins in the approved recovery vault
+        type: boolean
+        default: false
 permissions: {}
 
 jobs:
+  recovery:
+    needs: verify
+    if: inputs.check_recovery && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+    concurrency: recovery-vault-preflight
+    steps:
+      - name: Require an explicit owner dispatch
+        run: test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER" && test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /deploy/recovery.py
+            /tests/preflight-vault.py
+      - uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50
+        with:
+          version: 2.41.1
+      - name: Check creation, reservation and unattended reuse
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
+          RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+        run: python3 -B tests/preflight-vault.py --write-test-logins
+
   verify:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04

@@ -316,6 +316,19 @@ Replacing the existing account and updating the environment secret require
 owner approval. Set `RECOVERY_VAULT_ID` to the recovery vault's ID. Leave
 `LAB_ENABLED` off until readiness and recovery have been checked.
 
+After approving the vault setup, the owner can run **Enrollment preflight**
+on `main` with **check_recovery** selected. The extra job uses the deployment
+account to generate a password and save a dummy token in two test Logins.
+It reads both back twice and checks that a retry returns the same values.
+It refuses to use the lab vault. It reads no host inventory and assigns
+neither credential to a machine. Ordinary preflight makes no vault writes.
+
+Keep `Proxmox preflight.invalid generation 1` and
+`Homelab preflight.invalid reservation` for retries. A fresh dispatch
+reuses those entries after a failure. Once both exist the check proves
+readback and reuse only. Confirm that a **recovery** job on this account
+reported `Proved creation and edit.` before relying on write access.
+
 The serialized Deploy job creates a Login named `Proxmox node01 generation 1`
 for that host and generation. It reads the item back by ID before publishing
 its salted password hash as a Worker secret. The clear password stays in

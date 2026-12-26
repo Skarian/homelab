@@ -25,6 +25,7 @@ on:
       - .github/workflows/power.yml
       - .github/workflows/preflight.yml
       - tests/preflight.sh
+      - tests/preflight-vault.py
       - .github/workflows/deploy.yml
 
 permissions:
