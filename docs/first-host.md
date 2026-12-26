@@ -23,7 +23,9 @@ doesn't have to take a running VM or its backups down with it.
    ssh-keygen -lf /secure/path/trusted-recovery-key.pub
    ```
 
-3. Run **Enrollment preflight** on main. Check the resulting ISO run and
+3. Run **Enrollment preflight** on main. After approving the recovery vault,
+   select [the optional recovery check](operations.md#emergency-login)
+   and confirm the **recovery** job passed. Check the resulting ISO run and
    the skipped **Enrollment dispatch check** jobs. Rehearse **Deploy**
    with `live_test` selected. Confirm both generations, the restored VM,
    the callbacks and the [cleanup results](operations.md#live-test).

@@ -13,8 +13,12 @@ CLI = '''#!/usr/bin/python3
 import json, os, secrets, sys
 from pathlib import Path
 args = sys.argv[1:]
-assert args[0] == "item" and args[args.index("--vault") + 1] == "v" * 26
 assert os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "fake"
+if args[:2] == ["vault", "get"]:
+    assert args[2:] == ["lab", "--format", "json"]
+    print(json.dumps({"id": ("v" if os.environ["MODE"] == "same" else "l") * 26}))
+    sys.exit(0)
+assert args[0] == "item" and args[args.index("--vault") + 1] == "v" * 26
 db = Path("db.json")
 data = json.loads(db.read_text())
 mode = os.environ["MODE"]
@@ -56,6 +60,11 @@ elif args[1] == "edit":
 elif args[1] == "get":
     assert "--reveal" in args and "--include-archive" not in args
     item = next(i for i in data if i["id"] == args[2])
+    if mode == "inconsistent" and item["title"].endswith("reservation"):
+        seen = Path("seen")
+        if seen.exists():
+            item["fields"][1]["value"] = "C"*32
+        seen.touch()
     if mode == "different":
         item["fields"][1]["value"] = "B"*32
     print(json.dumps(item))
@@ -110,6 +119,41 @@ class Recovery(unittest.TestCase):
         self.issue(token="", success=False)
         self.issue(mode="readonly", success=False)
         self.issue(mode="different", success=False)
+
+    def test_vault_preflight_is_explicit_separate_and_repeatable(self):
+        def run(mode="", *, enabled=True, success=False, fresh=False):
+            script = Path(__file__).with_name("preflight-vault.py").resolve()
+            args = ["--write-test-logins"] if enabled else []
+            result = subprocess.run(["python3", "-B", script, *args], cwd=self.cwd, text=True,
+                                    env={"OP_SERVICE_ACCOUNT_TOKEN": "fake", "RECOVERY_VAULT_ID": VAULT,
+                                         "VAULT": "lab", "MODE": mode, "PATH": f"{self.cwd}:/usr/bin:/bin"},
+                                    capture_output=True)
+            self.assertEqual(result.returncode == 0, success)
+            self.assertEqual("Proved creation and edit." in result.stdout, fresh)
+            self.assertNotIn("secret", result.stdout + result.stderr)
+            self.assertNotIn("$6$", result.stdout + result.stderr)
+            for item in json.loads(self.db.read_text()):
+                self.assertNotIn(item["fields"][1]["value"], result.stdout + result.stderr)
+
+        run(enabled=False)
+        run("same")
+        run("readonly")
+        self.assertEqual(json.loads(self.db.read_text()), [])
+        run(success=True, fresh=True)
+        run("readonly", success=True)
+        self.db.write_text("[]")
+        run("interrupted")
+        run("before-save")
+        run("lost-edit")
+        saved = self.db.read_text()
+        first, second = json.loads(saved)
+        self.assertEqual(first["title"], "Proxmox preflight.invalid generation 1")
+        self.assertEqual(second["title"], "Homelab preflight.invalid reservation")
+        self.assertEqual(second["version"], 2)
+        run(success=True)
+        run("inconsistent")
+        run("readonly", success=True)
+        self.assertEqual(self.db.read_text(), saved)
 
     def test_ambiguous_archived_or_modified(self):
         self.issue()
