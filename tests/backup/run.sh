@@ -49,7 +49,10 @@ phase() {
     echo "PBS_TRIAL=$prefix" >> "$GITHUB_ENV"
     echo "Disposable path $prefix"
   fi
-  printf %s "$config" | docker run --rm --init -i --network "$network" "${options[@]}" "${extra[@]}" \
+  # PBS appends the resolver search domain to its certificate CN (64 bytes max).
+  # Even --network none can inherit the runner's DNS suffix.
+  printf %s "$config" | docker run --rm --init -i --network "$network" --dns-search . \
+    "${options[@]}" "${extra[@]}" \
     --label "homelab.pbs=$prefix" \
     --mount "type=volume,source=$volume,target=/fixture" --mount "type=bind,source=$PWD,target=/test,readonly" \
     --tmpfs /srv/cache:size=256m "$image" "$1" "$prefix" "${2:-}"
