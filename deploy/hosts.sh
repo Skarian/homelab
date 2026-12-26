@@ -127,7 +127,10 @@ deploy_node() (
     if [[ $LAB_MONITORING == true ]]; then
       generation=$(jq -er --arg h "$node" '.hosts[$h].generation' "$records")
       printf '%s' "${DEPLOY_TOKEN:?}:report:$node:$generation" | sha256sum |
-        jq -R --arg url "${ENROLL_URL:?}/report/$node" '{url:$url,token:split(" ")[0]}' > "$work/report.json"
+        jq -R --arg url "${ENROLL_URL:?}/report/$node" --arg domain "$domain" --slurpfile platform "$work/platform.json" '
+          {url:$url, token:split(" ")[0], platform:$platform[0],
+           domain:(if env.LAB_DASHBOARDS=="true" then $domain else null end),
+           sso:(env.LAB_SSO=="true"), bridge:(env.LAB_VM_BACKUP=="true")}' > "$work/report.json"
     fi
     ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" \
       ansible-playbook -i "$HOMELAB_INVENTORY" "$repo/proxmox/health/configure.yml"

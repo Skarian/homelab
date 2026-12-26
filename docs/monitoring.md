@@ -30,6 +30,25 @@ backup callback. The host sends a result for the complete VM backup pass.
 An error preserves the previous success. A missing success for 30 hours
 triggers an overdue alert on hosts with a backup requirement.
 
+Each host checks only the platform VMs assigned to it by Terraform. It checks
+the current VM name and tags before passing a read-only probe through the QEMU
+guest agent. The guest receives no report credential. A stopped VM, an
+unavailable agent or a failed check raises a separate incident, such as
+`first/backup/offline`. The host can still report on itself and the other VM.
+The check never starts a stopped guest.
+
+The probe checks the native dashboard page, daily renewal timer and package
+counts. When private URLs are enabled it also checks the local certificate
+against the expected hostname and trusted roots, Tailscale connectivity and
+the port 443 forward. A certificate with fewer than 14 days left raises an
+alert. The probe checks the identity service and backup bridge when enabled.
+These are local checks. A client still needs working DNS and permission to
+reach the service. The monthly issue reports only an aggregate update status.
+A missing or unready appliance makes that status unknown. Personal VM
+packages and services stay outside the check.
+After upgrading the collector, run a full Deploy to install the package
+reporting dependency in existing platform VMs.
+
 Email starts muted. Use the operations credential only on the private client.
 From the repository root with `OPERATIONS_TOKEN` loaded, inspect alerts and
 confirm the new setting with a second read.

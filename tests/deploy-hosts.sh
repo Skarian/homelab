@@ -166,12 +166,13 @@ jq '.second.canary_order=1 | .first.canary_order=2' hosts.json > retry.json
     [[ $(stat -c %a "$HOMELAB_WORKDIR/report.json") == 600 ]] || return 1
     local token
     token=$(printf 'fake:report:%s:1' "$HOMELAB_NODE" | sha256sum | cut -d' ' -f1)
-    jq -e --arg t "$token" '.token == $t and .url == (env.ENROLL_URL + "/report/" + env.HOMELAB_NODE)' \
+    jq -e --arg t "$token" '.token == $t and .url == (env.ENROLL_URL + "/report/" + env.HOMELAB_NODE) and
+      .platform == {management:9101} and .domain == "lab.test" and .sso and (.bridge | not)' \
       "$HOMELAB_WORKDIR/report.json" || return 1
     echo "$HOMELAB_NODE" >> reported
   }
   export -f ansible-playbook
-  LAB_MONITORING=true HOSTS_FILE=$tmp/retry.json success=true bash deploy/hosts.sh
+  LAB_MONITORING=true LAB_DASHBOARDS=true LAB_SSO=true HOSTS_FILE=$tmp/retry.json success=true bash deploy/hosts.sh
   diff -u <(printf 'second\nfirst\n') reported
 )
 head -1 plans | grep -Fx -- '-backend-config=key=production/second/terraform.tfstate'

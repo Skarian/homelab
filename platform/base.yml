@@ -43,7 +43,7 @@
 
     - name: Install firewall and package tools
       ansible.builtin.apt:
-        name: [ca-certificates, curl, nftables, openssl, unzip]
+        name: [ca-certificates, curl, nftables, openssl, python3-apt, unzip]
         cache_valid_time: 3600
         install_recommends: false
 

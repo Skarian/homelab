@@ -5,15 +5,17 @@ from http.client import HTTPSConnection
 import json
 from pathlib import Path
 import socket
+import ssl
 import subprocess
+import sys
 import time
 from urllib.parse import urlsplit
 
 
-def read(path):
+def read(path, *options, timeout=None):
     node = socket.gethostname().split(".")[0]
     return json.loads(subprocess.check_output(
-        ["pvesh", "get", f"/nodes/{node}/{path}", "--output-format", "json"]))
+        ["pvesh", "get", f"/nodes/{node}/{path}", *options, "--output-format", "json"], timeout=timeout))
 
 
 def updates():
@@ -47,8 +49,85 @@ def summary(stores, pools, disks, packages):
     }
 
 
-def collect():
-    return summary(read("storage"), read("disks/lvmthin"), read("disks/list"), updates())
+def dashboard_health(role, domain, extra):
+    # Run inside a platform VM. The caller supplies no credentials or host settings.
+    sys.path.insert(0, "/usr/local/sbin")
+    from dashboard import Dashboard
+    dashboard = Dashboard(role)
+    if role == "management":
+        name, product = "home", "datacenter-manager"
+        services = ["proxmox-datacenter-api.service", "proxmox-datacenter-privileged-api.service"]
+    else:
+        name, product = "backup", "backup"
+        services = ["proxmox-backup.service", "proxmox-backup-proxy.service"]
+    services.append(f"proxmox-{product}-daily-update.timer")
+    packages, security = updates()
+    result = dict(ready=False, updates=packages, security=security, expires=None)
+    if domain:
+        # A stopped service cannot tell us whether its certificate is valid.
+        try:
+            with socket.create_connection(("127.0.0.1", dashboard.port), timeout=8) as local:
+                with ssl.create_default_context().wrap_socket(local, server_hostname=f"{name}.{domain}") as tls:
+                    result["expires"] = int(ssl.cert_time_to_seconds(tls.getpeercert()["notAfter"]))
+        except (ssl.SSLCertVerificationError, KeyError, ValueError):
+            result["expires"] = 0
+            return result
+        except OSError:
+            return result
+    try:
+        dashboard.check_page()
+        for unit in filter(None, [*services, extra]):
+            subprocess.run(["systemctl", "is-active", "--quiet", unit], check=True)
+        if domain:
+            status = json.loads(subprocess.check_output(["tailscale", "status", "--json"]))
+            serve = json.loads(subprocess.check_output(["tailscale", "serve", "status", "--json"]))
+            if (status.get("BackendState") != "Running" or not status["Self"]["Online"] or
+                    serve != {"TCP": {"443": {"TCPForward": f"127.0.0.1:{dashboard.port}"}}}):
+                return result
+        result["ready"] = True
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        pass
+    return result
+
+
+def appliance(role, vmid, config):
+    # Check the current identity, including after a VM ID has been reused.
+    if role not in ("management", "backup") or type(vmid) is not int or vmid < 100:
+        return None
+    try:
+        vm = read(f"qemu/{vmid}/config", "--current", "1", timeout=15)
+        if (vm.get("name") != role or vm.get("template") or
+                not {"homelab-platform", f"guest-{role}"} <= set(vm.get("tags", "").split(";"))):
+            return None
+        extra = ""
+        if role == "management" and config.get("sso"):
+            extra = "homelab-idp.service"
+        if role == "backup" and config.get("bridge"):
+            extra = "homelab-bridge.service"
+        response = json.loads(subprocess.check_output([
+            "qm", "guest", "exec", str(vmid), "--pass-stdin", "1", "--timeout", "70", "--",
+            "/usr/bin/timeout", "-k", "3", "60", "/usr/bin/python3", "-IB", "-", role,
+            config.get("domain") or "", extra,
+        ], input=Path(__file__).read_bytes(), timeout=80))
+        if response.get("exitcode") != 0 or response.get("out-truncated"):
+            return None
+        data = json.loads(response["out-data"])
+        if not isinstance(data["ready"], bool):
+            return None
+        fields = ("updates", "security", "expires")
+        if not all(data[k] is None or type(data[k]) is int and 0 <= data[k] < 2**53 for k in fields):
+            return None
+        return {k: data[k] for k in ("ready", *fields)}
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        # Stopped VM or an unavailable agent. Keep reporting host and other VM health.
+        return None
+
+
+def collect(config):
+    report = summary(read("storage"), read("disks/lvmthin"), read("disks/list"), updates())
+    report["appliances"] = {role: appliance(role, vmid, config)
+                            for role, vmid in config.get("platform", {}).items() if role in ("management", "backup")}
+    return report
 
 
 def send(config, report):
@@ -56,7 +135,7 @@ def send(config, report):
     if url.scheme != "https" or not url.hostname or not url.path.startswith("/report/"):
         raise ValueError("Invalid monitoring URL")
     # The next sample is due in five minutes, even after network failure.
-    conn = HTTPSConnection(url.hostname, url.port or 443, timeout=5 * 60)
+    conn = HTTPSConnection(url.hostname, url.port or 443, timeout=30)
     try:
         conn.request("POST", url.path, json.dumps(report), {
             "Content-Type": "application/json", "Authorization": "Bearer " + config["token"]})
@@ -68,4 +147,8 @@ def send(config, report):
 
 
 if __name__ == "__main__":
-    send(json.loads(Path("/etc/homelab/report.json").read_text()), collect())
+    if len(sys.argv) == 4:
+        print(json.dumps(dashboard_health(*sys.argv[1:])))
+    else:
+        settings = json.loads(Path("/etc/homelab/report.json").read_text())
+        send(settings, collect(settings))

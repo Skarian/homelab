@@ -54,6 +54,15 @@ class Review(unittest.TestCase):
         self.assertEqual(fleet({}), "unknown")
         hosts = {"sensitive": {"at": now, "updates": 0}}
         self.assertEqual(fleet(hosts), "current")
+        service = {"ready": True, "updates": 1}
+        hosts["sensitive"]["appliances"] = {"management": service, "backup": None}
+        self.assertEqual(fleet(hosts), "unknown")
+        hosts["sensitive"]["appliances"]["backup"] = {"ready": False, "updates": 0}
+        self.assertEqual(fleet(hosts), "unknown")
+        hosts["sensitive"]["appliances"]["backup"]["ready"] = True
+        self.assertEqual(fleet(hosts), "pending")
+        service["updates"] = 0
+        self.assertEqual(fleet(hosts), "current")
         hosts["other"] = {"at": now, "updates": 4}
         self.assertEqual(fleet(hosts), "pending")
         hosts["sensitive"]["at"] -= 900_000
