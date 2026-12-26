@@ -14,8 +14,7 @@ if any($vms[]; (.address | startswith("proxmox_virtual_environment_vm.platform["
 then error("Platform VM identities are reserved")
 elif any($vms[]; .previous_address != null) and any($vms[]; .change.actions != ["no-op"])
 then error("Move VM addresses separately from VM changes")
-elif any($vms[]; .previous_address != null) and .output_changes.guests.after == {} and
-     any(.output_changes.guests.before[]?; .app)
+elif any(.output_changes.guests.before[]?, .prior_state.values.outputs.guests.value[]?; .app)
 then error("Hand off managed applications and their backups before moving VM addresses")
 elif any($vms[].change;
        .actions == ["update"] and (growth_only | not))

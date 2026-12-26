@@ -345,14 +345,12 @@ ordering = "network-online"
     const result = await request.text()
     const initial = this.kv.get('host:' + name)
     const generation = initial?.generation
-    const kind = initial?.backup?.kind
-    const scope = kind === 'vm' ? 'vm-backup' : 'backup'
-    const expected = generation && this.env.DEPLOY_TOKEN && await sha256(`${this.env.DEPLOY_TOKEN}:${scope}:${name}:${generation}`)
+    const expected = generation && this.env.DEPLOY_TOKEN && await sha256(`${this.env.DEPLOY_TOKEN}:vm-backup:${name}:${generation}`)
     const host = this.kv.get('host:' + name)
-    if (!expected || bearer(request) !== expected || host?.generation !== generation || host.backup?.kind !== kind)
+    if (!expected || bearer(request) !== expected || host?.generation !== generation || host.backup?.kind !== 'vm')
       return text('unauthorized', 401)
     const at = new Date().toISOString()
-    host.backup = { kind, at, since: host.backup?.since ?? host.backup?.at ?? at,
+    host.backup = { kind: 'vm', at, since: host.backup.since ?? host.backup.at ?? at,
       lastSuccess: result === 'success' ? at : host.backup?.lastSuccess, failed: result !== 'success' }
     this.kv.put('host:' + name, host)
     return text('ok')
@@ -389,14 +387,14 @@ ordering = "network-online"
 
   async verified(request, name) {
     const { commit, backups } = await request.json()
+    if (![undefined, false, 'vm'].includes(backups)) return text('unsupported backup policy', 400)
     const record = this.kv.get(`host:${name}`)
     if (!['joined', 'verified'].includes(record?.state)) return text('host has not joined', 409)
     if (record.nonce) this.kv.delete(`nonce:${record.nonce}`)
     delete record.nonce
     if (backups === 'vm') {
       if (record.backup?.kind !== 'vm') record.backup = { kind: 'vm', at: new Date().toISOString() }
-    } else if (backups) record.backup ??= { at: new Date().toISOString() }
-    else delete record.backup
+    } else delete record.backup
     if (record.deployment?.commit === commit) Object.assign(record.deployment, { stage: 'Verified', at: new Date().toISOString() })
     this.kv.put(`host:${name}`, { ...record, state: 'verified', verified_commit: commit })
     return text('ok')

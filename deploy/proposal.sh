@@ -10,7 +10,7 @@ export TF_IN_AUTOMATION=true TF_INPUT=false
 mkdir "$work/plugins"
 export TF_PLUGIN_CACHE_DIR=$work/plugins
 git diff --no-renames --name-only "$base" HEAD -- terraform hosts.json > "$work/changes"
-jq -se -f config/validate-hosts.jq "$manifest" >/dev/null
+(shopt -s nullglob; jq -se -f config/validate-hosts.jq --args terraform/hosts/*.tf < "$manifest" >/dev/null)
 for name in $(jq -r 'keys[]' "$manifest"); do
   target=terraform/hosts/$name.tf
   # Changing a shared module or the inventory requires checking every declared VM.
@@ -21,10 +21,7 @@ for name in $(jq -r 'keys[]' "$manifest"); do
   cp terraform/*.tf terraform/.terraform.lock.hcl "$root/"
   rm "$root/backend.tf"
   export TF_VAR_node_name=$name
-  TF_VAR_guests=$(jq -c --arg n "$name" '.[$n].guests // {}' "$manifest")
-  export TF_VAR_guests
   if [[ -f $target ]]; then
-    [[ $TF_VAR_guests == '{}' ]] || { echo "Conflicting guest declarations for $name" >&2; exit 1; }
     cp "$target" "$root/host.tf"
   fi
   terraform -chdir="$root" init -lockfile=readonly -backend=false >/dev/null

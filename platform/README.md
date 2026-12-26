@@ -19,7 +19,7 @@ backup servers open the same repository.
 On a full deployment the host verifies the VM ID, name, running state,
 cloud-init result and guest host key before Ansible connects. A stopped
 platform VM stays stopped and is skipped. Start it explicitly to resume
-reconciliation. Platform setup runs after workload configuration. A failed
+reconciliation. Platform setup runs after Terraform applies the VM plan. A failed
 setup prevents marking the host verified and stops the multi-host rollout.
 An ordinary change confined to a verified host's workload file skips this
 access when the platform resources have no changes.
@@ -228,7 +228,7 @@ command and does not suppress alerts.
 
 Keep `LAB_VM_BACKUP` unset until the backup VM has a trusted private
 `https://backup.<domain>` endpoint on port 443, the recovery vault writer
-is available, and all former sample probe writers have retired. This switch
+is available, and any older application backups have been handed off. This switch
 is independent of PDM. A full Deploy installs a non-root rclone service
 inside PBS and attaches the same datastore to each selected host in its own
 namespace. Scoped workload pushes leave existing backup timers running.

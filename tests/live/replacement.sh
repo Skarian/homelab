@@ -8,6 +8,57 @@ expect_old_nic_refused() {
   test "$code" = 409
   grep -Fx 'no eligible install' "$work/refusal"
 }
+prepare_guest_network() {
+  local generation=$1 dir=$work/vm key="homelab-recovery/$TEST_HOST/ready-$1.json"
+  trial_api hosts | jq -er --arg host "$TEST_HOST" --argjson gen "$generation" '
+    .hosts[$host] | select(.name==$host and .generation==$gen) |
+    .host_keys | split("\n")[] | select(. != "") | "[127.0.0.1]:2221 " + .' > "$dir/pve_known_hosts"
+  cat > "$dir/ssh_config" <<EOF
+Host pve1
+  HostName 127.0.0.1
+  Port 2221
+  User root
+  IdentityFile $work/recovery
+  UserKnownHostsFile $dir/pve_known_hosts
+Host delphi
+  HostName 192.0.2.11
+  HostKeyAlias delphi
+  User debian
+  IdentityFile $dir/owner
+  UserKnownHostsFile $dir/known_hosts
+  ProxyJump pve1
+Host *
+  IdentitiesOnly yes
+  StrictHostKeyChecking yes
+  BatchMode yes
+  ConnectTimeout 15
+  ServerAliveInterval 30
+EOF
+  ssh -F "$dir/ssh_config" pve1 bash -se -- "$TEST_HOST" <<'PVE'
+    [[ $(hostname -s) == "$1" && $(systemd-detect-virt) =~ ^(qemu|kvm)$ ]]
+    test ! -e /sys/class/net/vmbr8
+    cat >> /etc/network/interfaces <<'BRIDGE'
+
+auto vmbr8
+iface vmbr8 inet static
+    address 192.0.2.1/24
+    bridge-ports none
+    bridge-stp off
+    bridge-fd 0
+BRIDGE
+    ifup vmbr8
+    test -z "$(ls -A /sys/class/net/vmbr8/brif)"
+PVE
+  if [[ $generation == 2 ]]; then
+    progress "Recovering Delphi from Drive before Terraform can touch the replacement"
+    RCLONE_DRIVE_CONFIG=$drive_config bash tests/backup/run.sh drive live-recover "$dir"
+  fi
+  jq -n --arg host "$TEST_HOST" --argjson generation "$generation" --arg key "$(<"$dir/owner.pub")" \
+    '{host:$host,generation:$generation,key:$key}' > "$dir/ready.json"
+  echo "$key" >> "$work/test-exports"
+  wrangler r2 object put "$key" --file "$dir/ready.json" --remote
+}
+
 boot_test_host() {
   local run failure stage='waiting for USB' previous='' saved='' vm=$work/boot-$1
   if [[ $1 == 1 ]]; then
@@ -70,6 +121,7 @@ boot_test_host() {
     if run=$(jq -er '.run // empty' "$work/enrollment.log"); then
       jq -r '"Tailscale device key expiry at enrollment: \(.device_key_expiry)"' "$work/enrollment.log"
       progress "Following deployment https://github.com/$GITHUB_REPOSITORY/actions/runs/$run"
+      prepare_guest_network "$1"
       gh run watch "$run" --exit-status --compact --interval 20
       local commit
       commit=$(gh run view "$run" --json headSha -q .headSha)
@@ -120,7 +172,7 @@ replace_test_host() {
   expect_old_nic_refused
   trial_api hosts | jq -e --arg h "$TEST_HOST" '.hosts[$h]' > "$work/replacement.json"
   jq -e '.macs == ["52:54:00:12:34:52"] and .retired_macs == ["52:54:00:12:34:51"]' "$work/replacement.json"
-  progress "Full recovery took $((SECONDS-start)) seconds. Verified Drive record $TEST_HOST"
+  progress "Full recovery took $((SECONDS-start)) seconds. Verified the encrypted Delphi backup and Terraform adoption."
 
   progress "Checking local recovery SSH with Tailscale stopped on $TEST_HOST"
   jq -r '.host_keys | split("\n")[] |
@@ -145,56 +197,21 @@ verify_test_guest() {
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$TEST_HOST
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$TEST_HOST.$DOMAIN:8006/
   source proxmox/api-token.sh
-  guest() { ssh -F "$work/guest-ssh-config" probe "$@"; }
-  web() { ssh -F "$work/guest-ssh-config" web "$@"; }
-  local record=$TEST_HOST version
-  check() {
-    ssh -F "$work/ssh_config" -o "HostName=app.$TEST_HOST.$DOMAIN" "$TEST_HOST" \
-      python3 - '"$(homelab-ip probe)"' "$1" "$record" "$2" < tests/check-probe.py
-  }
-  destroy_guest() (
-    progress "Destroying the disposable guest on $TEST_HOST"
-    pve_token "$TEST_HOST"
-    SSL_CERT_FILE=$work/ca-bundle.pem terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
-  )
-  version=$(sed -n 's/^ *app_version: //p' "$HOMELAB_SERVICES/probe/app.yml")
-  if [[ $1 == 1 ]]; then
-    progress "Backing up the running Compose stack to the trial Drive repository"
-    web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web sh -c 'echo $record > /www/index.html'"
-    bash backups/compose.sh initialize
-    bash backups/compose.sh backup
-    progress "Checking private Proxmox access over Tailscale"
-    curl -fsS --cacert "$PVE_CA_FILE" "${TF_VAR_pve_endpoint%/}/api2/json/access/domains" | jq -e 'any(.data[]; .realm == "pam")'
-    progress "Writing a record to $version"
-    check "$version" write
-    guest "echo $record > /var/lib/homelab-probe/files/marker"
-    progress "Backing up the record to Google Drive"
-    guest 'sudo systemctl stop homelab-backup.timer && sudo systemctl start homelab-backup.service'
-    trial_api hosts | jq -e --arg h "$TEST_HOST" '.hosts[$h].backup.lastSuccess != null' ||
-      { log_event "Missing backup report. Check the private guest journal in R2"; return 1; }
-    progress "Overwriting the record and file after the last backup"
-    record=$TEST_HOST-unsaved
-    check "$version" write
-    guest "echo $record > /var/lib/homelab-probe/files/marker && grep -Fx $record /var/lib/homelab-probe/files/marker"
-    return
+  progress "Checking private Proxmox access over Tailscale"
+  curl -fsS --cacert "$PVE_CA_FILE" "${TF_VAR_pve_endpoint%/}/api2/json/access/domains" | jq -e 'any(.data[]; .realm == "pam")'
+  if [[ $1 == 2 ]]; then
+    progress "Destroying the adopted disposable VM on $TEST_HOST"
+    (
+      pve_token "$TEST_HOST"
+      export SSL_CERT_FILE=$work/ca-bundle.pem
+      terraform -chdir="$TF_DIR" destroy -auto-approve -no-color
+      terraform -chdir="$TF_DIR" state list > "$work/remaining"
+      test ! -s "$work/remaining"
+    )
+    local url="$AWS_ENDPOINT_URL_S3/homelab-state/testing/$TEST_HOST/terraform.tfstate"
+    curl -fsS --aws-sigv4 aws:amz:auto:s3 -u "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X DELETE "$url"
+    [[ $(curl -sS --aws-sigv4 aws:amz:auto:s3 -u "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+      --head -o /dev/null -w '%{http_code}' "$url") == 404 ]]
+    echo 'Verified an empty Terraform state and removal of the disposable backend key'
   fi
-  progress "Reading the restored record from $version"
-  check "$version" read
-  guest "grep -Fx $record /var/lib/homelab-probe/files/marker"
-  progress "Recovered the last Drive snapshot. Lost exactly one later database update and one file edit"
-  progress "Restoring Compose files from Drive on the replacement host"
-  export RCLONE_CONFIG=$work/rclone.conf RESTIC_REPOSITORY=rclone:gdrive:$TEST_HOST/compose
-  printf '%s\n' "$RCLONE_DRIVE_CONFIG" > "$RCLONE_CONFIG"
-  bash backups/compose-data.sh restore web
-  printf '[app]\nweb\n' > "$work/web.ini"
-  ANSIBLE_CONFIG=$PWD/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" \
-    ansible-playbook -i "$work/web.ini" guests/compose.yml -e stack=web
-  web "sudo docker-compose -f /opt/homelab/compose.yml exec -T web wget -qO- http://127.0.0.1:8080/" | grep -Fx "$record"
-  rclone purge "gdrive:$TEST_HOST/compose"
-  progress "Removing the test backup and guest"
-  guest sudo rclone --config /etc/homelab-rclone.conf purge "gdrive:$TEST_HOST/probe"
-  destroy_guest
-  curl -fsS --aws-sigv4 aws:amz:auto:s3 -u "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
-    -X DELETE "$AWS_ENDPOINT_URL_S3/homelab-state/testing/$TEST_HOST/terraform.tfstate"
-  echo 'PASS: restored the Google Drive backup into a fresh guest'
 }

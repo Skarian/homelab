@@ -5,9 +5,6 @@ cd "$(dirname "$0")/.."
 git merge-base --is-ancestor "$1" HEAD
 git diff --name-only --no-renames "$1" HEAD -- . ':(exclude)*.md' |
   jq -Rse '
-    split("\n") | map(select(length > 0) | split("/")) |
-    select(length > 0 and all(.[];
-      (.[0:2] == ["config","services"] and length >= 4) or
-      (.[0:2] == ["terraform","hosts"] and length == 3 and (.[2] | test("^[a-z][a-z0-9-]*[.]tf$"))))) |
-    {services: map(select(.[0] == "config") | .[2]) | unique,
-     hosts: map(select(.[0] == "terraform") | .[2] | rtrimstr(".tf")) | unique}'
+    split("\n") | map(select(length > 0)) |
+    select(length > 0 and all(.[]; test("^terraform/hosts/[a-z][a-z0-9-]*[.]tf$"))) |
+    map(ltrimstr("terraform/hosts/") | rtrimstr(".tf")) | unique'

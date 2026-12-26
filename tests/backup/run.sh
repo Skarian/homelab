@@ -11,7 +11,10 @@ if [[ $mode == drive || $mode == clean || $mode == retry ]]; then
   network=bridge
   config=$RCLONE_DRIVE_CONFIG
   base=homelab-pbs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
-  if [[ $mode == drive ]]; then
+  if [[ $mode == drive && ${2:-} == live-recover ]]; then
+    prefix=$(<"${3:?}/prefix")
+    [[ $prefix =~ ^$base-[0-9a-f]{32}$ ]]
+  elif [[ $mode == drive ]]; then
     prefix=$base-$(openssl rand -hex 16)
   elif [[ $mode == retry ]]; then
     prefix=${PBS_PREVIOUS:?}
@@ -60,6 +63,16 @@ if [[ ${2:-} == vm ]]; then
   # Publish PBS only to the runner. Forward it over the verified PVE SSH session.
   network=bridge
   source vm.sh
+  exit
+fi
+if [[ ${2:-} == live-seed || ${2:-} == live-recover ]]; then
+  [[ $mode == drive && $LIVE_TEST == 1 && $TEST_HOST == lab-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT ]]
+  work=${3:?}
+  repo=$(cd ../.. && pwd)
+  export HOMELAB_WORKDIR=$work HOMELAB_SSH_CONFIG=$work/ssh_config
+  export ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG"
+  source pve.sh
+  source ../live/backup.sh
   exit
 fi
 if [[ $mode == local ]]; then phase check-cleanup; fi

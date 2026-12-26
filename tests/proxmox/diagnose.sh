@@ -24,17 +24,6 @@ for config in /etc/pve/qemu-server/*.conf; do
       lscpu; df -h /
       journalctl -k -b -p warning --no-pager | head -45
       journalctl -k -b -p warning --no-pager | tail -18'
-    if grep -qx 'name: factory' "$config"; then
-      qm guest exec "$vmid" --timeout 90 -- sh -c '
-        cd /srv/factory || exit 1
-        for dir in /opt/pi-*/bin; do
-          sha256sum "$dir/node" "$dir/pi"
-          sudo -Hu factory "$dir/node" --version
-          sudo -Hu factory "$dir/node" "$dir/pi" --version
-          sudo -Hu factory "$dir/node" --jitless "$dir/pi" --version
-        done
-        journalctl -b --no-pager | grep -Ei "trap|segfault|general protection|core dumped|out of memory" | tail -12'
-    fi
     qm guest exec "$vmid" -- sh -c 'free -h; cat /proc/pressure/memory /proc/pressure/io; cloud-init status --long; ip address; systemctl status qemu-guest-agent; tail -80 /var/log/cloud-init-output.log'
   fi
 done

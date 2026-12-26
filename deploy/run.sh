@@ -24,17 +24,13 @@ cleanup() {
     [[ ! -s $work/hosts.tsv ]] || while read -r host _; do
       dir=$work/nodes/$host
       [[ -z ${TEST_HOST:-} ]] || dir=$work
-      if [[ -s $dir/guest-ssh-config ]] && grep -Fxq 'Host probe' "$dir/guest-ssh-config"; then
-        ssh -n -F "$dir/guest-ssh-config" -o BatchMode=yes probe \
-          'sudo journalctl -b -u homelab-probe -u homelab-backup -n 80 --no-pager' >> "$work/guest.log"
-      fi
       if [[ -s $dir/ssh_config && -s $dir/known_hosts ]]; then
         echo "$host" >> "$work/nodes.log"
         ssh -n -F "$dir/ssh_config" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" "$host" \
           'systemctl --failed --no-pager; pvesm status; qm list; journalctl -b -u homelab-enroll -n 40 --no-pager' >> "$work/nodes.log"
       fi
     done < "$work/hosts.tsv"
-    for file in "$work"/{enrollment,guest,nodes}.log; do
+    for file in "$work"/{enrollment,nodes}.log; do
       if [[ -s $file ]]; then evidence "$file"; fi
     done
   fi
@@ -76,6 +72,7 @@ if [[ -n ${LIVE_TEST:-} || -n ${TRIAL:-} ]]; then
   exit 0
 fi
 
+unset RCLONE_DRIVE_CONFIG
 export HOSTS_FILE=$PWD/hosts.json ENROLL_URL=https://enroll.$DOMAIN
 if [[ ${LAB_MONITORING:-} == true ]]; then
   : "${OPERATIONS_TOKEN:?missing monitoring credential}" "${ALERT_TO:?missing email destination}"
@@ -94,7 +91,7 @@ if [[ ${GITHUB_EVENT_NAME:-} == push ]] &&
    bash deploy/changed-targets.sh "${PUSH_BASE:-}" >/dev/null &&
    previous=$(curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" | jq -er '.worker_commit') &&
    bash deploy/changed-targets.sh "$previous" >/dev/null; then
-  progress "Keeping enrollment Worker at $previous for VM or service changes"
+  progress "Keeping enrollment Worker at $previous for VM-only changes"
 else
   publish_enrollment
 fi

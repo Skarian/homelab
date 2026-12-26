@@ -48,7 +48,7 @@ def connections(work):
     records = json.loads((work / "records.json").read_text())["hosts"]
     hosts, services = {}, {}
     for line in (work / "hosts.tsv").read_text().splitlines():
-        name, address, _ = line.split()
+        name, address = line.split()
         record = records[name]
         require(address == record["address"] and name == record["name"] and
                 record["state"] in ("joined", "verified"), "Unverified platform host")

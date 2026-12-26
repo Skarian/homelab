@@ -6,6 +6,8 @@ on:
       - .github/workflows/backup-test.yml
       - backups/vm/**
       - tests/backup/**
+      - tests/live/backup.sh
+      - tests/live/delphi.tf
       - images/debian/**
       - images/prepare-template.sh
       - tests/proxmox/cluster.yml
@@ -82,8 +84,10 @@ jobs:
           [[ $PREVIOUS =~ ^[1-9][0-9]*$ ]]
           path=repos/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS
           attempt=$(gh api "$path" | jq -er 'select(.status=="completed" and .event=="workflow_dispatch" and
-            .head_branch=="main" and .path==".github/workflows/backup-test.yml") | .run_attempt')
-          job=$(gh api "$path/attempts/$attempt/jobs" | jq -er '.jobs[] | select(.name=="drive") | .id')
+            .head_branch=="main" and (.path==".github/workflows/backup-test.yml" or .path==".github/workflows/deploy.yml")) | .run_attempt')
+          job=$(gh api "$path/attempts/$attempt/jobs" | jq -er '
+            [.jobs[] | select(.name=="drive" or any(.steps[]?; .name=="Read the rehearsal Drive grant on the parent runner only" and .conclusion=="success")) | .id] |
+            if length==1 then first else error("No single rehearsal job") end')
           echo "Verified completed rehearsal $PREVIOUS attempt $attempt, Drive job $job"
           # Raw build logs can contain terminal escape sequences. Read only the path records.
           prefix=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |

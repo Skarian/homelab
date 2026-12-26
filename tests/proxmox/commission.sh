@@ -13,7 +13,7 @@
   mkdir -p nodes/pve1
   ln -s "$workdir/platform" nodes/pve1/platform
   sed "s/^Host $HOMELAB_NODE$/Host pve1/" "$HOMELAB_SSH_CONFIG" > nodes/pve1/ssh_config
-  printf 'pve1\t127.0.0.1\t-\n' > hosts.tsv
+  printf 'pve1\t127.0.0.1\n' > hosts.tsv
   echo '{"hosts":{"pve1":{"name":"pve1","address":"127.0.0.1","generation":1,"state":"joined"}}}' > records.json
   echo '[]' > db.json
   export PATH=$PWD:$PATH DOMAIN=lab.test OP_SERVICE_ACCOUNT_TOKEN=fake MODE="" LAB_PLATFORM=true

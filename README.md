@@ -6,15 +6,15 @@ configured from `main` by GitHub Actions.
 
 ## Layout
 
-- [`hosts.json`](hosts.json): machine names and install generations; hardware is discovered
-- [`enroll/`](enroll/): enrollment Worker and first-boot registration
-- [`installer/`](installer/): USB image builder and installer prompts
-- [`proxmox/`](proxmox/README.md): repeatable host configuration (template, RBAC)
-- [`terraform/`](terraform/): guests, with remote state and locking in Cloudflare R2
-- [Service definitions](config/services/) use an Ansible playbook or a Compose file per service.
-- [Deployment](deploy/) starts in `run.sh`, selects hosts in `hosts.sh` and applies each node in `node.sh`.
-- [Guest setup](guests/) prepares SSH and storage before Ansible runs.
-- [Compose backups](backups/) cover scheduled backups and individual guest restores.
+- [Host inventory](hosts.json) assigns machine names and install generations.
+- [Enrollment](enroll/) binds machines to the inventory and tracks health.
+- [Installer](installer/) builds the reusable USB image.
+- [Proxmox](proxmox/README.md) bootstraps hosts, roles and local storage.
+- [Images](images/) pins guest templates.
+- [Terraform](terraform/) defines VMs with independent state per host in Cloudflare R2.
+- [Platform](platform/README.md) provisions private management and backup VMs.
+- [Deployment](deploy/) selects enrolled hosts and applies Terraform.
+- [Backups](backups/vm/README.md) schedules encrypted whole-VM backups.
 - [Tests](tests/) contain the disposable Proxmox and live replacement rehearsals.
 
 ## Docs
