@@ -17,6 +17,10 @@ from urllib.parse import quote, urlencode
 import recovery
 
 
+class PowerSent(RuntimeError):
+    """The native POST was attempted and must never be retried automatically."""
+
+
 def require(condition, reason):
     if not condition:
         raise RuntimeError(reason)
@@ -41,63 +45,91 @@ def prepare(node, generation, target, action, *guests):
     validate(node, generation, target, action)
     require(target == "host" or len(guests) == 1, "Identify exactly one VM")
     for guest in guests:
-        require(re.fullmatch(r"[1-9][0-9]*:[a-zA-Z0-9_.-]+:(running|stopped)", guest),
-                "Expect VMID:name:status for each guest")
+        suffix = ":onboot[01]" if target == "host" else ""
+        require(re.fullmatch(r"[1-9][0-9]*:[a-zA-Z0-9_.-]+:(running|stopped)" + suffix, guest),
+                "Expect VMID:name:status and :onboot0 or :onboot1 for a host action")
         if target != "host":
             require(guest.split(":")[0] == target and guest.endswith(":stopped" if action == "start" else ":running"),
                     "Wrong VM or starting state")
     request = [node, generation, target, action]
     print(action, node, "generation", generation, "target", target, "guests", *guests)
+    if target == "host":
+        print("Host shutdown can force off unresponsive guests. Only onboot1 guests start on boot.")
     print("gh workflow run power.yml --ref main", f"-f node={node} -f generation={generation}",
           f"-f target={target} -f action={action} -f confirm={confirmation(request, guests, int(time.time()))}")
 
 
-def execute(api, request, confirmed):
+def execute(api, request, confirmed, reserve):
     node, generation, target, action = request
     validate(*request)
     prefix = f"nodes/{node}"
     host = target == "host"
     path = f"{prefix}/qemu/{target}/status"
     if host:
-        machines = [m for kind in ("qemu", "lxc") for m in api(f"{prefix}/{kind}") if not m.get("template")]
+        machines = [(kind, m) for kind in ("qemu", "lxc") for m in api(f"{prefix}/{kind}") if not m.get("template")]
     else:
         before = api(path + "/current")
         require(str(before["vmid"]) == target and not before.get("template") and
                 before["status"] == ("stopped" if action == "start" else "running"), "Wrong VM or power state")
-        machines = [before]
+        machines = [("qemu", before)]
     guests = []
-    for vm in machines:
+    for kind, vm in machines:
         require(not vm.get("lock") and vm["status"] in ("running", "stopped"), "Guest busy or unavailable")
-        guests.append(f'{vm["vmid"]}:{vm["name"]}:{vm["status"]}')
+        identity = f'{vm["vmid"]}:{vm["name"]}:{vm["status"]}'
+        if host:
+            config = api(f'{prefix}/{kind}/{vm["vmid"]}/config')
+            require(not config.get("lock"), "Guest configuration locked")
+            identity += f':onboot{int(config.get("onboot", 0))}'
+        guests.append(identity)
     issued = int(confirmed.partition("-")[0])
     require(0 <= time.time() - issued <= 900 and confirmation(request, guests, issued) == confirmed,
             "Request expired or inventory changed. Check the target again before authorizing.")
-    print(f"Verified {len(guests)} guest(s) for {action}.", flush=True)
-    if host:
-        api(prefix + "/status", {"command": action})
-        print("Host accepted the request. Verify disappearance or fresh uptime through independent monitoring.")
-        return
-    task = api(path + "/" + action, {})
+    for kind, vm in machines:
+        pending = api(f'{prefix}/{kind}/{vm["vmid"]}/pending')
+        require(not any("pending" in row or row.get("delete") for row in pending),
+                "Guest has pending changes. Inspect them before changing power.")
+    tasks = api(prefix + "/tasks?source=active")
+    require(not any(host or str(task.get("id")) == target or task["type"] in ("vzdump", "qmrestore")
+                    for task in tasks), "A conflicting task is active")
+    reserve(issued)
+    print(f"Verified {len(guests)} guest(s). Sending {action} once. Check Proxmox if interrupted.", flush=True)
+    try:
+        if host:
+            api(prefix + "/status", {"command": action})
+            print("Host accepted the request. Verify disappearance or fresh uptime through independent monitoring.")
+        else:
+            task = api(path + "/" + action, {})
+            wait_for_vm(api, node, target, action, before, task)
+    except Exception as exc:
+        detail = str(exc) if isinstance(exc, RuntimeError) else "No reliable result."
+        raise PowerSent("Proxmox may have accepted the command. Inspect the private task log. " + detail) from None
+
+
+def wait_for_vm(api, node, target, action, before, task):
+    prefix = f"nodes/{node}"
+    path = f"{prefix}/qemu/{target}/status"
     require(isinstance(task, str) and task.startswith(f"UPID:{node}:"), "Missing task. Check the host before retrying.")
     task_path = f"{prefix}/tasks/{quote(task, safe='')}/status"
     deadline = time.monotonic() + 600
+    last = "No completed task observed"
     while time.monotonic() < deadline:
-        result = api(task_path)
-        if result["status"] == "stopped":
-            require(result["exitstatus"] == "OK", "Power task failed. Inspect the private PVE task log.")
-            after = api(path + "/current")
-            require(after["name"] == before["name"] and str(after["vmid"]) == target, "VM identity changed")
-            if action == "shutdown":
-                done = after["status"] == "stopped"
-            else:
-                # PVE may finish qmreboot while the automatic start is pending.
-                done = after["status"] == "running" and after.get("pid") and (
-                    action == "start" or after["pid"] != before["pid"])
-            if done:
-                print("PVE task succeeded. Confirmed VM state", after["status"])
-                return
+        try:
+            result = api(task_path)
+            if result["status"] == "stopped":
+                require(result["exitstatus"] == "OK", "Power task failed.")
+                after = api(path + "/current")
+                require(after["name"] == before["name"] and str(after["vmid"]) == target, "VM identity changed")
+                # PVE can finish qmreboot before the automatic start.
+                fresh = bool(after.get("pid") and after["pid"] != before.get("pid"))
+                last = f'Last state {after["status"]}, new process {fresh}'
+                if after["status"] == ("stopped" if action == "shutdown" else "running") and (
+                        action == "shutdown" or fresh):
+                    print("PVE task succeeded. Confirmed VM state", after["status"])
+                    return
+        except (OSError, http.client.HTTPException):
+            pass  # Retry reads only. Never repeat the command.
         time.sleep(3)
-    raise RuntimeError("Power state unconfirmed. Inspect PVE before retrying.")
+    raise RuntimeError("Power state unconfirmed. " + last)
 
 
 def api_for(node, domain, record, auth):
@@ -118,11 +150,26 @@ def api_for(node, domain, record, auth):
             conn.request("GET" if data is None else "POST", "/api2/json/" + path,
                          body=None if data is None else urlencode(data), headers=headers)
             response = conn.getresponse()
+            if data is None and response.status >= 500:
+                raise OSError("PVE temporarily unavailable")
             require(response.status == 200, f"Native Proxmox operation returned HTTP {response.status}")
             return json.load(response)["data"]
         finally:
             conn.close()
     return api
+
+
+def enrollment(domain, token, path, body=None):
+    worker = http.client.HTTPSConnection("enroll." + domain, timeout=30)
+    try:
+        worker.request("GET" if body is None else "POST", path,
+                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+                       body=None if body is None else json.dumps(body))
+        response = worker.getresponse()
+        require(response.status == 200, "Enrollment unavailable or confirmation already consumed")
+        return json.load(response) if body is None else response.read()
+    finally:
+        worker.close()
 
 
 def run():
@@ -136,14 +183,7 @@ def run():
     domain = env.get("DOMAIN") or Path("config/domain").read_text().strip()
     require(json.loads(Path("hosts.json").read_text())[node]["generation"] == int(generation),
             "Request does not match declared generation")
-    worker = http.client.HTTPSConnection("enroll." + domain, timeout=30)
-    try:
-        worker.request("GET", "/hosts", headers={"Authorization": "Bearer " + env["DEPLOY_TOKEN"]})
-        response = worker.getresponse()
-        require(response.status == 200, "Enrollment identity unavailable")
-        record = json.load(response)["hosts"][node]
-    finally:
-        worker.close()
+    record = enrollment(domain, env["DEPLOY_TOKEN"], "/hosts")["hosts"][node]
     require(record["name"] == node and record["generation"] == int(generation) and record["state"] == "verified",
             "Wrong or unverified enrollment")
     vault = env["RECOVERY_VAULT_ID"]
@@ -153,7 +193,10 @@ def run():
     require(item and re.fullmatch("[a-z0-9]{26}", item), "No commissioned power credential")
     secret = recovery.password(recovery.op(vault, "get", item, "--reveal"), vault, title, item, auth,
                                "[a-zA-Z0-9_-]{24,128}")
-    execute(api_for(node, domain, record, auth + "=" + secret), request, env["CONFIRM"])
+    def reserve(issued):
+        enrollment(domain, env["DEPLOY_TOKEN"], "/power/" + node, {"generation": int(generation), "issued": issued})
+
+    execute(api_for(node, domain, record, auth + "=" + secret), request, env["CONFIRM"], reserve)
 
 
 if __name__ == "__main__":
@@ -162,7 +205,9 @@ if __name__ == "__main__":
             run()
         else:
             prepare(*sys.argv[1:])
-    except RuntimeError as exc:
+    except PowerSent as exc:
         sys.exit(str(exc))
+    except RuntimeError as exc:
+        sys.exit("No power command was sent. " + str(exc))
     except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError, http.client.HTTPException):
-        sys.exit("Power request unconfirmed. Check the live inventory and private task log before retrying.")
+        sys.exit("No power command was sent. Check the live inventory and access.")

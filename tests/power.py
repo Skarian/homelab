@@ -26,19 +26,22 @@ class Power(unittest.TestCase):
     @patch("power.time.sleep")
     def test_wait_for_new_process_after_reboot(self, sleep):
         request = ["first", "2", "202", "reboot"]
-        api = Mock(side_effect=[VM, TASK, {"status": "running"}, OK, OFF, OK, VM, OK, {**VM, "pid": 26}])
-        power.execute(api, request, confirm(request, "202:delphi:running"))
-        self.assertEqual(sleep.call_count, 3)
+        api = Mock(side_effect=[VM, [], [], TASK, TimeoutError(), {"status": "running"},
+                                OK, OFF, OK, VM, OK, {**VM, "pid": 26}])
+        reserve = Mock()
+        power.execute(api, request, confirm(request, "202:delphi:running"), reserve)
+        reserve.assert_called_once()
+        self.assertEqual(sleep.call_count, 4)
         self.assertEqual([c.args for c in api.call_args_list if len(c.args) == 2],
                          [("nodes/first/qemu/202/status/reboot", {})])
-        self.assertIn("UPID%3Afirst%3Aexample", api.call_args_list[2].args[0])
+        self.assertIn("UPID%3Afirst%3Aexample", api.call_args_list[4].args[0])
 
     def test_start_and_graceful_shutdown_only(self):
         for action, before, after in (("start", OFF, VM), ("shutdown", VM, OFF)):
             request = ["first", "2", "202", action]
-            api = Mock(side_effect=[before, TASK, OK, after])
-            power.execute(api, request, confirm(request, "202:delphi:" + before["status"]))
-            self.assertEqual(api.call_args_list[1].args, ("nodes/first/qemu/202/status/" + action, {}))
+            api = Mock(side_effect=[before, [], [], TASK, OK, after])
+            power.execute(api, request, confirm(request, "202:delphi:" + before["status"]), Mock())
+            self.assertEqual(api.call_args_list[3].args, ("nodes/first/qemu/202/status/" + action, {}))
         for action, target in (("stop", "202"), ("start", "host"), ("delete", "202"), ("shutdown", "../")):
             with self.assertRaises(RuntimeError):
                 power.validate("first", "2", target, action)
@@ -54,27 +57,53 @@ class Power(unittest.TestCase):
                           (VM, confirm(["first", "2", "202", "reboot"], identity))):
             api = Mock(return_value=vm)
             with self.assertRaises(RuntimeError):
-                power.execute(api, request, stamp)
+                power.execute(api, request, stamp, Mock())
             api.assert_called_once_with("nodes/first/qemu/202/status/current")
 
     def test_host_requires_all_affected_guests_including_containers(self):
         request = ["first", "2", "host", "shutdown"]
         rows = [[VM, {"template": 1}], [{"vmid": 206, "name": "helper", "status": "stopped"}]]
+        rows.extend([{"onboot": 0}, {"onboot": 1}])
         api = Mock(side_effect=rows)
         with self.assertRaises(RuntimeError):
-            power.execute(api, request, confirm(request, "202:delphi:running"))
-        self.assertEqual(api.call_count, 2)
-        api = Mock(side_effect=[*rows, None])
-        power.execute(api, request, confirm(request, "206:helper:stopped", "202:delphi:running"))
+            power.execute(api, request, confirm(request, "202:delphi:running:onboot0"), Mock())
+        self.assertEqual(api.call_count, 4)
+        with self.assertRaisesRegex(RuntimeError, "inventory changed"):
+            power.execute(Mock(side_effect=rows), request,
+                          confirm(request, "206:helper:stopped:onboot0", "202:delphi:running:onboot0"), Mock())
+        api = Mock(side_effect=[*rows, [], [], [], None])
+        power.execute(api, request, confirm(request, "206:helper:stopped:onboot1", "202:delphi:running:onboot0"), Mock())
         api.assert_called_with("nodes/first/status", {"command": "shutdown"})
+
+    def test_no_send_on_pending_edits_active_tasks_or_used_confirmation(self):
+        request = ["first", "2", "202", "reboot"]
+        stamp = confirm(request, "202:delphi:running")
+        reserve = Mock(side_effect=RuntimeError("used"))
+        for reads in (([{"pending": 0}],), ([{"delete": 1}],), ([], [{"type": "vzdump"}]),
+                      ([], [{"type": "qmstart", "id": 202}]), ([], [])):
+            api = Mock(side_effect=[VM, *reads])
+            with self.assertRaises(RuntimeError) as result:
+                power.execute(api, request, stamp, reserve)
+            self.assertNotIsInstance(result.exception, power.PowerSent)
+            self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
+        reserve.assert_called_once_with(int(stamp.partition("-")[0]))
+
+    @patch("power.time.sleep")
+    @patch("power.time.monotonic", side_effect=[0, 1, 601])
+    def test_timeout_reports_last_known_state_without_reissuing(self, _clock, _sleep):
+        request = ["first", "2", "202", "reboot"]
+        api = Mock(side_effect=[VM, [], [], TASK, OK, OFF])
+        with self.assertRaisesRegex(power.PowerSent, "Last state stopped, new process False"):
+            power.execute(api, request, confirm(request, "202:delphi:running"), Mock())
+        self.assertEqual(api.call_count, 6)
 
     def test_unknown_failed_or_foreign_tasks_never_retry(self):
         request = ["first", "2", "202", "shutdown"]
-        for events in ([VM, None], [VM, "UPID:other:example"], [VM, TASK, {**OK, "exitstatus": "timeout"}]):
-            api = Mock(side_effect=events)
-            with self.assertRaises(RuntimeError):
-                power.execute(api, request, confirm(request, "202:delphi:running"))
-            self.assertEqual(api.call_count, len(events))
+        for events in ([None], [TimeoutError()], ["UPID:other:example"], [TASK, {**OK, "exitstatus": "timeout"}]):
+            api = Mock(side_effect=[VM, [], [], *events])
+            with self.assertRaisesRegex(power.PowerSent, "may have accepted"):
+                power.execute(api, request, confirm(request, "202:delphi:running"), Mock())
+            self.assertEqual(api.call_count, len(events) + 3)
 
     def test_refuse_reruns_branches_and_other_actors_before_looking_up_credentials(self):
         env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
@@ -104,6 +133,32 @@ class Power(unittest.TestCase):
             if change:
                 find.assert_not_called()
         find.assert_called_once_with("v" * 26, "Proxmox first homelab-pdm@pve!g2")
+
+    def test_real_execution_uses_one_enrollment_reservation_before_native_command(self):
+        request = ["first", "2", "202", "shutdown"]
+        stamp = confirm(request, "202:delphi:running")
+        env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_ACTOR": "owner", "GITHUB_REPOSITORY_OWNER": "owner", "GITHUB_RUN_ATTEMPT": "1",
+               "NODE": "first", "GENERATION": "2", "TARGET": "202", "ACTION": "shutdown",
+               "CONFIRM": stamp, "DEPLOY_TOKEN": "test", "DOMAIN": "lab.test", "RECOVERY_VAULT_ID": "v" * 26}
+        record = {"name": "first", "generation": 2, "state": "verified"}
+        get = io.BytesIO(json.dumps({"hosts": {"first": record}}).encode())
+        post = io.BytesIO(b"reserved")
+        get.status = post.status = 200
+        api = Mock(side_effect=[VM, [], [], TASK, OK, OFF])
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(Path, "read_text", return_value='{"first":{"generation":2}}'),
+              patch("power.http.client.HTTPSConnection") as factory,
+              patch("power.recovery.find", return_value="a" * 26), patch("power.recovery.op"),
+              patch("power.recovery.password", return_value="fake"), patch("power.api_for", return_value=api)):
+            worker = factory.return_value
+            worker.getresponse.side_effect = [get, post]
+            power.run()
+        self.assertEqual(worker.request.call_count, 2)
+        self.assertEqual(worker.request.call_args.args, ("POST", "/power/first"))
+        self.assertEqual(json.loads(worker.request.call_args.kwargs["body"]),
+                         {"generation": 2, "issued": int(stamp.partition("-")[0])})
+        self.assertEqual(api.call_args_list[3].args, ("nodes/first/qemu/202/status/shutdown", {}))
 
 
 if __name__ == "__main__":

@@ -455,6 +455,31 @@ test('daily backup reports are scoped to one installation and preserve the last 
   expect(await statusPage()).not.toContain('Last success')
 })
 
+test('a power request is consumed once and importing enrollment cannot rewind it', async () => {
+  const nonce = nonceOf(await (await claim()).text())
+  const issued = Math.floor(Date.now() / 1000) - 5
+  const path = '/power/enroll-test'
+  const reserve = (stamp = issued, generation = 1) => deploy('POST', path, { generation, issued: stamp })
+  await keys(nonce)
+  await call('POST', '/enroll/joined', nonce, { node_id: 'n1' })
+  expect((await reserve()).status).toBe(409)
+  await deploy('POST', '/verified/enroll-test', { commit: 'c1' })
+  const records = await (await deploy('GET', '/export')).json()
+  expect((await call('POST', path, 'not-deploy', { generation: 1, issued })).status).toBe(401)
+  expect((await reserve(issued, 2)).status).toBe(409)
+  for (const invalid of [issued - 900, issued + 100, String(issued), null])
+    expect((await reserve(invalid)).status).toBe(409)
+  const attempts = await Promise.all([reserve(), reserve()])
+  expect(attempts.map(r => r.status).sort()).toEqual([200, 409])
+  expect(await (await deploy('GET', '/export')).json()).not.toHaveProperty('power:enroll-test')
+  await deploy('POST', '/import', { ...records, 'power:enroll-test': 0 })
+  expect((await reserve()).status).toBe(409)
+  expect((await reserve(issued - 1)).status).toBe(409)
+  expect((await reserve(issued + 1)).status).toBe(200)
+  await declare({ 'enroll-test': { generation: 2 } })
+  expect((await reserve(issued + 2)).status).toBe(409)
+})
+
 test('a verified deployment records its commit and retires the generation credential', async () => {
   const nonce = nonceOf(await (await claim()).text())
   expect((await deploy('POST', '/verified/enroll-test', { commit: 'c1' })).status).toBe(409)
