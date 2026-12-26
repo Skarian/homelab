@@ -48,7 +48,9 @@ test('only a correct code can check GitHub and the check cannot request a deploy
   const stub = env.STORE.get(env.STORE.idFromName('enrollment'))
   const requests = []
   const fake = vi.fn(async (url, init) => {
-    requests.push([url, JSON.parse(init.body)])
+    // Construct the request in workerd before stubbing the network response.
+    const request = new Request(url, init)
+    requests.push([request.url, await request.json()])
     return Response.json({ workflow_run_id: 123 }, {
       headers: { 'GitHub-Authentication-Token-Expiration': '2027-01-01 06:00:00 UTC' },
     })
@@ -63,11 +65,13 @@ test('only a correct code can check GitHub and the check cannot request a deploy
     expect((await ready()).status).toBe(200)
     expect((await authorize('invalid')).status).toBe(401)
     expect(fake).not.toHaveBeenCalled()
-    const grant = await (await authorize(new TOTP({ secret: seed }).generate())).json()
+    const response = await authorize(new TOTP({ secret: seed }).generate())
+    expect(response.status).toBe(200)
+    const grant = await response.json()
     expect((await answer(a, grant.token)).status).toBe(200)
     expect(requests).toEqual([['https://api.github.com/repos/example/homelab/actions/workflows/deploy.yml/dispatches',
       { ref: 'main', inputs: { reason: 'dispatch check', trial: '57-1', check_dispatch: 'true' } }]])
-    expect(fake.mock.calls[0][1]).toMatchObject({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal) })
+    expect(fake.mock.calls[0][1]).toMatchObject({ method: 'POST', redirect: 'manual', signal: expect.any(AbortSignal) })
     await runInDurableObject(stub, store => store.dispatchDeploy('enrolled example'))
     expect(requests[1][1]).toEqual({ ref: 'main', inputs: { reason: 'enrolled example', trial: '57-1' } })
     const probe = await runInDurableObject(stub, store => store.dispatchDeploy('dispatch check', true))
@@ -77,12 +81,13 @@ test('only a correct code can check GitHub and the check cannot request a deploy
   }
 })
 
-test.each(['absent', 'denied', 'lost', 'malformed'])('a %s dispatch result cannot authorize erasure', async failure => {
+test.each(['absent', 'denied', 'redirected', 'lost', 'malformed'])('a %s dispatch result cannot authorize erasure', async failure => {
   const stub = env.STORE.get(env.STORE.idFromName('enrollment'))
   const code = new TOTP({ secret: seed }).generate()
   const fake = vi.fn(async () => {
     if (failure === 'lost') throw Error('no reply')
     if (failure === 'denied') return new Response(null, { status: 403 })
+    if (failure === 'redirected') return Response.redirect('https://other.invalid/', 307)
     return Response.json({ workflow_run_id: null })
   })
   vi.stubGlobal('fetch', fake)

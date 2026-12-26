@@ -306,7 +306,9 @@ ordering = "network-online"
     const inputs = { reason, trial: this.env.TRIAL || '' }
     if (check) inputs.check_dispatch = 'true'
     const response = await fetch(`https://api.github.com/repos/${this.env.GITHUB_REPO}/actions/workflows/deploy.yml/dispatches`, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+      // This compatibility date supports manual redirects. Reject all 3xx
+      // via response.ok below without forwarding the bearer token.
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10_000),
       headers: { Authorization: `Bearer ${this.env.GITHUB_TOKEN}`, 'User-Agent': 'homelab-enroll', 'X-GitHub-Api-Version': '2026-03-10' },
       body: JSON.stringify({ ref: 'main', inputs }),
     })
