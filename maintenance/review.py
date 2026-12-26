@@ -1,6 +1,8 @@
 """Compare public release metadata with reviewed pins. Never execute upstream code."""
 
 from datetime import datetime, timezone
+from functools import cache
+import gzip
 import json
 import os
 from pathlib import Path
@@ -41,6 +43,19 @@ def newest(index, pattern):
     return max(re.findall(pattern, public(index)), key=version)
 
 
+@cache
+def packages_index(suite):
+    url = f"https://download.proxmox.com/debian/{suite}/dists/trixie/{suite}-no-subscription/binary-amd64/Packages.gz"
+    with urlopen(url, timeout=30) as response:
+        return gzip.decompress(response.read()).decode()
+
+
+def proxmox_release(package):
+    index = packages_index("pdm" if package.startswith("proxmox-datacenter") else "pbs")
+    versions = re.findall(rf"^Package: {re.escape(package)}\n(?:[^\n]+\n)*?Version: ([0-9.-]+)$", index, re.M)
+    return max(versions, key=lambda v: tuple(map(int, re.split("[.-]", v))))
+
+
 def sources():
     workflows = "\n".join(p.read_text() for p in Path(".github/workflows").glob("*.yml"))
     for repo, sha in sorted(set(re.findall(r"\buses:\s*([\w.-]+/[\w.-]+)@([0-9a-f]{40})", workflows))):
@@ -62,14 +77,16 @@ def sources():
     for pkg, pin in re.findall(r"^([\w.-]+)==([\w.-]+)$", Path("deploy/requirements.txt").read_text(), re.M):
         yield pkg, pin, lambda pkg=pkg: json.loads(public(f"https://pypi.org/pypi/{pkg}/json"))["info"]["version"]
     iso = re.search(r"^version=([\d.-]+)$", Path("installer/build-iso.sh").read_text(), re.M)[1]
+    for package, pin in re.findall(r"^ +- (proxmox-[a-z-]+)=([\d.-]+)$", Path("platform/base.yml").read_text(), re.M):
+        yield package, pin, lambda package=package: proxmox_release(package)
     yield "PVE installer", iso, lambda: newest("https://enterprise.proxmox.com/iso/",
                                                r"proxmox-ve_(\d+\.\d+-\d+)\.iso")
     for template in sorted(Path("images").glob("*/template.yml")):
         url = re.search(r"^url: (https://\S+)$", template.read_text(), re.M)[1]
         index, build = url.rsplit("/", 2)[:2]
-        if index == "https://cloud.debian.org/images/cloud/bookworm":
-            yield "Debian 12 image", build, lambda: newest("https://cloud.debian.org/images/cloud/bookworm/",
-                                                          r'href="(\d{8}-\d+)/"')
+        if index in ("https://cloud.debian.org/images/cloud/bookworm", "https://cloud.debian.org/images/cloud/trixie"):
+            version = 13 if index.endswith("/trixie") else 12
+            yield f"Debian {version} image", build, lambda index=index: newest(index + "/", r'href="(\d{8}-\d+)/"')
         elif index == "https://cloud-images.ubuntu.com/releases/noble":
             yield "Ubuntu 24.04 image", build.removeprefix("release-"), lambda: newest(
                 "https://cloud-images.ubuntu.com/releases/noble/", r'href="release-(\d{8})/"')

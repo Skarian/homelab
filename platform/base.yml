@@ -1,0 +1,140 @@
+---
+- name: Prepare independent management and backup VMs
+  hosts: platform
+  gather_facts: false
+  become: true
+  vars:
+    dashboard: "{{ inventory_hostname == 'management' }}"
+    suite: "{{ 'pdm' if dashboard else 'pbs' }}"
+    proxy: "{{ 'proxmox-datacenter-api' if dashboard else 'proxmox-backup-proxy' }}"
+    dashboard_port: "{{ 8443 if dashboard else 8007 }}"
+    packages:
+      pdm:
+        - proxmox-datacenter-manager=1.2.2
+        - proxmox-datacenter-manager-ui=1.2.2
+      pbs:
+        - proxmox-backup-server=4.2.16-3
+        - proxmox-backup-client=4.2.16-2
+  tasks:
+    - name: Refuse any other guest
+      ansible.builtin.assert:
+        that: inventory_hostname in ['management', 'backup']
+
+    - name: Verify the platform target before configuring its network
+      ansible.builtin.shell: |
+        set -eu
+        . /etc/os-release
+        test "$ID:$VERSION_CODENAME" = debian:trixie
+        test "$(hostname -s)" = {{ inventory_hostname | quote }}
+        test "$(systemd-detect-virt --vm)" = qemu || test "$(systemd-detect-virt --vm)" = kvm
+      changed_when: false
+
+    - name: Keep the subscription-only feed disabled across package installs and later refreshes
+      ansible.builtin.copy:
+        dest: "/etc/apt/sources.list.d/{{ suite }}-enterprise.sources"
+        mode: "0644"
+        content: |
+          Types: deb
+          URIs: https://enterprise.proxmox.com/debian/{{ suite }}
+          Suites: trixie
+          Components: {{ suite }}-enterprise
+          Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+          Enabled: no
+
+    - name: Install firewall and package tools
+      ansible.builtin.apt:
+        name: [ca-certificates, curl, nftables, openssl, unzip]
+        cache_valid_time: 3600
+        install_recommends: false
+
+    - name: Install the local dashboard firewall
+      ansible.builtin.copy:
+        src: private.nft
+        dest: /etc/homelab-private.nft
+        mode: "0644"
+        validate: /usr/sbin/nft --check --file %s
+
+    - name: Keep native dashboard ports private even during startup
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ proxy }}.service.d"
+        state: directory
+        mode: "0755"
+
+    - name: Apply the port filter before the proxy can listen
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ proxy }}.service.d/private.conf"
+        mode: "0644"
+        content: |
+          [Unit]
+          After=nftables.service
+          [Service]
+          ExecStartPre=+/usr/sbin/nft --file /etc/homelab-private.nft
+      register: proxy_unit
+
+    - name: Reload the proxy startup policy
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: proxy_unit.changed
+
+    - name: Enforce private access before installation and on repair
+      ansible.builtin.command: nft --file /etc/homelab-private.nft
+      changed_when: false
+
+    - name: Pin the Proxmox archive key
+      ansible.builtin.get_url:
+        url: https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg
+        dest: /usr/share/keyrings/homelab-proxmox.gpg
+        checksum: sha256:136673be77aba35dcce385b28737689ad64fd785a797e57897589aed08db6e45
+        mode: "0644"
+
+    - name: Install only the repository for this service
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/homelab-proxmox.list
+        mode: "0644"
+        content: |
+          deb [signed-by=/usr/share/keyrings/homelab-proxmox.gpg] https://download.proxmox.com/debian/{{ suite }} trixie {{ suite }}-no-subscription
+      register: repository
+
+    - name: Look for this repository's package index
+      ansible.builtin.find:
+        paths: /var/lib/apt/lists
+        patterns: "download.proxmox.com_debian_{{ suite }}_*_Packages*"
+      register: indexes
+
+    - name: Install the selected platform release
+      ansible.builtin.apt:
+        name: "{{ packages[suite] }}"
+        dpkg_options: force-confold
+        install_recommends: false
+        update_cache: "{{ repository.changed or indexes.matched == 0 }}"
+        policy_rc_d: 101
+      register: installed
+
+    - name: Enable the native daily certificate renewal timer
+      ansible.builtin.systemd_service:
+        name: "{{ 'proxmox-datacenter-manager' if dashboard else 'proxmox-backup' }}-daily-update.timer"
+        state: started
+        enabled: true
+
+    - name: Start the local service
+      ansible.builtin.systemd_service:
+        name: "{{ proxy }}.service"
+        state: "{{ 'restarted' if installed.changed else 'started' }}"
+        enabled: true
+
+    - name: Wait for the private listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ dashboard_port }}"
+        timeout: 90
+
+    - name: Check the dashboard serves an application page
+      ansible.builtin.uri:
+        url: "https://127.0.0.1:{{ dashboard_port }}/"
+        ca_path: "{{ '/etc/proxmox-datacenter-manager/auth/api.pem' if dashboard else '/etc/proxmox-backup/proxy.pem' }}"
+        return_content: true
+        use_proxy: false
+      register: page
+      until: page.status == 200 and '<script' in page.content and '<title>' in page.content
+      retries: 4
+      delay: 3

@@ -56,7 +56,7 @@ if [[ ${TRIAL_PASS:-} == interrupt ]]; then
 fi
 
 terraform output -json guests | jq -r 'to_entries[] | [.key,.value.id,.value.ip,.value.data_disk_gb,.value.app] | @tsv' > "$work/guests.tsv"
-[[ -s $work/guests.tsv ]] || exit 0
+if [[ -s $work/guests.tsv ]]; then
 bash "$repo/guests/ssh.sh"
 export ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config"
 failed=()
@@ -82,3 +82,15 @@ while read -r name _ _ data_disk_gb app <&3; do
   fi || failed+=("$name")
 done 3< "$work/guests.tsv"
 if (( ${#failed[@]} )); then progress "Configuring guests ${failed[*]}"; exit 1; fi
+fi
+
+if [[ -f platform.tf ]]; then
+  terraform output -json platform > "$work/platform.json"
+  if jq -e 'length > 0' "$work/platform.json" >/dev/null &&
+      { [[ -z ${WORKLOAD_ONLY:-} ]] || jq -e 'any(.resource_changes[]?;
+        (.address | startswith("proxmox_virtual_environment_vm.platform[")) and
+        .change.actions != ["no-op"])' "$work/plan.json" >/dev/null; }; then
+    progress "Preparing platform machines on $HOMELAB_NODE"
+    bash "$repo/platform/prepare.sh"
+  fi
+fi

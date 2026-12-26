@@ -82,6 +82,7 @@ if [[ -f $tmp/terraform/hosts/$HOMELAB_NODE.tf ]]; then
   cmp "$tmp/terraform/hosts/$HOMELAB_NODE.tf" "$TF_DIR/host.tf" || exit 1
   [[ -f $TF_DIR/.terraform.lock.hcl && -f $TF_DIR/backend.tf && ! -d $TF_DIR/hosts ]] || exit 1
   echo "$HOMELAB_NODE" >> "$tmp/native"
+  echo "${WORKLOAD_ONLY:-full}" > "$tmp/scope"
   exit 0
 fi
 echo "$TF_CLI_ARGS_init $TF_VAR_guests" >> "$tmp/plans"
@@ -372,6 +373,7 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
     : > native
     GITHUB_EVENT_NAME=push bash deploy/hosts.sh
     test "$(cat native)" = first
+    test "$(cat scope)" = 1
     test ! -s plans
     git mv terraform/hosts/{first,second}.tf
     git -c user.name=test -c user.email=test@example.invalid commit -qm rename

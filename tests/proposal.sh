@@ -5,7 +5,7 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/terraform/hosts" "$work"/{deploy,config}
 cp terraform/*.tf terraform/.terraform.lock.hcl "$work/terraform/"
 cp config/validate-hosts.jq "$work/config/"
-cp deploy/proposal.sh "$work/deploy/"
+cp deploy/{proposal.sh,validate-plan.jq} "$work/deploy/"
 cd "$work"
 git init -q
 git config user.name fixture
@@ -64,3 +64,15 @@ jq -e '
   (.hosts[1].resources[0].after | .clone[0].vm_id==9001 and .disk[0].size==20 and
     .initialization[0].datastore_id=="local-lvm")' both >/dev/null
 echo 'Checked shared changes against both native and earlier inventory guests'
+
+# A host with neither a guest list nor a workload file can own infrastructure.
+rm terraform/hosts/first.tf
+sed -i '/management .*node = null/s/node = null/node = "first"/; /backup .*node = null/s/node = null/node = "second"/' terraform/platform.tf
+git add terraform
+git commit -qm placement
+bash deploy/proposal.sh hosts.json "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)" > split
+jq -e '
+  [.hosts[] | .node as $host | .resources[] | select(.after.clone[0].vm_id == 9003) |
+    [$host,.after.node_name,.after.name,.after.vm_id,.after.disk[0].size]] ==
+  [["first","first","management",9101,24],["second","second","backup",9102,96]]' split >/dev/null
+echo 'Checked independent platform placement including an otherwise empty host'

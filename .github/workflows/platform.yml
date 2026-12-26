@@ -1,0 +1,57 @@
+name: Private management and backup
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/platform.yml
+      - platform/**
+      - images/prepare*
+      - images/required.jq
+      - images/trixie/**
+      - guests/ssh.sh
+      - deploy/node.sh
+      - deploy/hosts.sh
+      - deploy/capacity.py
+      - deploy/validate-plan.jq
+      - proxmox/**
+      - terraform/platform.tf
+      - tests/proxmox/connected.sh
+      - tests/proxmox/platform.sh
+      - tests/proxmox/cluster.yml
+
+permissions:
+  contents: read
+
+jobs:
+  platform:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    env:
+      TF_INPUT: "false"
+      TF_IN_AUTOMATION: "true"
+      ANSIBLE_NOCOLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: 1.14.0
+          terraform_wrapper: false
+      - name: Prepare a disposable host for both platform VMs
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install -r deploy/requirements.txt
+          echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
+          sed -E 's/cpus: .*/cpus: 3/; s/memory: .*/memory: 10G/; s/^      size: .*/      size: 256G/; s/dataDisks:.*/dataDisks: []/' \
+            tests/proxmox/cluster.yml > "$RUNNER_TEMP/platform.yml"
+      - uses: virtbase/proxbase@91b71286ff62482057c290d259747dabc584aabf
+        with:
+          version: v0.4.2
+          name: trial
+          config: ${{ runner.temp }}/platform.yml
+          pve-version: "9.2-1"
+          cache: false
+      - name: Install both services, reboot, verify privacy and reconcile
+        run: bash tests/proxmox/connected.sh platform

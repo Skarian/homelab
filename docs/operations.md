@@ -266,6 +266,10 @@ no recovery-vault step.
 
 ## Guests on a node
 
+Keep management and backup separate from workload placement. See the
+[platform VM instructions](../platform/README.md) for their reserved names,
+resources, private listeners and how to exercise them on a disposable host.
+
 Declare VMs in `terraform/hosts/<node>.tf`. Each file shares the Terraform
 settings and state of its own node. Leave `guests` empty in that node's
 inventory entry. Configure owner access in the VM itself. A native VM

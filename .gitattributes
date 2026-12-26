@@ -1,5 +1,6 @@
 *.sh text eol=lf
 *.py text eol=lf
+*.nft text eol=lf
 *.service text eol=lf
 *.timer text eol=lf
 images/*/template.yml text eol=lf

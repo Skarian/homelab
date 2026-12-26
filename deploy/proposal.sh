@@ -26,10 +26,12 @@ for name in $(jq -r 'keys[]' "$manifest"); do
   if [[ -f $target ]]; then
     [[ $TF_VAR_guests == '{}' ]] || { echo "Conflicting guest declarations for $name" >&2; exit 1; }
     cp "$target" "$root/host.tf"
-  elif [[ $TF_VAR_guests == '{}' ]]; then continue; fi
+  fi
   terraform -chdir="$root" init -lockfile=readonly -backend=false >/dev/null
   terraform -chdir="$root" plan -input=false -refresh=false -out=proposal >/dev/null
-  terraform -chdir="$root" show -json proposal | jq -ce --arg node "$name" \
+  terraform -chdir="$root" show -json proposal > "$root/plan.json"
+  jq -e --arg allowed '' -f deploy/validate-plan.jq "$root/plan.json" >/dev/null
+  jq -ce --arg node "$name" \
     --argjson generation "$(jq --arg n "$name" '.[$n].generation' "$manifest")" '
     if .complete != true or .errored then error("Incomplete proposal") else
     {node:$node, generation:$generation, resources: [
@@ -43,7 +45,7 @@ for name in $(jq -r 'keys[]' "$manifest"); do
         disk:[.disk[]? | {interface,datastore_id,size}],
         initialization:[.initialization[]? | {datastore_id}],
         efi_disk:[.efi_disk[]? | {datastore_id}], tpm_state:[.tpm_state[]? | {datastore_id}]})}
-    ]} end' >> "$work/proposals"
+    ]} end' "$root/plan.json" >> "$work/proposals"
 done
 touch "$work/proposals"
 jq -s --arg base "$base" --arg head "$head" '{base:$base, head:$head, hosts:.}' "$work/proposals"

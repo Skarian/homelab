@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/maintenance.yml
       - maintenance/**
+      - platform/base.yml
   schedule:
     - cron: '37 16 1 * *'
   workflow_dispatch:

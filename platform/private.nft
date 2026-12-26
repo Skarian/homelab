@@ -1,0 +1,10 @@
+#!/usr/sbin/nft -f
+# Tailscale Serve forwards TCP to loopback. Keep the native ports off the LAN
+# and prevent direct tailnet connections from bypassing the policy for 443.
+destroy table inet homelab_platform
+table inet homelab_platform {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname != "lo" tcp dport { 8007, 8443 } reject with tcp reset
+    }
+}

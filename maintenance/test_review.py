@@ -33,9 +33,16 @@ class Review(unittest.TestCase):
 
     def test_expected_pin_sources(self):
         entries = list(review.sources())
-        expected = {"Terraform", "PVE installer", "ansible-core", "Proxmox provider", "wrangler", "actions/checkout"}
+        expected = {"Terraform", "PVE installer", "ansible-core", "Proxmox provider", "wrangler", "actions/checkout",
+                    "proxmox-datacenter-manager", "proxmox-datacenter-manager-ui", "proxmox-backup-server"}
         self.assertTrue(expected.issubset(name for name, _, _ in entries))
         self.assertTrue(all(pin for _, pin, _ in entries))
+
+    @patch("review.packages_index")
+    def test_numerical_version_order(self, index):
+        index.return_value = "".join(f"Package: proxmox-backup-client\nArchitecture: amd64\nVersion: {v}\n\n"
+                                     for v in ["4.2.16-2", "4.2.9-1", "4.2.16-1"])
+        self.assertEqual(review.proxmox_release("proxmox-backup-client"), "4.2.16-2")
 
     def test_private_fleet_status(self):
         now = 2_000_000

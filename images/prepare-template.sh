@@ -23,9 +23,12 @@ packages: [qemu-guest-agent]
 runcmd:
   - [systemctl, enable, --now, qemu-guest-agent]
 YAML
+display=serial0
+# Debian 13's stock GRUB can stall before the kernel without a graphics adapter.
+if [[ $name == trixie ]]; then display=std; fi
 qm create "$id" --name "$name-agent-template" --description "homelab-image-$sha256" --ostype l26 --memory 2048 --agent 1 \
   --scsihw virtio-scsi-pci --scsi0 "$storage:0,import-from=$image" --boot order=scsi0 \
-  --ide2 "$storage:cloudinit" --serial0 socket --vga serial0 --net0 virtio,bridge=vmbr0 \
+  --ide2 "$storage:cloudinit" --serial0 socket --vga "$display" --net0 virtio,bridge=vmbr0 \
   --ipconfig0 ip=dhcp --cicustom vendor=local:snippets/install-agent.yml
 rm "$image"
 trap - EXIT
