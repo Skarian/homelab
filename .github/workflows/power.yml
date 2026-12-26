@@ -1,0 +1,70 @@
+name: Requested power action
+
+on:
+  workflow_dispatch:
+    inputs:
+      node:
+        description: Enrolled host key
+        required: true
+      generation:
+        description: Verified generation
+        required: true
+      target:
+        description: VM ID or host
+        required: true
+      action:
+        type: choice
+        options: [start, shutdown, reboot]
+        required: true
+      confirm:
+        description: Fresh inventory confirmation from deploy/power.py
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy
+  queue: max
+
+jobs:
+  power:
+    if: >-
+      github.ref == 'refs/heads/main' && github.actor == github.repository_owner &&
+      github.run_attempt == '1' && vars.LAB_ENABLED == 'true' &&
+      vars.LAB_PLATFORM == 'true' && vars.LAB_POWER == 'true'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ vars.TAILSCALE_FEDERATED_CLIENT_ID }}
+          audience: ${{ vars.TAILSCALE_FEDERATED_AUDIENCE }}
+          tags: tag:ci
+      - uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50
+        with:
+          version: 2.41.1
+      - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        id: enrollment
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          DEPLOY_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/deploy-token/password
+      - name: Check live enrollment and affected guests, then request power once
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+          DEPLOY_TOKEN: ${{ steps.enrollment.outputs.DEPLOY_TOKEN }}
+          DOMAIN: ${{ vars.LAB_DOMAIN }}
+          NODE: ${{ inputs.node }}
+          GENERATION: ${{ inputs.generation }}
+          TARGET: ${{ inputs.target }}
+          ACTION: ${{ inputs.action }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: python3 -B deploy/power.py --execute

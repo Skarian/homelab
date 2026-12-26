@@ -11,6 +11,7 @@ const sha256 = async value => [...new Uint8Array(await crypto.subtle.digest('SHA
   .map(byte => byte.toString(16).padStart(2, '0')).join('')
 const secret = () => [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('')
 const str = JSON.stringify
+const localOnly = key => key === 'monitor' || key.startsWith('power:')
 
 export default {
   fetch: (request, env) => env.STORE.get(env.STORE.idFromName('enrollment')).fetch(request),
@@ -29,6 +30,7 @@ export class Store extends DurableObject {
       'POST answer': request => this.answer(request, 'answer'), 'GET first-boot': this.firstBoot,
       'POST enroll': (request, step) => this.ctx.blockConcurrencyWhile(() => this.enroll(request, step)),
       'GET hosts': this.deployer(this.hosts), 'POST verified': this.deployer(this.verified),
+      'POST power': this.deployer(this.reservePower),
       'GET status': this.status, 'POST progress': this.deployer(this.progress),
       'POST backup': this.backup,
       'GET alerts': alerts, 'PUT alerts': alerts,
@@ -315,6 +317,21 @@ ordering = "network-online"
     return Response.json({ open: Boolean(this.kv.get('open')), worker_commit: this.env.WORKER_COMMIT, hosts })
   }
 
+  async reservePower(request, name) {
+    const { generation, issued } = await request.json()
+    // Synchronous reads and write in one Durable Object turn. Losing the
+    // response consumes the confirmation but cannot repeat the power command.
+    const host = this.kv.get('host:' + name)
+    const key = 'power:' + name
+    const age = Date.now() / 1000 - issued
+    if (host?.state !== 'verified' || host.name !== name || host.generation !== generation ||
+        JSON.parse(this.env.HOSTS ?? '{}')[name]?.generation !== generation ||
+        !Number.isSafeInteger(issued) || age < 0 || age > 900 || issued <= (this.kv.get(key) ?? 0))
+      return text('stale power request', 409)
+    this.kv.put(key, issued)
+    return text('reserved')
+  }
+
   async progress(request) {
     const { hosts, commit, run, stage } = await request.json()
     for (const name of hosts) {
@@ -388,7 +405,7 @@ ordering = "network-online"
   export() {
     const records = Object.fromEntries(this.kv.list())
     delete records.grant
-    delete records.monitor
+    for (const key of Object.keys(records)) if (localOnly(key)) delete records[key]
     return Response.json(records)
   }
 
@@ -396,8 +413,8 @@ ordering = "network-online"
     const entries = Object.entries(await request.json())
     this.ctx.storage.transactionSync(() => {
       const code = this.kv.get('code')
-      for (const [key] of this.kv.list()) if (key !== 'monitor') this.kv.delete(key)
-      for (const [key, value] of entries) if (key !== 'monitor') this.kv.put(key, value)
+      for (const [key] of this.kv.list()) if (!localOnly(key)) this.kv.delete(key)
+      for (const [key, value] of entries) if (!localOnly(key)) this.kv.put(key, value)
       this.kv.delete('grant')
       if (code) this.kv.put('code', { ...code, counter: Math.max(code.counter ?? -1, this.kv.get('code')?.counter ?? -1) })
       this.kv.put('open', false)

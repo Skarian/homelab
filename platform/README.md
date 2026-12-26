@@ -173,6 +173,57 @@ before that dispatch also includes management. Ordinary workload changes
 skip registration. After restarting a stopped dashboard, run a full Deploy.
 Retire decommissioned remotes explicitly after fencing the old host.
 
+### Owner-requested power
+
+Use PDM for interactive power controls. For an agent-assisted change,
+first inspect the online node with the reader and report the exact VM
+or the complete impact of shutting down or rebooting a host. Include
+running guests, stopped guests that might start at boot, and placement
+of management and backup. Check for active backup jobs on the node and
+on PBS. Only dispatch on the owner's explicit instruction for this action
+and target. A shared GitHub login cannot distinguish an agent from its
+owner. Leave the reader read-only.
+
+The optional **Requested power action** workflow is off by default. It
+requires the repository variables `LAB_ENABLED`, `LAB_PLATFORM` and
+`LAB_POWER` set to `true` and a
+fresh dispatch by the repository owner on `main`. Keep the production
+environment restricted to that branch. The runner uses the existing
+generation-specific PDM connection token on the target host. No agent
+needs a copy. It takes the same deployment lock as Deploy.
+
+Generate a command from the checked inventory in the repository root.
+The arguments are host key, generation, VM ID or `host`, operation and
+one `ID:name:state` for a QEMU guest. For host power, include every
+non-template VM and container, including stopped ones. Append `:onboot1`
+if the guest starts at boot, or `:onboot0` otherwise. Proxmox can force
+off an unresponsive guest during host shutdown.
+
+```sh
+python3 deploy/power.py node01 1 202 shutdown 202:delphi:running
+python3 deploy/power.py node01 1 202 start 202:delphi:stopped
+python3 deploy/power.py node02 3 host reboot 207:lab:running:onboot0 208:test:stopped:onboot1
+```
+
+The helper only prints the target and a `gh workflow run` command. Review
+that output before dispatching. A confirmation ties the request to the
+inventory for 15 minutes including queue time. Workflow inputs are public.
+The digest avoids posting names directly and does not keep inventory secret.
+The job checks the declared and enrolled generation, node CA, guest IDs,
+names, states, locks, pending edits and active PVE tasks. Enrollment records
+the issue time before sending the command. Another dispatch for that host
+must have a later timestamp, even after a timeout or an enrollment import.
+If the job failed before sending, inspect again and prepare a fresh request.
+If submission started, check the private Proxmox task log first.
+
+The VM path checks the task result and actual state. A reboot needs a
+new VM process. Check guest readiness separately. For a host, success
+means Proxmox **accepted** the request. Confirm a shutdown through the
+offline alert, or confirm a reboot with fresh uptime and a recovery
+report. An unreachable host alone cannot prove a clean shutdown. Use
+the physical power button to bring it back. The workflow offers no force-stop
+command and does not suppress alerts.
+
 ## Encrypted VM backups
 
 Keep `LAB_VM_BACKUP` unset until the backup VM has a trusted private
