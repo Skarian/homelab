@@ -18,7 +18,7 @@ certificate and no tailnet or Drive credentials.
    It also restores that point as 402 and backs it up in a new namespace.
 3. Look for **Staging UI** in the running job log. Check the exact commit
    and UTC cutoff. The job writes the same details to its summary.
-   Setup can shorten the session. Access ends at most 330 minutes after
+   Setup can shorten the session. Access ends at most 315 minutes after
    setup starts, leaving time for teardown within the
    [six-hour job limit](https://docs.github.com/en/actions/reference/limits).
 4. Connect to Tailscale, open the displayed HTTPS URL and sign in as
@@ -50,9 +50,11 @@ Obtain approval for these account and network changes first. Keep
   its own `client_id`, `client_secret` and `token`. No shared drive, alternate
   remote or production account. Record the staging user's
   [Drive permission ID](https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get)
-  in `STAGING_DRIVE_ACCOUNT`. Use the ID of an existing, harmless,
-  owner-verified file private to production as `STAGING_DENIED_FILE`.
-  Verify its existence as owner when commissioning and after changes.
+  in `STAGING_DRIVE_ACCOUNT`. Google must report the same OAuth client
+  and only `drive.file` on the live access token. Use the ID of a harmless
+  private file created through the production backup client for
+  `STAGING_DENIED_FILE`. Confirm that production can still read that
+  file when commissioning and after changes.
   Staging must get 404 for its metadata. A missing sentinel would also
   return 404, so this check supplements the account and scope checks.
 - Create a separate `homelab-staging` 1Password vault. Store the remote
@@ -109,7 +111,8 @@ runner checks only the original run ID and attempt. It verifies the
 staging account, unique path, owner marker and allowed contents before
 deleting anything. Absence is success. A conflicting marker or multiple
 paths require inspection. Re-run the cleanup job after a transient error.
-Keep the staging environment available through cleanup. If Actions or
+Keep the staging environment, account and OAuth client unchanged through
+cleanup. Switching clients can hide leftover files from `drive.file`. If Actions or
 the provider is unavailable, confirm the session is offline and check
 cleanup again when it returns.
 

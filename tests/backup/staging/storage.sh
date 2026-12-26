@@ -16,15 +16,21 @@ rclone config dump | jq -e '
     (.team_drive // "") == "")' >/dev/null
 # Let rclone refresh the access token before using the same identity for both checks.
 rclone about gdrive: --json >/dev/null
-drive() {
+google() {
   rclone config dump |
     jq -er '.gdrive.token | fromjson | .access_token |
       select(type=="string" and length>0 and (test("[[:space:]]")|not)) | "Authorization: Bearer "+.' |
-    curl -q -sS -H @- --max-time 30 "https://www.googleapis.com/drive/v3/$1" "${@:2}"
+    curl -q -sS -H @- --max-time 30 "$@"
 }
-drive 'about?fields=user(permissionId)' -f | jq -e --arg id "$STAGING_ACCOUNT" '.user.permissionId==$id' >/dev/null
+# The INI scope cannot narrow a previously issued broad Google grant.
+client=$(rclone config dump | jq -er '.gdrive.client_id')
+google -f --data '' https://oauth2.googleapis.com/tokeninfo |
+  jq -e --arg client "$client" '.aud==$client and (.azp // .aud)==$client and
+    .scope=="https://www.googleapis.com/auth/drive.file"' >/dev/null
+google -f 'https://www.googleapis.com/drive/v3/about?fields=user(permissionId)' |
+  jq -e --arg id "$STAGING_ACCOUNT" '.user.permissionId==$id' >/dev/null
 # A known, owner-verified, harmless production object must be invisible.
 # Reject authentication failures, quota errors and network failures too.
-status=$(drive "files/$DENIED_FILE?fields=id" -o /dev/null -w '%{http_code}')
+status=$(google "https://www.googleapis.com/drive/v3/files/$DENIED_FILE?fields=id" -o /dev/null -w '%{http_code}')
 [[ $status == 404 ]] || { echo 'Staging Drive isolation not established' >&2; exit 1; }
 echo 'Verified dedicated staging account and denied production sentinel'

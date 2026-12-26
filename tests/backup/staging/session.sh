@@ -42,13 +42,13 @@ approved() {
     any(.Self.CapMap["service-host"][]?; (.[$svc] // []) | index($vip) != null)' >/dev/null
 }
 close() {
-  sudo -n tailscale serve clear "$service" || return 1
+  sudo -n tailscale serve clear "$service" || exit 1
   echo 'Withdrew staging service'
 }
 until_time=$(expiry "$(date +%s)" "$STAGING_MINUTES" "$STAGING_DEADLINE") ||
   { echo 'Too little session time remains before cleanup' >&2; exit 1; }
 trap close EXIT
-sudo -n tailscale serve --service="$service" --tcp=443 "tcp://$port"
+sudo -n tailscale serve --bg --service="$service" --tcp=443 "tcp://$port"
 for attempt in {1..20}; do
   if approved; then break; fi
   if (( attempt == 20 )); then

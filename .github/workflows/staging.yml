@@ -29,12 +29,10 @@ jobs:
       STAGING_MINUTES: ${{ inputs.minutes }}
       STAGING_REVISION: ${{ inputs.revision || github.sha }}
       STAGING_VIP: ${{ vars.STAGING_VIP }}
-      STAGING_ACCOUNT: ${{ vars.STAGING_DRIVE_ACCOUNT }}
-      DENIED_FILE: ${{ secrets.STAGING_DENIED_FILE }}
     steps:
       - name: Reserve time for teardown
         run: |
-          echo "STAGING_DEADLINE=$(($(date +%s) + 330 * 60))" >> "$GITHUB_ENV"
+          echo "STAGING_DEADLINE=$(($(date +%s) + 315 * 60))" >> "$GITHUB_ENV"
           echo "STAGING_DIR=$RUNNER_TEMP/staging" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -51,9 +49,11 @@ jobs:
           git rev-list --first-parent "$GITHUB_SHA" | grep -Fx "$STAGING_REVISION"
           # Only run revisions with this same isolation and cleanup contract.
           git diff --exit-code --quiet "$GITHUB_SHA" "$STAGING_REVISION" -- \
-            .github/workflows/staging*.yml tests/backup/staging tests/backup/{run,rehearse,vm}.sh
+            .github/workflows/staging*.yml tests/backup tests/live/backup.sh
           git switch --detach "$STAGING_REVISION"
-          echo "STAGING_DOMAIN=${DOMAIN:-$(<config/domain)}" >> "$GITHUB_ENV"
+          domain=${DOMAIN:-$(<config/domain)}
+          [[ $domain =~ ^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$ && $domain != *.invalid ]]
+          echo "STAGING_DOMAIN=$domain" >> "$GITHUB_ENV"
           python3 -c 'import ipaddress,os; assert ipaddress.ip_address(os.environ["STAGING_VIP"]) in ipaddress.ip_network("100.64.0.0/10")'
           test -c /dev/kvm
           free -h
@@ -62,7 +62,8 @@ jobs:
           df -Pk "$RUNNER_TEMP" | awk 'NR==2{exit !($4>=12*1024*1024)}'
       - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
       - uses: ./tests/backup/pve
-      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+      - id: join
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         with:
           oauth-client-id: ${{ vars.STAGING_CLIENT_ID }}
           audience: ${{ vars.STAGING_AUDIENCE }}
@@ -90,25 +91,31 @@ jobs:
       - name: Verify encrypted recovery before admitting the staging user
         env:
           RCLONE_DRIVE_CONFIG: ${{ steps.stage.outputs.DRIVE }}
+          STAGING_ACCOUNT: ${{ vars.STAGING_DRIVE_ACCOUNT }}
+          DENIED_FILE: ${{ secrets.STAGING_DENIED_FILE }}
         run: |
-          remaining=$((STAGING_DEADLINE + 600 - $(date +%s)))
-          (( remaining > 600 ))
+          # Reserve 15 minutes for cold GC and verification after withdrawal.
+          remaining=$((STAGING_DEADLINE + 900 - $(date +%s)))
+          (( remaining > 900 ))
           timeout --kill-after=20s "${remaining}s" bash tests/backup/run.sh drive vm
       - name: Stop any remaining staging advertisement
-        if: always()
+        if: always() && steps.join.outcome == 'success'
+        timeout-minutes: 1
         run: |
-          if command -v tailscale >/dev/null && sudo -n tailscale serve status --json 2>/dev/null |
-            jq -e '.Services["svc:backup-staging"]' >/dev/null; then
-            sudo -n tailscale serve clear svc:backup-staging
-          fi
+          set -euo pipefail
+          sudo -n tailscale serve clear svc:backup-staging
+          sudo -n tailscale serve status --json | jq -e '.Services["svc:backup-staging"] == null'
       - name: Remove the two disposable nodes
         if: always()
+        timeout-minutes: 5
         run: bash tests/backup/destroy.sh
       - name: Stop writers and verify deletion of the marked staging backup
         if: always() && env.PBS_TRIAL != ''
         timeout-minutes: 17
         env:
           RCLONE_DRIVE_CONFIG: ${{ steps.stage.outputs.DRIVE }}
+          STAGING_ACCOUNT: ${{ vars.STAGING_DRIVE_ACCOUNT }}
+          DENIED_FILE: ${{ secrets.STAGING_DENIED_FILE }}
         run: |
           bash tests/backup/run.sh clean
           echo 'Staging backup removed.' >> "$GITHUB_STEP_SUMMARY"
