@@ -168,14 +168,23 @@ def datastore(api, request):
         run("proxmox-backup-manager", "datastore", "create", "homelab", path, "--backend", BACKEND,
             "--gc-schedule", "sun 13:00", *reuse, timeout=300)
     require(api("admin/datastore/homelab/status")["total"] > 0, "Unavailable datastore")
-    jobs = {job["id"]: job for job in api("config/verify")}
-    if "homelab" not in jobs:
-        run("proxmox-backup-manager", "verify-job", "create", "homelab", "--store", "homelab",
-            "--schedule", "sat 13:00")
-    else:
-        require(jobs["homelab"]["store"] == "homelab" and jobs["homelab"].get("schedule"),
-                "Unexpected verification job")
+    verification(api)
     return {"ready": True}
+
+
+def verification(api):
+    # Recheck retained points within four weekly passes. Keep stricter jobs.
+    days = 21
+    job = next((j for j in api("config/verify") if j["id"] == "homelab"), None)
+    if job is None:
+        run("proxmox-backup-manager", "verify-job", "create", "homelab", "--store", "homelab",
+            "--schedule", "sat 13:00", "--outdated-after", str(days))
+        return
+    require(job["store"] == "homelab" and job.get("schedule") and not job.get("ns")
+            and job.get("max-depth") is None, "Unexpected verification job")
+    age = job.get("outdated-after")
+    if job.get("ignore-verified", True) and (age is None or age > days):
+        run("proxmox-backup-manager", "verify-job", "update", "homelab", "--outdated-after", str(days))
 
 
 def writer(api, request):

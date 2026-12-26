@@ -102,6 +102,35 @@ test('separate report, deployment and operator rights, bound to a generation', a
   expect((await status()).reports.first).not.toHaveProperty('note')
 })
 
+test('PBS maintenance alerts survive retries, a successful VM backup and missing samples', async () => {
+  const healthy = { ready: true, updates: 0, security: 0, expires: null }
+  const sample = jobs => report({ ...normal, appliances: { backup: jobs && { ...healthy, ...jobs } } })
+  const at = new Date().toISOString()
+  await session(store => store.kv.put('host:first', {
+    state: 'verified', generation: 1, backup: { kind: 'vm', at, lastSuccess: at },
+  }))
+  await toggle(true)
+  await sample({ verify: 'pending', gc: 'pending' })
+  expect(await deliver()).toEqual([])
+  await sample({ verify: 'failed', gc: 'ok', log: 'private detail' })
+  expect(await deliver()).toEqual(['Alert first/backup/verify'])
+  expect(JSON.stringify(await status())).not.toContain('private detail')
+  await backup('success')
+  expect(await deliver()).toEqual([])
+  await sample({ verify: 'pending', gc: 'overdue' })
+  expect(await deliver()).toEqual(['Alert first/backup/gc'])
+  await sample(null)
+  expect(await deliver()).toEqual(['Alert first/backup/offline'])
+  await sample({})
+  expect(await deliver()).toEqual(['Recovered first/backup/offline'])
+  await sample({ verify: 'unknown', gc: 'failed' })
+  expect(await deliver()).toEqual([])
+  await sample({ verify: 'ok', gc: 'ok' })
+  expect(await deliver()).toEqual(['Recovered first/backup/verify\nRecovered first/backup/gc'])
+  for (const bad of [{ verify: 'ok' }, { gc: 'ok', verify: 'private' }])
+    expect((await sample(bad)).status).toBe(400)
+})
+
 test('platform summaries expose only health, and stopped machines cannot clear earlier incidents', async () => {
   const healthy = { ready: true, updates: 2, security: 0, expires: Math.floor(Date.now() / 1000) + 90 * 86400 }
   const send = (management, backup = healthy) => report({ ...normal, appliances: { management, backup } })

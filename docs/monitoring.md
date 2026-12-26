@@ -52,6 +52,24 @@ packages and services stay outside the check.
 After upgrading the collector, run a full Deploy to install the package
 reporting dependency in existing platform VMs.
 
+When VM backups are enabled, `<host>/backup/verify` and `<host>/backup/gc`
+track weekly verification and garbage collection. An alert opens on failure,
+a warning, unreadable state, a run lasting 24 hours or eight days without
+success. The first run has the same eight-day window. A retry in progress
+keeps the incident open. A successful nightly backup cannot clear it.
+
+The Saturday job checks new snapshots across all host namespaces.
+After 21 days, a successful verification becomes eligible for another
+check on the next weekly pass. Budget for reads of retained data, including
+downloads when chunks have left the cache. See the
+[PBS verification guidance](https://pbs.proxmox.com/docs/maintenance.html#verification).
+
+Inspect the job in the backup dashboard, correct the problem and rerun that
+job. Check the next report in `/alerts`. The probe reads the two local PBS
+4.2 scheduler records in `/var/lib/proxmox-backup/jobstates`. Only the status
+values leave the VM. Check the format on PBS upgrades. Verification can
+read from cache, so keep testing recovery from an empty cache as well.
+
 Email starts muted. Use the operations credential only on the private client.
 From the repository root with `OPERATIONS_TOKEN` loaded, inspect alerts and
 confirm the new setting with a second read.
@@ -100,6 +118,8 @@ delivery. Check the run itself if the last event has not advanced.
 
 At five hosts on a five-minute interval, normal traffic is 1,440 reports and
 288 scheduled checks per day, before operator reads and other Worker traffic.
-Review [Durable Object usage](https://developers.cloudflare.com/durable-objects/platform/pricing/)
-and [verified destination rules](https://developers.cloudflare.com/changelog/post/2026-11-24-email-sending-workers-free/)
-before adding recipients or raising the frequency.
+The [Durable Objects free allowance](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+includes 100,000 requests and 100,000 rows written per day. Check total
+account usage before raising the frequency. The Workers Free plan requires
+verified recipients. [Email to those addresses](https://developers.cloudflare.com/email-service/platform/pricing/)
+is free.
