@@ -424,12 +424,26 @@ host's `homelab` LVM group. Its `guests` thin pool uses 90% of the group. The
 remaining extents provide space for metadata and repairs. The OS disk stays separate.
 
 To use the pool, set `datastore_id = "homelab"` in the clone, disk and
-cloud-init blocks. Enlarge the existing disk in Terraform. Extend the
-partition and filesystem inside the VM if the OS does not grow them at
-boot. The [disposable test](../tests/proxmox/connected.sh) exercises this
-on a Debian VM with an ext4 root. Check the disk and filesystem sizes before
-and after. A lost member can cost the whole
-pool. Restore from an independent backup before resuming service.
+cloud-init blocks. A lost member can cost the whole pool. Restore from an
+independent backup before resuming service.
+
+To add space to a VM, increase only the existing disk's `size` in Terraform.
+Deploy checks the live disk options first. On an imported VM, Proxmox may
+omit `aio` even when Terraform shows `io_uring`. Writing that default can
+reboot the VM and leave a stale size in its configuration. If the check
+asks for a stop, inspect `qm pending <id>`, arrange a graceful shutdown,
+then deploy while stopped. Check the guest's `started` lifecycle rule
+before applying. Keep other changes separate.
+
+After a resize, Deploy checks the active and next-boot disk configurations
+and the size of the backing volume. If they disagree, stop and inspect
+`qm config <id>`, `qm pending <id>`, `pvesm list <store> --vmid <id>` and
+`qm disk rescan --vmid <id> --dryrun 1`. Review the proposed corrections
+before changing metadata. Never shrink a volume to match a stale value.
+
+Inside the VM, check the disk and filesystem sizes. Extend the partition
+and filesystem if the OS has not done so. The [disposable test](../tests/proxmox/connected.sh)
+grows a Debian ext4 root and checks the boot ID and workload data.
 
 If a run stops with a missing or foreign volume group, check `pvs`, `vgs -o +vg_tags`
 and `lvs -a -o +devices` before reconnecting any missing drives. A physical volume

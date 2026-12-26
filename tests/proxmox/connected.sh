@@ -125,6 +125,7 @@ TF
     test "$(lsblk -dn -o TYPE | grep -cx disk)" = 1 &&
     test "$(findmnt -n -o TARGET -T project)" = /'
   echo 'Growing the one disk past the capacity of any member'
+  owner experiments 'cat /proc/sys/kernel/random/boot_id' > "$workdir/experiments-boot"
   export TF_VAR_disk_size=24
   "$repo/deploy/node.sh"
   jq -e '[.resource_changes[] | select(.change.actions != ["no-op"]) |
@@ -139,6 +140,7 @@ resize2fs "$root"
 test "$(df --output=size -B1 / | tail -1)" -gt $((20*1024*1024*1024))
 GUEST
   owner experiments 'grep -Fx workload project/marker'
+  owner experiments 'cat /proc/sys/kernel/random/boot_id' | cmp "$workdir/experiments-boot" -
   echo 'Refusing an in-place shrink on the actual provider plan'
   if TF_VAR_disk_size=20 "$repo/deploy/node.sh" > "$workdir/shrink.log" 2>&1; then
     echo 'Unexpectedly accepted a disk shrink' >&2

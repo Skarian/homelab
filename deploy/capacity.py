@@ -74,6 +74,50 @@ def volumes(config):
                 yield key, volid
 
 
+def resizes(edits):
+    for edit in edits:
+        if edit["actions"] == ["update"]:
+            old = {d["interface"]: d["size"] for d in edit["before"]["disk"]}
+            larger = [d for d in edit["after"]["disk"] if d["size"] > old[d["interface"]]]
+            if larger:
+                yield positive(edit["before"]["vm_id"]), edit["after"]["disk"], larger
+
+
+def online_growth(get, current, edits):
+    # bpg 0.91 rewrites disk options before resizing. An implicit AIO mode
+    # reads like the default in Terraform but can trigger a reboot on write.
+    for vmid, disks, _ in resizes(edits):
+        guest = current["guests"][vmid]
+        if guest["status"] == "stopped":
+            continue
+        live = get(f"nodes/{current['node']}/qemu/{vmid}/config?current=1")
+        for disk in disks:
+            port = disk["interface"]
+            require(live.get(port) == guest["config"][port], f"VM {vmid} has pending changes on {port}")
+            require(disk.get("aio") and f"aio={disk['aio']}" in live[port].split(","),
+                    f"Stop VM {vmid} before resizing. The provider would change the I/O mode on {port}")
+
+
+def verify_growth(plan, get):
+    sizes = {}
+    for vmid, _, larger in resizes(changes(plan)[0]):
+        root = "nodes/" + quote(plan["variables"]["node_name"]["value"], safe="") + "/"
+        path = f"{root}qemu/{vmid}/config"
+        config, live = get(path), get(path + "?current=1")
+        for disk in larger:
+            store, port = disk["datastore_id"], disk["interface"]
+            if store not in sizes:
+                sizes[store] = {v["volid"]: v["size"] for v in
+                                get(root + "storage/" + quote(store, safe="") + "/content") if v["content"] == "images"}
+            volid = dict(volumes(config))[port]
+            size = re.search(r",size=(\d+)([KMGT]?)(?:,|$)", config[port])
+            expected = disk["size"] * GiB
+            units = {"": 1, "K": 1024, "M": MiB, "G": GiB, "T": 1024 * GiB}
+            require(config[port] == live.get(port) and sizes[store].get(volid) == expected and size and
+                    int(size[1]) * units[size[2]] == expected,
+                    f"Check VM {vmid} {port} in Proxmox before retrying. Configuration and volume must both match the plan")
+
+
 def inventory(get, node, stores):
     root = "nodes/" + quote(node, safe="") + "/"
     status = get(root + "status")
@@ -242,6 +286,7 @@ def assess(changeset, node, get, preparing=False):
         storage = os.environ.get("PVE_VM_STORAGE") or "local-lvm"
         demands[storage] += 0
     current = inventory(get, node, demands)
+    online_growth(get, current, edits)
     devices.validate(node, get, current["guests"], edits, mappings)
     for vmid in templates - current["guests"].keys():
         demands[storage] += 4 * GiB + 4 * MiB
@@ -257,8 +302,15 @@ def validate(plan, get, preparing=False):
 
 
 if __name__ == "__main__":
+    after = "--verify-growth" in sys.argv[2:]
     try:
         with open(sys.argv[1], encoding="utf-8") as file:
-            validate(json.load(file), reader(), preparing="--prepare" in sys.argv[2:])
+            plan = json.load(file)
+        if after:
+            verify_growth(plan, reader())
+        else:
+            validate(plan, reader(), preparing="--prepare" in sys.argv[2:])
     except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError) as exc:
+        if after:
+            sys.exit(f"Disk growth unconfirmed after apply. {exc}")
         sys.exit(f"Capacity check refused the plan. {exc}")
