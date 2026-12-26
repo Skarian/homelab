@@ -46,6 +46,8 @@ These are local checks. A client still needs working DNS and permission to
 reach the service. The monthly issue reports only an aggregate update status.
 A missing or unready appliance makes that status unknown. Personal VM
 packages and services stay outside the check.
+After upgrading the collector, run a full Deploy to install the package
+reporting dependency in existing platform VMs.
 
 Email starts muted. Use the operations credential only on the private client.
 From the repository root with `OPERATIONS_TOKEN` loaded, inspect alerts and

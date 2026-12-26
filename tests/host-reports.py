@@ -1,12 +1,13 @@
 import json
 from pathlib import Path
+import ssl
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxmox" / "health"))
-from report import appliance, summary, send
+from report import appliance, dashboard_health, summary, send
 
 
 class Reports(unittest.TestCase):
@@ -36,7 +37,7 @@ class Reports(unittest.TestCase):
         sample = dict(ready=True, updates=1, security=0, expires=1800000000)
         execute.return_value = json.dumps({"exitcode": 0, "out-data": json.dumps(dict(sample, private=1))})
         self.assertEqual(appliance("backup", 9102, config), sample)
-        read.assert_called_once_with("qemu/9102/config", "--current", "1")
+        read.assert_called_once_with("qemu/9102/config", "--current", "1", timeout=15)
         self.assertEqual(execute.call_args.args[0][-3:], ["backup", "lab.test", "homelab-bridge.service"])
         self.assertNotIn(config["token"], str(execute.call_args))
         for response in ({"pid": 12}, {"exitcode": 0, "out-data": "invalid"},
@@ -46,10 +47,22 @@ class Reports(unittest.TestCase):
         execute.side_effect = subprocess.TimeoutExpired("qm", 80)
         self.assertIsNone(appliance("backup", 9102, config))
         execute.reset_mock()
+        self.assertIsNone(appliance("backup", "private", config))
+        self.assertIsNone(appliance("workload", 9102, config))
         for change in (dict(name="delphi"), dict(template=1), dict(tags="guest-backup")):
             read.return_value = dict(name="backup", tags="homelab-platform;guest-backup") | change
             self.assertIsNone(appliance("backup", 9102, config))
         execute.assert_not_called()
+
+    @patch.dict(sys.modules, dashboard=Mock())
+    @patch("report.updates", return_value=(1, 0))
+    @patch("report.socket.create_connection")
+    def test_stopped_service_is_not_a_bad_certificate(self, connect, packages):
+        connect.side_effect = ConnectionRefusedError()
+        data = dashboard_health("management", "lab.test", "")
+        self.assertEqual(data, dict(ready=False, updates=1, security=0, expires=None))
+        connect.side_effect = ssl.SSLCertVerificationError()
+        self.assertEqual(dashboard_health("backup", "lab.test", "")["expires"], 0)
 
     @patch("report.HTTPSConnection")
     def test_https_only_without_following_redirects(self, connect):
@@ -59,7 +72,7 @@ class Reports(unittest.TestCase):
         connect.return_value.getresponse.return_value.status = 302
         with self.assertRaisesRegex(RuntimeError, "HTTP 302"):
             send(dict(url="https://example.invalid/report/trial", token="secret"), {})
-        connect.assert_called_once_with("example.invalid", 443, timeout=5 * 60)
+        connect.assert_called_once_with("example.invalid", 443, timeout=30)
         connect.return_value.request.assert_called_once()
         connect.return_value.close.assert_called_once()
 

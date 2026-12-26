@@ -95,7 +95,9 @@ function refresh(store, state, now) {
         continue
       }
       packages(prefix, sample, state.active, active)
-      if (sample.expires !== null && sample.expires * 1000 - now < 14 * day)
+      if (sample.expires === null
+        ? !sample.ready && state.active.includes(prefix + 'certificate')
+        : sample.expires * 1000 - now < 14 * day)
         active.push(prefix + 'certificate')
     }
   }
@@ -148,7 +150,7 @@ export async function report(request, name) {
   const state = read(this)
   const previous = state.reports[name]
   const waiting = previous?.generation === generation ? previous.waiting : undefined
-  // A new collector explicitly sends {} when placement was removed.
+  // An older collector cannot confirm recovery. New collectors send {} after removal.
   if (body.appliances === undefined && previous?.generation === generation)
     for (const role of Object.keys(previous.appliances ?? {})) appliances[role] = null
   state.reports[name] = { at, generation, waiting, storage, metadata, diskErrors, diskUnknown, updates, security, appliances }
