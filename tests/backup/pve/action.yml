@@ -3,6 +3,10 @@ description: Install Ansible and boot one Proxmox node without using a shared ca
 runs:
   using: composite
   steps:
+    - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+      with:
+        terraform_version: 1.14.0
+        terraform_wrapper: false
     - shell: bash
       run: |
         test -c /dev/kvm

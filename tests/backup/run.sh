@@ -73,6 +73,13 @@ if [[ ${2:-} == live-seed || ${2:-} == live-recover ]]; then
   export ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG"
   source pve.sh
   source ../live/backup.sh
+  if [[ $2 == live-seed ]]; then
+    trial_seed
+  else
+    trial_recover
+    node pvesm remove trial-first
+    finish
+  fi
   exit
 fi
 if [[ $mode == local ]]; then phase check-cleanup; fi

@@ -34,21 +34,7 @@ Host *
   ConnectTimeout 15
   ServerAliveInterval 30
 EOF
-  ssh -F "$dir/ssh_config" pve1 bash -se -- "$TEST_HOST" <<'PVE'
-    [[ $(hostname -s) == "$1" && $(systemd-detect-virt) =~ ^(qemu|kvm)$ ]]
-    test ! -e /sys/class/net/vmbr8
-    cat >> /etc/network/interfaces <<'BRIDGE'
-
-auto vmbr8
-iface vmbr8 inet static
-    address 192.0.2.1/24
-    bridge-ports none
-    bridge-stp off
-    bridge-fd 0
-BRIDGE
-    ifup vmbr8
-    test -z "$(ls -A /sys/class/net/vmbr8/brif)"
-PVE
+  ssh -F "$dir/ssh_config" pve1 bash -se -- "$TEST_HOST" < tests/backup/network.sh
   if [[ $generation == 2 ]]; then
     progress "Recovering Delphi from Drive before Terraform can touch the replacement"
     RCLONE_DRIVE_CONFIG=$drive_config bash tests/backup/run.sh drive live-recover "$dir"
