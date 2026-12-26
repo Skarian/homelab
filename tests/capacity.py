@@ -1,12 +1,17 @@
 """Admission checks use only a plan and synthetic responses from the PVE read API."""
 
 from copy import deepcopy
+import io
+import json
+from unittest.mock import patch
+import zipfile
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
 from capacity import GiB, MiB, validate
+from review import assess, proposal, read_host
 
 
 def create(size=20):
@@ -156,6 +161,109 @@ class Capacity(unittest.TestCase):
         self.plan["resource_changes"][0]["type"] = "proxmox_virtual_environment_container"
         with self.assertRaisesRegex(ValueError, "Cannot verify space"):
             self.check()
+
+
+class Review(unittest.TestCase):
+    def setUp(self):
+        self.host = {"node": "trial", "generation": 1, "resources": [{
+            "type": "proxmox_virtual_environment_vm", "address": 'proxmox_virtual_environment_vm.vm["first"]',
+            "after": dict(create(26)["change"]["after"], name="first")}]}
+        self.state = {"resources": []}
+        self.api = Capacity()
+        self.api.setUp()
+
+    def artifact(self, extra=False, body=None, **changes):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("proposal.json", body or json.dumps(dict({"head": "abc", "base": "main",
+                                                                "hosts": [self.host]}, **changes)))
+            if extra:
+                z.writestr("../review.py", "unexpected")
+        archive.seek(0)
+        return proposal(archive, "main", "abc")
+
+    def test_archive_bound_to_both_commits(self):
+        self.assertEqual(self.artifact(), [self.host])
+        for arg in (dict(extra=True), dict(head="stale"), dict(base="stale"), dict(body=" " * 1048577),
+                    dict(hosts=[self.host, self.host]), dict(hosts=[dict(self.host, node="../broken")])):
+            with self.assertRaises(ValueError):
+                self.artifact(**arg)
+
+    def assess(self):
+        assess(self.host, self.state, lambda key: deepcopy(self.api.api[key]))
+
+    def test_no_allocations_are_free(self):
+        self.assess()
+        self.host["resources"][0]["after"]["disk"][0]["size"] = 27
+        with self.assertRaisesRegex(ValueError, "1073741824 bytes"):
+            self.assess()
+
+    def test_only_matched_state_earns_resize_credit(self):
+        old = dict(create(10)["change"]["after"], vm_id=201, name="existing")
+        self.state["resources"] = [{"type": "proxmox_virtual_environment_vm", "mode": "managed", "name": "vm",
+                                    "instances": [{"index_key": "first", "attributes": old}]}]
+        new = self.host["resources"][0]["after"]
+        new["name"] = "existing"
+        new["disk"][0]["size"] = 36
+        self.assess()
+        new["name"] = "new-alias"
+        self.assess()
+        new["vm_id"] = 222
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.assess()
+        del new["vm_id"]
+        new["clone"] = [{"vm_id": 9001}]
+        with self.assertRaisesRegex(ValueError, "Clone source"):
+            self.assess()
+        del new["clone"]
+        instance = self.state["resources"][0]["instances"][0]
+        instance["status"] = "tainted"
+        with self.assertRaisesRegex(ValueError, "Unsettled VM"):
+            self.assess()
+        del instance["status"]
+        new["disk"].append(dict(interface="scsi1", size=1, datastore_id="pool"))
+        with self.assertRaisesRegex(ValueError, "disk growth"):
+            self.assess()
+        new["disk"].pop()
+        new["disk"][0]["size"] = 9
+        with self.assertRaisesRegex(ValueError, "disk growth"):
+            self.assess()
+        new["disk"][0]["size"] = 36
+        self.host["resources"][0]["address"] = "other"
+        with self.assertRaisesRegex(ValueError, "capacity"):
+            self.assess()
+
+    @patch("review.subprocess.check_output")
+    def test_only_verified_generation_on_the_tailnet(self, ssh):
+        record = dict(name="trial", generation=1, state="verified", address="100.70.1.2")
+        for mismatch in (dict(generation=2), dict(address="127.0.0.1"), dict(name="other"), dict(state="joined")):
+            with self.assertRaises(ValueError):
+                read_host(self.host, dict(record, **mismatch), None)
+        ssh.assert_not_called()
+
+    def test_invalid_store_never_reaches_pvesh(self):
+        self.host["resources"][0]["after"]["disk"][0]["datastore_id"] = "foo/../../other"
+        with self.assertRaisesRegex(ValueError, "storage ID"):
+            self.assess()
+
+    @patch.dict("os.environ", PVE_VM_STORAGE="pool")
+    def test_first_clone_reserves_one_template_until_it_exists(self):
+        vm = self.host["resources"][0]["after"]
+        vm["clone"] = [{"vm_id": 9001}]
+        vm["disk"][0]["size"] = 21
+        with self.assertRaisesRegex(ValueError, "bytes of RAM"):
+            self.assess()
+        self.api.api["nodes/trial/status"]["memory"]["total"] = 6 * GiB
+        self.assess()
+        vm["disk"][0]["size"] = 22
+        with self.assertRaisesRegex(ValueError, "4194304 bytes on pool"):
+            self.assess()
+        self.api.api["nodes/trial/qemu"].append(dict(vmid=9001, template=1))
+        self.api.api["nodes/trial/qemu/9001/config"] = {"scsi0": "pool:base-9001"}
+        self.api.api["nodes/trial/qemu/9001/snapshot"] = []
+        self.api.api["nodes/trial/storage/pool/content"].append(
+            dict(volid="pool:base-9001", size=3*GiB, content="images"))
+        self.assess()
 
 
 if __name__ == "__main__":

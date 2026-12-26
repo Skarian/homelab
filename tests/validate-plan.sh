@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# A pinned template missing from the preview would block the first VM on a host.
+PYTHONPATH=deploy python3 -B - <<'PY'
+from capacity import PINNED_TEMPLATES
+from pathlib import Path
+import re
+ids = {int(re.search(r"^id: (\d+)", f.read_text()).group(1))
+       for f in Path("images").glob("*/template.yml")}
+assert ids == PINNED_TEMPLATES
+PY
 plan=$(jq -n '
   {disk:[{interface:"scsi0", datastore_id:"local", size:20},
          {interface:"virtio1", datastore_id:"data", serial:"files", size:2}]} as $vm |

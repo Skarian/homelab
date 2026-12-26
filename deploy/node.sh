@@ -40,6 +40,8 @@ fi
 jq -e --arg allowed "${ALLOW_DELETE:-}" -f "$repo/deploy/validate-plan.jq" "$work/plan.json"
 templates=$(jq -c -f "$repo/images/required.jq" "$work/plan.json")
 if [[ $templates != '[]' ]]; then
+  progress "Checking capacity before preparing guest templates on $HOMELAB_NODE"
+  python3 "$repo/deploy/capacity.py" "$work/plan.json" --prepare
   progress "Preparing guest templates on $HOMELAB_NODE"
   ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \
     "$repo/images/prepare.yml" -e "{\"template_ids\":$templates}"

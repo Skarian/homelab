@@ -1,0 +1,128 @@
+"""Read an offline proposal as data. Only the default branch runs with lab access."""
+
+from ipaddress import ip_address, ip_network
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from urllib.parse import parse_qs, urlsplit
+import zipfile
+
+from capacity import assess as check_resources, changes, positive, require
+
+
+def proposal(path, base, head):
+    with zipfile.ZipFile(path) as archive:
+        require(archive.namelist() == ["proposal.json"], "Unexpected proposal archive")
+        with archive.open("proposal.json") as entry:
+            data = entry.read(1024 * 1024 + 1)
+        require(len(data) <= 1024 * 1024, "Oversized proposal")
+        document = json.loads(data)
+    require((document["base"], document["head"]) == (base, head), "Refresh the PR against current main")
+    hosts = document["hosts"]
+    require(isinstance(hosts, list) and len({h["node"] for h in hosts}) == len(hosts), "Duplicate host")
+    for host in hosts:
+        require(re.fullmatch(r"[a-z][a-z0-9-]{0,61}[a-z0-9]|[a-z]", host["node"]), "Invalid host")
+        positive(host["generation"])
+        require(isinstance(host["resources"], list), "Invalid resources")
+    return hosts
+
+
+def addresses(state):
+    result = {}
+    for resource in state["resources"]:
+        if resource["mode"] != "managed" or resource["type"] != "proxmox_virtual_environment_vm":
+            continue
+        for instance in resource["instances"]:
+            address = resource["type"] + "." + resource["name"]
+            if resource.get("module"):
+                address = resource["module"] + "." + address
+            if "index_key" in instance:
+                address += "[" + json.dumps(instance["index_key"], ensure_ascii=False) + "]"
+            require(not instance.get("deposed") and instance.get("status") != "tainted"
+                    and address not in result, "Unsettled VM state")
+            result[address] = instance["attributes"]
+    return result
+
+
+def edits_for(host, state):
+    # An offline plan sees creates only. Count a resize once, and never credit a deletion.
+    current = addresses(state)
+    resources = []
+    for item in host["resources"]:
+        after = item["after"]
+        old = current.get(item["address"])
+        if old is not None:
+            require(old["node_name"] == host["node"] and
+                    after.get("vm_id") in (None, old["vm_id"]), "Existing VM identity differs")
+            require([c["vm_id"] for c in after.get("clone") or []] ==
+                    [c["vm_id"] for c in old.get("clone") or []], "Clone source changed")
+            disks = {disk["interface"]: disk for disk in after["disk"]}
+            require(len(disks) == len(old["disk"]) and all(
+                d["interface"] in disks and disks[d["interface"]]["size"] >= d["size"] and
+                disks[d["interface"]]["datastore_id"] == d["datastore_id"] for d in old["disk"]),
+                "Only disk growth is supported in place")
+        resources.append({"mode": "managed", "type": item["type"], "change": {
+            "actions": ["update" if old else "create"], "before": old, "after": after}})
+    return changes({"resource_changes": resources})
+
+
+def read_host(host, record, work):
+    name = host["node"]
+    require(record["name"] == name and record["generation"] == host["generation"] and
+            record["state"] == "verified", "Capacity requires the verified generation")
+    address = str(ip_address(record["address"]))
+    require(ip_address(address) in ip_network("100.64.0.0/10"), "Expected an enrolled Tailscale address")
+    known = work / "known_hosts"
+    known.write_text("".join(address + " " + " ".join(k.split()[:2]) + "\n"
+                             for k in record["host_keys"].splitlines() if k.strip()))
+    ssh = ["ssh", "-n", "-F", "/dev/null", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+           "-oUserKnownHostsFile=" + str(known), "-oControlMaster=auto", "-oControlPersist=30",
+           "-oControlPath=" + str(work / "socket"), "root@" + address]
+
+    def get(path):
+        parsed = urlsplit(path)
+        command = ["pvesh", "get", "/" + parsed.path, "--output-format", "json"]
+        if parsed.query:
+            command.extend(["--path", parse_qs(parsed.query)["path"][0]])
+        return json.loads(subprocess.check_output([*ssh, shlex.join(command)]))
+
+    require(subprocess.check_output([*ssh, "hostname -s"], text=True).strip() == name, "Wrong host")
+    return get
+
+
+def assess(host, state, get):
+    check_resources(edits_for(host, state), host["node"], get, preparing=True)
+
+
+def main(archive, records):
+    hosts = proposal(archive, os.environ["GITHUB_SHA"], os.environ["PR_HEAD"])
+    if records == "--check":
+        print("needed=" + ("true" if any(h["resources"] for h in hosts) else "false"))
+        return
+    ledger = json.loads(Path(records).read_text())["hosts"]
+    for host in hosts:
+        if not host["resources"]:
+            continue
+        name = host["node"]
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            get = read_host(host, ledger[name], work)
+            subprocess.run(["aws", "s3api", "get-object", "--bucket", "homelab-state",
+                            "--key", f"production/{name}/terraform.tfstate", str(work / "state")],
+                           check=True, stdout=subprocess.DEVNULL)
+            state = json.loads((work / "state").read_text())
+            assess(host, state, get)
+
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:])
+    except ValueError as exc:
+        sys.exit(str(exc))
+    except Exception:
+        sys.exit("Missing or inconsistent proposal, deployment state, or live host measurements")
