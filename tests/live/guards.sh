@@ -26,6 +26,38 @@ code=404
 wait_for_guest 2
 grep -Fx retry "$tmp/retries"
 
+(
+  progress() { echo "$*"; }
+  vm_pid=1
+  kill() { return 1; }  # Stop on the first failed post-boot probe.
+  trial_api() {
+    jq -n --arg h "$TEST_HOST" --argjson g "$generation" '{hosts:{($h):{
+      name:$h,generation:$g,state:"joined",macs:["52:54:00:12:34:52"],
+      node_id:"original",address:"100.64.0.7"}}}'
+  }
+  timeout() {
+    [[ $* == "30 ssh -n -F $tmp/vm/ssh_config -o HostName=127.0.0.1 -p 2221 pve1 "* ]] || return 1
+    case "${!#}" in
+      *systemd-detect-virt*) echo 11223344-5566-7788-99aa-bbccddeeff00 ;;
+      *'systemctl reboot --no-block') echo sent >> "$tmp/reboots"; return 255 ;;
+      *'tailscale status --json')
+        [[ ${!#} == *11223344-5566-7788-99aa-bbccddeeff00* ]] || return 1
+        jq -n --arg id "$device" --arg ip "$ip" \
+          '{Self:{ID:$id},TailscaleIPs:[$ip],BackendState:"Running"}' ;;
+      *) return 1 ;;
+    esac
+  }
+  generation=1 device=original ip=100.64.0.7
+  if reboot_replacement; then exit 1; fi
+  generation=2
+  if TEST_HOST=lab-92-1 reboot_replacement; then exit 1; fi
+  test ! -e "$tmp/reboots"
+  if device=different reboot_replacement; then exit 1; fi
+  if ip=100.64.0.8 reboot_replacement; then exit 1; fi
+  reboot_replacement
+  test "$(wc -l < "$tmp/reboots")" = 3
+)
+
 curl() {
   local state="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com/homelab-state/testing/lab-91-1/terraform.tfstate"
   case "$*" in

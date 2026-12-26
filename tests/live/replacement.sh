@@ -27,6 +27,45 @@ expect_old_nic_refused() {
   test "$code" = 409
   grep -Fx 'no eligible install' "$work/refusal"
 }
+
+# The callback is still waiting for ready-2.json. Reboot the empty QEMU
+# replacement through its pinned loopback SSH connection before restoring data.
+reboot_replacement() {
+  local before identity deadline
+  local lan=(timeout 30 ssh -n -F "$work/vm/ssh_config" -o HostName=127.0.0.1 -p 2221 pve1)
+  [[ ${LIVE_TEST:-} == 1 && $TEST_HOST =~ ^lab-[0-9]+-[0-9]+$ &&
+     $TEST_HOST == "lab-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || return 1
+  identity=$(trial_api hosts --max-time 20 | jq -cer --arg h "$TEST_HOST" '
+    .hosts[$h] | select(.name==$h and .state=="joined" and .generation==2 and
+      .macs==["52:54:00:12:34:52"] and .node_id and .address) | [.node_id,.address]') || return 1
+  before=$("${lan[@]}" "set -e
+    test \"\$(hostname -s)\" = '$TEST_HOST'
+    case \$(systemd-detect-virt) in kvm|qemu) ;; *) exit 1 ;; esac
+    until test ! -e /var/lib/homelab-enroll/authkey &&
+      test \"\$(systemctl is-enabled homelab-enroll.service)\" = disabled; do sleep 1; done
+    cat /proc/sys/kernel/random/boot_id") || return 1
+  [[ $before =~ ^[a-f0-9-]{36}$ ]] || return 1
+  progress "Rebooting the enrolled replacement with the installer still attached"
+  # SSH can disconnect before returning the exit status. Never resend.
+  "${lan[@]}" "grep -Fxq '$before' /proc/sys/kernel/random/boot_id &&
+    systemctl reboot --no-block" || [[ $? == 255 ]] || return 1
+  deadline=$((SECONDS+300))
+  until "${lan[@]}" "set -e
+    after=\$(cat /proc/sys/kernel/random/boot_id)
+    test -n \"\$after\"
+    test \"\$after\" != '$before'
+    test ! -e /var/lib/homelab-enroll/authkey
+    systemctl is-active --quiet tailscaled
+    tailscale status --json" 2>/dev/null |
+    jq -e --argjson want "$identity" '.BackendState == "Running" and
+      .Self.ID == $want[0] and (.TailscaleIPs | index($want[1]) != null)' >/dev/null; do
+    (( SECONDS < deadline )) && kill -0 "$vm_pid" 2>/dev/null ||
+      { echo 'Replacement did not recover its Tailscale identity after reboot' >&2; return 1; }
+    sleep 5
+  done
+  progress "Replacement boot ID changed and the original Tailscale identity and address returned"
+}
+
 prepare_guest_network() {
   local generation=$1 dir=$work/vm key="homelab-recovery/$TEST_HOST/ready-$1.json"
   trial_api hosts | jq -er --arg host "$TEST_HOST" --argjson gen "$generation" '
@@ -53,6 +92,7 @@ Host *
   ConnectTimeout 15
   ServerAliveInterval 30
 EOF
+  if [[ $generation == 2 ]]; then reboot_replacement; fi
   ssh -F "$dir/ssh_config" pve1 bash -se -- "$TEST_HOST" < tests/backup/network.sh
   if [[ $generation == 2 ]]; then
     progress "Recovering Delphi from Drive before Terraform can touch the replacement"

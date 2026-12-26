@@ -109,3 +109,54 @@ If the host fails, keep the old writer offline and
 [recover a workload](../backups/vm/README.md#recover-a-workload). If only
 the tailnet or management VM is down, first try pinned LAN SSH and the
 [emergency login](operations.md#emergency-login). Neither needs the dashboard.
+
+## Move a platform VM
+
+Move one role at a time. A `node` change in
+[platform.tf](../terraform/platform.tf) plans a fresh VM on the new host
+and a deletion on the old one. **The normal Deploy refuses that deletion.**
+A failed rollout may have created the destination already.
+Check both hosts and both states before retrying.
+
+1. Pause automatic deployment. Record the source and target generations,
+   VM ID and last verified commit. Preserve both state versions privately.
+   Check the target's capacity and review both plans. A planned change to
+   another VM is a reason to stop.
+2. Stop the source, disable autostart and disconnect its NIC. Keep it
+   fenced even if the host returns. Retire the old tailnet names only
+   after verifying the devices. Keep the console logins and backup keys.
+3. Rebuild from the reviewed configuration using the destination's own
+   state. For management, check the [issuer](../platform/README.md#owner-sign-in)
+   and every remote. For backup, use
+   [fenced recovery](../platform/README.md#encrypted-vm-backups), verify
+   the earlier points and boot an isolated restore. Never initialize a
+   new store over an existing backup.
+4. Obtain explicit approval to retire the old VM. Scope any authorized
+   deletion to that source state and the exact address, for example
+   `proxmox_virtual_environment_vm.platform["management"]`. Never set a
+   standing deletion allowance. Confirm both hosts plan no changes,
+   each role has a single owner, and backups and login work before
+   resuming Deploy.
+
+## Check the backup budget
+
+A dirty bitmap lets Proxmox skip reading unchanged blocks on a running
+VM. Even after a full disk scan, PBS can reuse encrypted chunks from
+earlier backups. Measure stored bytes separately. A new host uses its
+own encryption key, so allow space for both the old history and a fresh
+copy while moving a VM.
+
+On the backup VM, check the [Drive remote](../platform/README.md#encrypted-vm-backups)
+in a private terminal. Keep the output out of public issues and logs.
+
+```sh
+sudo -u homelab-bridge /usr/local/bin/homelab-rclone \
+  --config /var/lib/homelab-bridge/rclone.conf about gdrive: --json
+```
+
+Use the account's actual free bytes. Check again after the first backup,
+typical changes, a heavy write day and garbage collection. Allow room
+for unfinished uploads, garbage awaiting collection and Drive trash.
+The trial keeps three daily points, one weekly point and one monthly point.
+Agree on a budget and recovery window before enabling production pruning.
+Never empty the account's trash to make a test pass.

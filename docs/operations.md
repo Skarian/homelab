@@ -105,13 +105,19 @@ the first PBS and cache, saves enrollment to R2 and discards the first host.
 The trial restores enrollment closed, reopens it and checks that the old
 NIC cannot claim a new generation.
 
-The second installer boots with a different NIC and a blank disk. A fresh
-PBS retrieves the encrypted VM and restores its original ID behind an
+The second installer boots with a different NIC and a blank disk. While
+the callback waits, the parent checks that the join key is gone and
+enrollment is disabled. It reboots the empty QEMU host once over pinned
+loopback SSH, leaving the virtual USB attached. A new boot ID and the same
+Tailscale device ID and IP must return before the restore can start.
+
+A fresh PBS retrieves the encrypted VM and restores its original ID behind an
 isolated bridge. The owner login, machine ID, keys, SQLite integrity and
 saved contents must match. The two later edits must be absent. Only then
-can the callback compare the restored VM with the previous Terraform
-state. Both the interrupted apply and its resume require a no-change
-plan on the replacement. The test uses a temporary GitHub dispatch token.
+can the callback check private SSH and HTTPS through the tailnet and
+compare the restored VM with the previous Terraform state. Both the
+interrupted apply and its resume require a no-change plan on the
+replacement. The test uses a temporary GitHub dispatch token.
 
 After the final destroy, the callback checks for empty state and removes
 `testing/lab-<run>-<attempt>/terraform.tfstate`. Every runner removes its
