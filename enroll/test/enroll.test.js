@@ -417,6 +417,24 @@ test('an expired key is replaced once for the same registered host before joinin
   expect(await statusPage()).toContain('Tailscale device key expiry at enrollment: disabled')
 })
 
+test('interrupted installer requests leave the current generation available for retry', async () => {
+  const nonce = nonceOf(await (await claim()).text())
+  const before = await (await deploy('GET', '/hosts')).json()
+  for (const path of ['/enroll/retry', '/enroll/keys', '/enroll/joined', '/ready', '/authorize', '/answer']) {
+    for (const body of ['', '{"phase":', 'null', '[]']) {
+      const reply = await exports.default.fetch(`http://enroll.test${path}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${nonce}` }, body,
+      })
+      expect(reply.status).toBe(400)
+    }
+  }
+  for (const network_interfaces of [null, {}, [null]]) {
+    expect((await call('POST', '/ready', '', { network_interfaces })).status).toBe(400)
+  }
+  expect(await (await deploy('GET', '/hosts')).json()).toEqual(before)
+  expect((await keys(nonce)).status).toBe(200)
+})
+
 test('first boot reports the failed phase without advancing enrollment or storing arbitrary logs', async () => {
   const nonce = nonceOf(await (await claim()).text())
   const host = async () => (await (await deploy('GET', '/hosts')).json()).hosts['enroll-test']

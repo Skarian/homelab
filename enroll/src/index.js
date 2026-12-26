@@ -13,6 +13,13 @@ const secret = () => [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.
 const str = JSON.stringify
 const localOnly = key => key === 'monitor' || key.startsWith('power:')
 
+async function installerBody(request) {
+  // A reboot can cut a progress report short. Discard it without throwing
+  // inside the Durable Object's registration lock.
+  const body = await request.json().catch(() => null)
+  return body && typeof body === 'object' && !Array.isArray(body) ? body : null
+}
+
 export default {
   fetch: (request, env) => env.STORE.get(env.STORE.idFromName('enrollment')).fetch(request),
   scheduled: (_controller, env) => env.STORE.get(env.STORE.idFromName('enrollment')).checkHealth(),
@@ -28,7 +35,7 @@ export class Store extends DurableObject {
       'POST ready': request => this.answer(request, 'ready'),
       'POST authorize': request => this.answer(request, 'authorize'),
       'POST answer': request => this.answer(request, 'answer'), 'GET first-boot': this.firstBoot,
-      'POST enroll': (request, step) => this.ctx.blockConcurrencyWhile(() => this.enroll(request, step)),
+      'POST enroll': this.enroll,
       'GET hosts': this.deployer(this.hosts), 'POST verified': this.deployer(this.verified),
       'POST power': this.deployer(this.reservePower),
       'GET status': this.status, 'POST progress': this.deployer(this.progress),
@@ -111,7 +118,11 @@ export class Store extends DurableObject {
 
   async answer(request, step) {
     const token = await sha256(bearer(request))
-    const { dmi, network_interfaces = [], install_disk } = await request.json()
+    const body = await installerBody(request)
+    if (!body) return text('invalid installer request', 400)
+    const { dmi, network_interfaces = [], install_disk } = body
+    if (!Array.isArray(network_interfaces) || network_interfaces.some(nic => !nic || typeof nic !== 'object'))
+      return text('invalid network interfaces', 400)
     const nonce = secret()
     const nonceHash = await sha256(nonce)
     if (!this.kv.get('open')) return text('enrollment closed until records are restored', 503)
@@ -196,8 +207,13 @@ ordering = "network-online"
   }
 
   async enroll(request, step) {
+    const body = await installerBody(request)
+    if (!body) return text('invalid enrollment report', 400)
     const nonceHash = await sha256(bearer(request))
-    const body = await request.json()
+    return this.ctx.blockConcurrencyWhile(() => this.register(nonceHash, step, body))
+  }
+
+  async register(nonceHash, step, body) {
     const name = this.kv.get(`nonce:${nonceHash}`)
     const record = name && this.kv.get(`host:${name}`)
     if (!record) return text('unknown or retired install', 401)
