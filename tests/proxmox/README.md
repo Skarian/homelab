@@ -14,7 +14,8 @@ The owner keys are generated for the test. No live provider access is needed.
    a stopped VM. Check which hardware reads and writes the auditor can make.
 4. Add experiments on the thin pool with a disconnected second NIC. Grow
    the only disk from 20 to 24 GiB and extend the root filesystem. Verify
-   the same project data and compare Delphi with the untouched baseline.
+   a rejected shrink to 20 GiB leaves 24 GiB and the project marker intact.
+   Compare Delphi with the untouched baseline.
 5. Confirm a manual stop survives an apply. Reboot the host, verify both
    owner logins, then check that experiments cannot connect to hypervisor
    management or peer SSH. Destroy the VMs and check that the tokens are gone.

@@ -114,7 +114,10 @@ plan on the replacement. The test uses a temporary GitHub dispatch token.
 
 After the final destroy, the callback checks for empty state and removes
 `testing/lab-<run>-<attempt>/terraform.tfstate`. Every runner removes its
-R2 exports on exit. A fresh job removes trial DNS and the Worker. The
+R2 exports on exit. A fresh job removes trial DNS and the Worker, then
+checks that the state key and lock are absent. If the parent failed, it
+can remove only its own unlocked trial state. Inspect a remaining lock
+and the callback before intervening. The
 parent checks the owner marker, deletes only its own `homelab-pbs-…`
 Drive folder and verifies removal. If interrupted, inspect the logs
 for the exact folder and state key. Use **Backup rehearsal** with
@@ -325,12 +328,21 @@ applications first. Verify a replacement backup and an independent login.
 Retire the old app and backup settings in a separate deployment. The new
 release rejects legacy `guests` and `initialize_backup` entries, old backup
 requirements and Terraform outputs that still describe managed apps.
+Remove even an empty `guests` object. Check the authenticated `/hosts` result
+for each declared host and the prior Terraform outputs before upgrading.
+If a legacy backup requirement remains, use the prior release to complete
+the handoff and a verified deployment before retrying. Retired entries
+stay in the ledger to protect previously enrolled network cards.
 
 Preserve existing resource addresses or move them with a Terraform
 `moved` block. Keep the same host backend. Require a plan with no VM
 changes before editing size or hardware. See the [disposable address
 move](../tests/proxmox/connected.sh) and [VM declarations](../tests/proxmox/guests.tf).
-The fixture supplies its own temporary public key and CPU model.
+The fixture demonstrates the address change and supplies a temporary key
+and CPU model. For the first move, match your existing VM resource exactly.
+Use `git show 183eca61e3f1625b9903ed92940040ef785e40c1:terraform/main.tf`
+to inspect the old Debian resource, including clone, disks, CPU, cloud-init
+and startup settings. A different disk layout or owner key is a separate change.
 
 For an ordinary VM, set `started = true` at creation and use
 `lifecycle { ignore_changes = [started] }`. A manual stop then survives a
