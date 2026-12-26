@@ -1,5 +1,6 @@
 """Wire already provisioned platform VMs to the enrolled, verified fleet."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import shlex
 import subprocess
 import sys
 
-from recovery import login
+from recovery import find, login
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "platform"
@@ -36,9 +37,11 @@ class Machine:
         return out.stdout.decode().strip()
 
     def script(self, script, **data):
-        program = (SCRIPTS / script).read_text()
-        prefix = 'sudo -n env HOMELAB_CLIENT="${SSH_CONNECTION%% *}" ' if self.guest else ""
-        return json.loads(self.run(prefix + "python3 -c " + shlex.quote(program), data))
+        return self.python((SCRIPTS / script).read_text(), data)
+
+    def python(self, program, data):
+        prefix = 'sudo -n env PYTHONPATH=/usr/local/sbin HOMELAB_CLIENT="${SSH_CONNECTION%% *}" ' if self.guest else ""
+        return json.loads(self.run(prefix + "python3 -BP -c " + shlex.quote(program), data))
 
 
 def connections(work):
@@ -107,15 +110,90 @@ def manage(machine, hosts, domain, vault):
     print(f"Verified fresh inventory for {len(counts)} hosts. Updated {len(result['updated'])} remotes.")
 
 
+def backup_writer(gateway, vault, machine_id, name, generation):
+    # Keep the PBS group owner stable. Only its secret changes on reinstall.
+    authid = "root@pam!" + name
+    require(type(generation) is int and generation > 0, "Invalid backup generation")
+
+    def title(number):
+        return f"Proxmox backup writer {name} {machine_id} g{number}"
+
+    def issue(reservation):
+        current = gateway("inspect", node=name)["marker"]
+        if current is not None and current != f"{reservation}:g{generation}":
+            prior = re.fullmatch(r"homelab-([a-z0-9]{26}):g([1-9][0-9]*)", current)
+            require(prior and int(prior[2]) < generation and find(vault, title(prior[2])) == prior[1],
+                    "Cannot verify the previous writer generation")
+        created = gateway("issue", reservation=reservation, node=name, generation=generation, previous=current)
+        require(created["tokenid"] == authid, "Unexpected PBS writer")
+        return created["value"]
+
+    item, token = login(vault, title(generation), authid, issue, TOKEN)
+    grant = gateway("grant", node=name, generation=generation, reservation="homelab-" + item)
+    require(grant["namespace"] == name, "Unexpected namespace")
+    return token, grant
+
+
+def backups(work, machine, hosts, domain, vault, *, fingerprint=None):
+    """Keep the Drive grant inside PBS and give each node its own writer and recovery key."""
+    require(re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", domain), "Invalid backup domain")
+    machine_id = machine.run("cat /etc/machine-id")
+    require(re.fullmatch("[a-f0-9]{32}", machine_id), "Missing PBS identity")
+    store_id, password = login(vault, "Proxmox backup console")
+
+    def gateway(action, **fields):
+        return machine.script("gateway.py", password=password, action=action, **fields)
+
+    ready = gateway("prepare", store_id=store_id, drive=os.environ["RCLONE_DRIVE_CONFIG"],
+                    mode=os.environ.get("BACKUP_SETUP") or "verify")
+    require(ready["ready"], "Backup storage unavailable")
+    for name, (host, generation) in hosts.items():
+        print(f"Verifying encrypted backup access on {name}", flush=True)
+        token, grant = backup_writer(gateway, vault, machine_id, name, generation)
+
+        def create_key(_):
+            require(grant["empty"], "Recover the encryption key before using an existing namespace")
+            return host.script("attach.py", action="key", node=name)["key"]
+
+        _, key = login(vault, "Proxmox backup key " + name, name, create_key, r"[a-zA-Z0-9+/]{80,4096}={0,2}")
+        config = host.script("attach.py", action="attach", node=name, token=token, key=key,
+                             server="127.0.0.1" if fingerprint else "backup." + domain, fingerprint=fingerprint)
+        directory = work / "nodes" / name
+        placement = json.loads((directory / "platform.json").read_text())
+        require(config["namespace"] == name and set(placement.values()) <= {9101, 9102}, "Unexpected placement")
+        config["platform"] = list(placement.values())
+        if not fingerprint:
+            secret = f"{os.environ['DEPLOY_TOKEN']}:vm-backup:{name}:{generation}"
+            config["report"] = {"url": f"https://enroll.{domain}/backup/{name}",
+                                "token": hashlib.sha256(secret.encode()).hexdigest()}
+        config_file = directory / f"vm-backup-{name}.json"
+        env = {key: os.environ[key] for key in ("PATH", "HOME", "SSH_AUTH_SOCK") if key in os.environ}
+        env.update(ANSIBLE_CONFIG=str(SCRIPTS.parent / "proxmox/ansible.cfg"),
+                   ANSIBLE_SSH_ARGS="-F " + str(directory / "ssh_config"), HOMELAB_WORKDIR=str(directory))
+        with config_file.open("x") as output:
+            json.dump(config, output)
+        try:
+            subprocess.run(["ansible-playbook", "-i", directory / "inventory.ini",
+                            SCRIPTS.parent / "backups/vm/configure.yml"], env=env, timeout=600, check=True)
+        finally:
+            config_file.unlink()
+
+
 def commission(work):
     hosts, services = connections(work)
-    if "management" in services:
-        manage(services["management"], hosts, os.environ["DOMAIN"], os.environ["RECOVERY_VAULT_ID"])
-    else:
+    domain = os.environ["DOMAIN"]
+    vault = os.environ["RECOVERY_VAULT_ID"]
+    if os.environ.get("LAB_VM_BACKUP") == "true":
+        require("backup" in services, "No running backup VM. Check placement and run a full Deploy.")
+        backups(work, services["backup"], hosts, domain, vault)
+    if os.environ.get("LAB_PLATFORM") == "true" and "management" in services:
+        manage(services["management"], hosts, domain, vault)
+    elif os.environ.get("LAB_PLATFORM") == "true":
         print("No running management VM in this deployment. Run a full Deploy after starting it.")
 
 
 if __name__ == "__main__":
+    os.umask(0o077)
     try:
         commission(Path(sys.argv[1]))
     except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):

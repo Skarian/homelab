@@ -85,6 +85,10 @@ class Coverage(unittest.TestCase):
         workloads.side_effect = None
         backup.main(config)
         self.assertEqual([c.args[-1] for c in report.call_args_list], ["failed", "failed", "success"])
+        workloads.return_value = set()
+        report.reset_mock()
+        backup.main(config)
+        report.assert_not_called()
 
 
 if __name__ == "__main__":

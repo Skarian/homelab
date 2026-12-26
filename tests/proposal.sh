@@ -73,6 +73,6 @@ git commit -qm placement
 bash deploy/proposal.sh hosts.json "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)" > split
 jq -e '
   [.hosts[] | .node as $host | .resources[] | select(.after.clone[0].vm_id == 9003) |
-    [$host,.after.node_name,.after.name,.after.vm_id,.after.disk[0].size]] ==
-  [["first","first","management",9101,24],["second","second","backup",9102,96]]' split >/dev/null
+    [$host,.after.node_name,.after.name,.after.vm_id,(.after.disk | map(.size) | sort)]] ==
+  [["first","first","management",9101,[24]],["second","second","backup",9102,[32,64]]]' split >/dev/null
 echo 'Checked independent platform placement including an otherwise empty host'

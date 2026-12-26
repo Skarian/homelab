@@ -10,7 +10,7 @@ cp enroll/wrangler.jsonc "$tmp/enroll/"
 cp guests/ssh.sh "$tmp/guests/"
 cp backups/compose.sh "$tmp/backups/"
 cd "$tmp"
-unset DOMAIN LAB_MONITORING
+unset DOMAIN LAB_MONITORING LAB_PLATFORM LAB_VM_BACKUP
 echo lab.test > config/domain
 jq -se -f config/validate-hosts.jq <<< '{"first":{"generation":2,"replace_generation":1}}'
 jq -se -f config/validate-hosts.jq --args terraform/hosts/first.tf <<< '{"first":{"generation":1}}'
@@ -58,6 +58,11 @@ curl() {
 dig() { echo 'lab.test. 240 IN SOA ns.example.org. admin.example.org. 1 2 3 4 300'; }
 ssh() {
   echo "$*" >> ssh.log
+  if [[ $* == *"pvesh get /nodes/"* ]]; then
+    if [[ $* == *"/nodes/second/"* ]]; then echo '[{"vmid":101,"status":"stopped"}]'
+    else echo '[{"vmid":9101},{"vmid":9003,"template":1}]'; fi
+    return
+  fi
   if [[ $* == *"getent shadow root"* ]]; then echo "installed" | sha256sum; return; fi
   if [[ $* == *" hostname -s" ]]; then
     local host=${@: -3:1}
@@ -78,6 +83,7 @@ cat > deploy/node.sh <<'EOF'
 [[ -s $HOMELAB_SSH_CONFIG && -s $HOMELAB_INVENTORY && -s $PVE_CA_FILE ]] || exit 1
 [[ $TF_VAR_node_name == "$HOMELAB_NODE" && $TF_VAR_pve_endpoint == "https://$HOMELAB_NODE.lab.test:8006/" ]] || exit 1
 grep -Fxq "127.0.0.1 $HOMELAB_NODE.lab.test" "$tmp/pinned" || exit 1
+echo '{"management":9101}' > "$HOMELAB_WORKDIR/platform.json"
 if [[ -f $tmp/terraform/hosts/$HOMELAB_NODE.tf ]]; then
   cmp "$tmp/terraform/hosts/$HOMELAB_NODE.tf" "$TF_DIR/host.tf" || exit 1
   [[ -f $TF_DIR/.terraform.lock.hcl && -f $TF_DIR/backend.tf && ! -d $TF_DIR/hosts ]] || exit 1
@@ -129,6 +135,17 @@ echo '{"first":{"hash":"installed"},"second":{"hash":"changed"}}' > check-login.
 if RECOVERY_HASHES=$tmp/check-login.json bash deploy/hosts.sh 2>refusal; then exit 1; fi
 grep -F 'Emergency login mismatch on second' refusal
 test ! -s plans
+(
+  cp records.json.in saved.json
+  jq '.second.backup={kind:"vm"}' saved.json > records.json.in
+  success=true LAB_VM_BACKUP=true bash deploy/hosts.sh
+  grep -F '/verified/first' verified | grep -F '"backups":false'
+  grep -F '/verified/second' verified | grep -F '"backups":"vm"'
+  mv saved.json records.json.in
+  : > plans
+  : > verified
+  : > dns
+)
 (
   jq '.third=.second | .third.name="third"' records.json.in > three.json
   cp records.json.in original.json

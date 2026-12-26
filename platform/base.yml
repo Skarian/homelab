@@ -54,6 +54,37 @@
         mode: "0644"
         validate: /usr/sbin/nft --check --file %s
 
+    - name: Keep the S3 datastore cache off the backup VM's root filesystem
+      when: inventory_hostname == 'backup'
+      block:
+        - name: Prepare only the dedicated blank cache disk
+          ansible.builtin.script: cache.sh
+          register: cache
+          changed_when: "'Initialized' in cache.stdout"
+
+        - name: Mount the bounded persistent cache across restarts
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/srv-homelabcache.mount
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=Private Proxmox Backup Server cache
+              [Mount]
+              What=/dev/disk/by-id/virtio-homelab-cache
+              Where=/srv/homelabcache
+              Type=ext4
+              Options=discard,nosuid,nodev,noexec
+              [Install]
+              WantedBy=local-fs.target
+          register: cache_unit
+
+        - name: Verify the cache is available before the backup service starts
+          ansible.builtin.systemd_service:
+            name: srv-homelabcache.mount
+            daemon_reload: "{{ cache_unit.changed }}"
+            state: started
+            enabled: true
+
     - name: Keep native dashboard ports private even during startup
       ansible.builtin.file:
         path: "/etc/systemd/system/{{ proxy }}.service.d"
@@ -67,6 +98,9 @@
         content: |
           [Unit]
           After=nftables.service
+          {% if inventory_hostname == 'backup' %}
+          RequiresMountsFor=/srv/homelabcache
+          {% endif %}
           [Service]
           ExecStartPre=+/usr/sbin/nft --file /etc/homelab-private.nft
       register: proxy_unit
@@ -121,6 +155,10 @@
         name: "{{ proxy }}.service"
         state: "{{ 'restarted' if installed.changed else 'started' }}"
         enabled: true
+
+    - name: Prepare the private backup bridge without any Drive credentials
+      ansible.builtin.include_tasks: bridge.yml
+      when: inventory_hostname == 'backup' and lookup('env', 'LAB_VM_BACKUP') == 'true'
 
     - name: Wait for the private listener
       ansible.builtin.wait_for:

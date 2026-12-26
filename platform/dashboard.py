@@ -52,7 +52,10 @@ class Dashboard:
         ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
         conn = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=120, context=ctx)
         body = None if data is None else json.dumps(data)
-        conn.request(method, "/api2/json/" + path, body=body, headers={**self.headers, "Content-Type": "application/json"})
+        # The native APIs parse JSON *instead of* the query string if the
+        # content type is set, even on GET. That can silently drop a namespace.
+        headers = {**self.headers, "Content-Type": "application/json"} if body is not None else self.headers
+        conn.request(method, "/api2/json/" + path, body=body, headers=headers)
         res = conn.getresponse()
         if res.status in (502, 503, 504) and method == "GET":
             conn.close()

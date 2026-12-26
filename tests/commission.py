@@ -18,6 +18,23 @@ dashboard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dashboard)
 
 
+class NativeAPI(unittest.TestCase):
+    @patch("http.client.HTTPSConnection")
+    @patch("ssl.SSLContext")
+    @patch.object(dashboard.socket, "gethostname", return_value="backup")
+    def test_native_get_queries_do_not_select_the_json_parser(self, _hostname, _context, connect):
+        client = dashboard.Dashboard("backup")
+        client.headers = {"Cookie": "test"}
+        conn = connect.return_value
+        conn.getresponse.return_value.status = 200
+        conn.getresponse.return_value.read.return_value = b'{"data":[]}'
+        path = "admin/datastore/homelab/snapshots?ns=second"
+        client.api("access/acl", "PUT", {"path": "/"})
+        self.assertEqual(conn.request.call_args.kwargs["headers"]["Content-Type"], "application/json")
+        client.api(path)
+        conn.request.assert_called_with("GET", "/api2/json/" + path, body=None, headers={"Cookie": "test"})
+
+
 class Commission(unittest.TestCase):
     def test_token_saved_through_stdin_and_reused_after_lost_reply(self):
         with tempfile.TemporaryDirectory() as folder:

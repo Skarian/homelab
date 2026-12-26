@@ -8,6 +8,11 @@ on:
     paths-ignore: ["**/*.md"]
   workflow_dispatch:
     inputs:
+      backup_setup:
+        description: Verify VM backups, initialize empty storage once or reattach after fencing the old server
+        type: choice
+        options: [verify, initialize, recover-fenced]
+        default: verify
       compose_backup:
         description: Back up Compose files or initialize their Drive repository once
         type: choice
@@ -129,6 +134,12 @@ jobs:
         with:
           version: 2.41.1
 
+      - name: Check the backup setup request before touching the fleet
+        if: inputs.backup_setup && inputs.backup_setup != 'verify' && (inputs.live_test || inputs.trial || vars.LAB_VM_BACKUP != 'true')
+        run: |
+          echo "Explicit datastore setup requires a full Deploy with LAB_VM_BACKUP enabled." >&2
+          exit 1
+
       - name: Generate or reuse one verified recovery login per host and generation
         if: ${{ !inputs.live_test && !inputs.trial }}
         env:
@@ -178,16 +189,30 @@ jobs:
         id: hosts
         env:
           LAB_PLATFORM: ${{ vars.LAB_PLATFORM }}
+          LAB_VM_BACKUP: ${{ vars.LAB_VM_BACKUP }}
           RECOVERY_HASHES: ${{ runner.temp }}/recovery.json
           LAB_MONITORING: ${{ vars.LAB_MONITORING }}
           PUSH_BASE: ${{ github.event.before }}
           TRIAL_PASS: ${{ matrix.pass }}
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
         run: bash deploy/run.sh
+      - name: Read the dedicated backup server grant
+        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work && vars.LAB_VM_BACKUP == 'true' }}
+        id: vm_drive
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          VM_DRIVE: op://${{ env.VAULT }}/vm-backup/rclone-config
       - name: Register the fleet using the verified platform VM sessions
-        if: ${{ !inputs.live_test && !inputs.trial && vars.LAB_PLATFORM == 'true' && steps.hosts.outputs.platform_work }}
+        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work }}
         env:
           PLATFORM_WORK: ${{ steps.hosts.outputs.platform_work }}
+          LAB_PLATFORM: ${{ vars.LAB_PLATFORM }}
+          LAB_VM_BACKUP: ${{ vars.LAB_VM_BACKUP }}
+          BACKUP_SETUP: ${{ inputs.backup_setup }}
+          RCLONE_DRIVE_CONFIG: ${{ steps.vm_drive.outputs.VM_DRIVE }}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
         run: |

@@ -2,6 +2,7 @@
 # Sourced by connected.sh on a fresh, isolated Proxmox host.
 setup_node trial
 export TF_VAR_guests='{}'
+export LAB_VM_BACKUP=true
 sed 's/node = null/node = "pve1"/g' "$repo/terraform/platform.tf" > "$TF_DIR/platform.tf"
 "$repo/deploy/node.sh"
 tokens_gone
@@ -16,6 +17,7 @@ test_services() {
       port=8443 pem=/etc/proxmox-datacenter-manager/auth/api.pem timer=proxmox-datacenter-manager
     else
       port=8007 pem=/etc/proxmox-backup/proxy.pem timer=proxmox-backup
+      dashboard backup 'mountpoint -q /srv/homelabcache && test "$(findmnt -n -o LABEL /srv/homelabcache)" = homelab-cache'
     fi
     dashboard "$role" "systemctl is-active $timer-daily-update.timer"
     dashboard "$role" "sudo curl -fsS --max-time 15 --cacert $pem https://127.0.0.1:$port/" > "$workdir/$role.html"

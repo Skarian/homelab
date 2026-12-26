@@ -106,7 +106,9 @@ def run(storage, namespace, recovery_fingerprint, platform):
     node = "/nodes/" + socket.gethostname().split(".")[0]
     repo, fingerprint = repository(storage, namespace, recovery_fingerprint)
     guests = workloads(node, platform)
-    require(guests, "No workload VMs found")
+    if not guests:
+        print("No workload VMs. No snapshot or success report.")
+        return False
     failures = []
     for vmid in sorted(guests):
         try:
@@ -116,6 +118,7 @@ def run(storage, namespace, recovery_fingerprint, platform):
             failures.append(vmid)
     require(not failures, f"Failed VM backups {failures}")
     require(guests == workloads(node, platform), "Workloads changed during the backup")
+    return True
 
 
 def report(config, result):
@@ -133,14 +136,15 @@ def report(config, result):
 def main(config):
     result = "failed"
     try:
-        run(config["storage"], config["namespace"], config["recovery_fingerprint"], config.get("platform", []))
-        result = "success"
+        completed = run(config["storage"], config["namespace"], config["recovery_fingerprint"], config.get("platform", []))
+        result = "success" if completed else None
     finally:
-        if "report" in config:
+        if result and "report" in config:
             report(config["report"], result)
 
 
 if __name__ == "__main__":
     with open("/run/homelab-vm-backup.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Wait for any in-progress credential handoff. The timer unit bounds the wait.
+        fcntl.flock(lock, fcntl.LOCK_EX)
         main(json.loads(Path("/etc/homelab/vm-backup.json").read_text()))

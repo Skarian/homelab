@@ -13,6 +13,15 @@ on:
       - tests/**
       - terraform/**
       - "!backups/compose.sh"
+      - "!backups/vm/**"
+      - "!deploy/commission.py"
+      - "!deploy/recovery.py"
+      - "!tests/commission.py"
+      - "!tests/recovery.py"
+      - "!tests/proxmox/commission.sh"
+      - "!tests/proxmox/gateway.py"
+      - "!tests/proxmox/platform.sh"
+      - "!terraform/platform.tf"
       - "!deploy/hosts.sh"
       - "!deploy/order-hosts.jq"
       - "!deploy/wait-dns.sh"

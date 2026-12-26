@@ -16,7 +16,8 @@
   printf 'pve1\t127.0.0.1\t-\n' > hosts.tsv
   echo '{"hosts":{"pve1":{"name":"pve1","address":"127.0.0.1","generation":1,"state":"joined"}}}' > records.json
   echo '[]' > db.json
-  export PATH=$PWD:$PATH DOMAIN=lab.test OP_SERVICE_ACCOUNT_TOKEN=fake MODE=""
+  export PATH=$PWD:$PATH DOMAIN=lab.test OP_SERVICE_ACCOUNT_TOKEN=fake MODE="" LAB_PLATFORM=true
+  unset LAB_VM_BACKUP
   export RECOVERY_VAULT_ID=vvvvvvvvvvvvvvvvvvvvvvvvvv
   # Simulate disconnection after the provider issued its one-time value.
   if MODE=before-save python3 -B "$repo/deploy/commission.py" "$PWD"; then exit 1; fi
@@ -28,4 +29,38 @@
   cmp issued db.json
   if MODE=different python3 -B "$repo/deploy/commission.py" "$PWD"; then exit 1; fi
   echo "Verified native fleet access, credential reuse and mismatched login refusal"
+
+  # Forward the private listener over the same pinned test connections.
+  # The nested machines have no public certificates or Tailscale grants.
+  guest=$workdir/platform/guest-ssh-config
+  trap 'ssh -S "$PWD/node" -O exit pve1 || :; ssh -S "$PWD/guest" -O exit backup || :; rm -rf -- "$simulated"' EXIT
+  ssh -fNM -S "$PWD/guest" -F "$guest" -o ExitOnForwardFailure=yes -L 127.0.0.1:9477:127.0.0.1:8007 backup
+  ssh -fNM -S "$PWD/node" -F nodes/pve1/ssh_config -o ExitOnForwardFailure=yes -R 127.0.0.1:9477:127.0.0.1:9477 pve1
+  dashboard backup 'sudo openssl x509 -in /etc/proxmox-backup/proxy.pem -noout -fingerprint -sha256' |
+    cut -d= -f2 > fingerprint
+  cp "$workdir/platform.json" nodes/pve1/
+  printf '[proxmox]\npve1 ansible_user=root\n' > nodes/pve1/inventory.ini
+  export PYTHONPATH=$repo/deploy
+  BACKUP_SETUP=initialize python3 -B "$repo/tests/proxmox/gateway.py"
+  jq -e 'length == 7' db.json
+  cp db.json issued
+  MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
+  cmp issued db.json
+  node bash -se < "$repo/tests/backup/timer.sh" | grep -F 'No workload VMs.'
+  ssh -F "$guest" backup sudo bash -se < "$repo/tests/proxmox/writer.sh"
+  MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
+  cmp issued db.json
+  # Reinstalling a host rotates its secret, not the PBS group owner or key.
+  jq '.hosts.pve1.generation = 2' records.json > next.json
+  mv next.json records.json
+  python3 -B "$repo/tests/proxmox/gateway.py"
+  jq -e --slurpfile first issued '
+    length == 8 and .[:7] == $first[0] and (.[7].title | endswith(" g2")) and
+    .[7].fields[1].value != .[5].fields[1].value' db.json
+  MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
+  jq '.hosts.pve1.generation = 1' records.json > stale.json
+  mv stale.json records.json
+  if MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"; then exit 1; fi
+  node 'systemctl disable --now homelab-vm-backup.timer && pvesm remove homelab-pbs'
+  echo 'Verified private S3, encrypted storage, writer retirement, persistent keys and platform exclusions'
 )

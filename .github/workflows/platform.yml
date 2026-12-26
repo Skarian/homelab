@@ -16,6 +16,11 @@ on:
       - deploy/recovery.py
       - tests/recovery.py
       - tests/proxmox/commission.sh
+      - tests/proxmox/writer.sh
+      - tests/proxmox/gateway.py
+      - tests/backup/gateway.py
+      - tests/backup/timer.sh
+      - backups/vm/**
       - deploy/capacity.py
       - deploy/validate-plan.jq
       - proxmox/**
@@ -45,6 +50,7 @@ jobs:
           terraform_wrapper: false
       - name: Prepare a disposable host for both platform VMs
         run: |
+          python3 -B tests/backup/gateway.py
           python3 -m venv "$RUNNER_TEMP/ansible"
           "$RUNNER_TEMP/ansible/bin/pip" install -r deploy/requirements.txt
           echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"

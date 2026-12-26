@@ -1,0 +1,26 @@
+[Unit]
+Description=Private object storage for Proxmox Backup Server
+After=network-online.target
+Wants=network-online.target
+Before=proxmox-backup-proxy.service
+RequiresMountsFor=/srv/homelabcache
+
+[Service]
+User=homelab-bridge
+Group=homelab-bridge
+UMask=0077
+Environment=RCLONE_CONFIG=/var/lib/homelab-bridge/rclone.conf
+EnvironmentFile=/etc/homelab-bridge/access
+ExecStart=/usr/local/sbin/bridge.sh
+Restart=on-failure
+RestartSec=15s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/homelab-bridge
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

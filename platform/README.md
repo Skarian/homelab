@@ -8,7 +8,7 @@ for each. Keep the VM names and IDs reserved for these roles on every host.
 | VM | ID | Initial disk | Purpose |
 | --- | --- | --- | --- |
 | management | 9101 | 24 GiB | Proxmox Datacenter Manager |
-| backup | 9102 | 96 GiB | Proxmox Backup Server including space for a bounded cache |
+| backup | 9102 | 32 + 64 GiB | Proxmox Backup Server and an independent persistent cache |
 
 Terraform clones Debian 13 template 9003 on demand. The same saved-plan
 capacity and deletion checks apply to these VMs and workloads. Placement
@@ -81,3 +81,59 @@ Enrollment dispatches run the full fleet. A push reaching a joined host
 before that dispatch also includes management. Ordinary workload changes
 skip registration. After restarting a stopped dashboard, run a full Deploy.
 Retire decommissioned remotes explicitly after fencing the old host.
+
+## Encrypted VM backups
+
+Keep `LAB_VM_BACKUP` unset until the backup VM has a trusted private
+`https://backup.<domain>` endpoint on port 443, the recovery vault writer
+is available, and all former sample probe writers have retired. This switch
+is independent of PDM. A full Deploy installs a non-root rclone service
+inside PBS and attaches the same datastore to each selected host in its own
+namespace. Scoped workload pushes leave existing backup timers running.
+
+Only the trusted commissioning step and the backup VM receive the dedicated
+`vm-backup/rclone-config`. Use a separate Google OAuth project with
+`drive.file` scope and a refresh token. Never reuse the demonstration
+or staging credentials. The console login's original 1Password item ID names
+the remote directory `homelab-vm-<item-id>`. Preserve that item and record
+its ID in the recovery inventory. Recreating it changes the path. The
+S3 endpoint listens on loopback, uses TLS and requires authentication.
+PBS stores its bounded cache on a dedicated 64 GiB volume. This appliance
+is the exception to the single-disk workload layout.
+
+1. On an authorized first setup, enable `LAB_VM_BACKUP` and run Deploy
+   with `backup_setup=initialize` once. A regular deployment verifies the
+   existing store. It refuses a missing or unrelated directory.
+2. Check the encrypted backup jobs on each node using the
+   [timer and recovery procedure](../backups/vm/README.md). The first
+   deployment registers a reporting deadline for hosts with workloads.
+   Backup success needs a new encrypted point on every workload. Templates
+   and the two declared platform VMs are excluded.
+3. PBS verifies on Saturday and garbage collects on Sunday at 13:00 in the
+   server's time zone. No snapshot pruning policy is enabled. Review Drive
+   usage including trash before selecting a retention policy. Never purge
+   unrelated files or empty the entire account's trash.
+
+For a rebuild, leave the old server off and prevent it from restarting.
+Confirm no earlier instance can write. Preserve the console login and every
+`Proxmox backup key <host>` item. After the new VM, address and trusted
+certificate are in place, run Deploy with `backup_setup=recover-fenced`.
+This is the only mode allowed to override an existing datastore writer
+marker. Every bridge startup checks the remote writer against the local
+machine ID. A retired VM with a different ID cannot restart its bridge.
+This check cannot stop an already running writer or distinguish a cloned
+machine ID. Fence the old VM first and disable autostart on the old host.
+A fresh PBS issues new token values with the same per-host identities.
+Verify the old snapshots and boot a disconnected restore before retiring
+the previous VM. A missing or mismatched recovery key stops attachment.
+Each PVE generation has its own `Proxmox backup writer <host> <PBS machine ID> g<N>`
+login. On reinstallation Deploy verifies the prior writer against its vault
+item before replacing the token. PBS sees the same group owner, so old
+restore points stay accessible with the original encryption key. A stale
+generation, missing prior item or foreign token stops the change. For a
+permanent retirement, revoke the host token and its ACL after fencing the
+host. Keep its namespace and key until its restore points can expire.
+
+The private platform CI fixture uses a completely local object directory,
+temporary vault entries and a pinned test certificate over an SSH tunnel.
+It does not exercise OAuth, public certificate renewal or the tailnet.
