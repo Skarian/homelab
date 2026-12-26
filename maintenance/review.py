@@ -77,7 +77,10 @@ def sources():
     for pkg, pin in re.findall(r"^([\w.-]+)==([\w.-]+)$", Path("deploy/requirements.txt").read_text(), re.M):
         yield pkg, pin, lambda pkg=pkg: json.loads(public(f"https://pypi.org/pypi/{pkg}/json"))["info"]["version"]
     iso = re.search(r"^version=([\d.-]+)$", Path("installer/build-iso.sh").read_text(), re.M)[1]
-    for package, pin in re.findall(r"^ +- (proxmox-[a-z-]+)=([\d.-]+)$", Path("platform/base.yml").read_text(), re.M):
+    platform = Path("platform/base.yml").read_text()
+    agent = re.search(r"pkgs\.tailscale\.com/stable/debian/pool/tailscale_([\d.]+)_amd64\.deb", platform)[1]
+    yield "Tailscale", agent, lambda: release("tailscale/tailscale")
+    for package, pin in re.findall(r"^ +- (proxmox-[a-z-]+)=([\d.-]+)$", platform, re.M):
         yield package, pin, lambda package=package: proxmox_release(package)
     yield "PVE installer", iso, lambda: newest("https://enterprise.proxmox.com/iso/",
                                                r"proxmox-ve_(\d+\.\d+-\d+)\.iso")

@@ -4,13 +4,13 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{deploy,guests,backups,config,enroll/node_modules/.bin}
 cp config/validate-hosts.jq "$tmp/config/"
-cp deploy/changed-targets.sh deploy/order-hosts.jq deploy/{hosts,progress,wait-dns}.sh "$tmp/deploy/"
+cp deploy/changed-targets.sh deploy/order-hosts.jq deploy/{hosts,progress,dns,wait-dns}.sh "$tmp/deploy/"
 cp deploy/run.sh "$tmp/deploy/"
 cp enroll/wrangler.jsonc "$tmp/enroll/"
 cp guests/ssh.sh "$tmp/guests/"
 cp backups/compose.sh "$tmp/backups/"
 cd "$tmp"
-unset DOMAIN LAB_MONITORING LAB_PLATFORM LAB_VM_BACKUP
+unset DOMAIN LAB_MONITORING LAB_PLATFORM LAB_VM_BACKUP LAB_DASHBOARDS
 echo lab.test > config/domain
 jq -se -f config/validate-hosts.jq <<< '{"first":{"generation":2,"replace_generation":1}}'
 jq -se -f config/validate-hosts.jq --args terraform/hosts/first.tf <<< '{"first":{"generation":1}}'

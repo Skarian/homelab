@@ -12,30 +12,7 @@ source "$repo/deploy/progress.sh"
 report=${GITHUB_STEP_SUMMARY:-/dev/stderr}
 commit=$(git -C "$repo" rev-parse HEAD)
 enroll() { curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
-cloudflare() {
-  curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' \
-    "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/$1" "${@:2}"
-}
-address_id() {
-  cloudflare "dns_records?name.exact=$1" | jq -er --arg name "$1" --arg type "$2" --arg owner "$3" '
-    if .success != true or (.result | type) != "array" or (.result_info.total_pages // 1) > 1 then
-      error("Incomplete DNS lookup for \($name)")
-    else [.result[] | select(.type == "A" or .type == "AAAA" or .type == "CNAME")] |
-      if length == 0 then ""
-      elif length == 1 and .[0].name == $name and .[0].type == $type and .[0].comment == $owner and .[0].id
-        then .[0].id
-      else error("Unrelated or conflicting DNS record for \($name)") end
-    end'
-}
-publish_address() {
-  local fqdn=$1 address=$2 record id
-  record=$(jq -nc --arg n "$fqdn" --arg a "$address" '{type:"A", name:$n, content:$a, proxied:false, ttl:60, comment:$n}')
-  id=$(address_id "$fqdn" A "$fqdn")
-  cloudflare "dns_records${id:+/$id}" -X "$([[ -n $id ]] && echo PUT || echo POST)" --data "$record" |
-    jq -er '.result.id' > /dev/null
-  progress "Checking DNS for $fqdn"
-  bash "$repo/deploy/wait-dns.sh" "$fqdn" "$address" "$(jq .ttl <<<"$record")"
-}
+source "$repo/deploy/dns.sh"
 sync_alias() {
   local alias=$1 target=$node.$domain id record actual destination
   id=$(cloudflare "dns_records?type=CNAME&comment.exact=homelab-$node" |
@@ -209,7 +186,7 @@ deploy_node() (
 # An enrollment dispatch normally runs the full fleet. A push that reaches
 # a newly joined host first must also include its management VM.
 register=false
-if [[ ${LAB_PLATFORM:-} == true || ${LAB_VM_BACKUP:-} == true ]]; then
+if [[ ${LAB_PLATFORM:-} == true || ${LAB_VM_BACKUP:-} == true || ${LAB_DASHBOARDS:-} == true ]]; then
   register=$(jq -r --slurpfile declared "$desired" '
     any(.hosts | to_entries[]; .value.state == "joined" and .value.address and
       .value.generation == $declared[0][.key].generation)' "$work/records.json")

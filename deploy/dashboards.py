@@ -1,0 +1,58 @@
+"""Join private appliances with one-use keys, then publish verified native HTTPS."""
+
+import http.client
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from urllib.parse import urlencode
+
+from recovery import login, require
+
+
+ROLES = {"management": ("home", "tag:homelab-pdm"), "backup": ("backup", "tag:homelab-pbs")}
+
+
+def one_use_key(tag):
+    def post(path, headers, body):
+        conn = http.client.HTTPSConnection("api.tailscale.com", timeout=30)
+        try:
+            conn.request("POST", "/api/v2/" + path, headers=headers, body=body)
+            response = conn.getresponse()
+            require(200 <= response.status < 300)
+            return json.load(response)
+        finally:
+            conn.close()
+
+    form = urlencode({"client_id": os.environ["PLATFORM_CLIENT_ID"],
+                      "client_secret": os.environ["PLATFORM_CLIENT_SECRET"]})
+    bearer = post("oauth/token", {"Content-Type": "application/x-www-form-urlencoded"}, form)["access_token"]
+    headers = {"Authorization": "Bearer " + bearer, "Content-Type": "application/json"}
+    create = {"reusable": False, "ephemeral": False, "preauthorized": True, "tags": [tag]}
+    reply = post("tailnet/-/keys", headers,
+                 json.dumps({"capabilities": {"devices": {"create": create}}, "expirySeconds": 600}))
+    return reply["key"]
+
+
+def connect(machine, role, domain, vault):
+    prefix, tag = ROLES[role]
+    fqdn = f"{prefix}.{domain}"
+    suffix = os.environ["PLATFORM_TAILNET"]
+    require(re.fullmatch(r"[a-z0-9-]+\.ts\.net", suffix))
+    _, password = login(vault, f"Proxmox {role} console")
+    result = machine.script("certificates.py", role=role, fqdn=fqdn, password=password,
+                            zone=os.environ["CLOUDFLARE_ZONE_ID"], token=os.environ["ACME_DNS_TOKEN"],
+                            contact=os.environ["ACME_CONTACT"], terms=os.environ["ACME_TERMS"])
+    require(result == {"name": fqdn})
+    network = machine.script("tailnet.py", role=role, suffix=suffix)
+    if network == {"needs_login": True}:
+        network = machine.script("tailnet.py", role=role, suffix=suffix, key=one_use_key(tag))
+    address = ipaddress.ip_address(network["address"])
+    require(address in ipaddress.ip_network("100.64.0.0/10"))
+    # The zone-wide deploy token stays on the runner. Do not export the vault
+    # writer, Drive grant or network credentials to record management.
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ZONE_ID")}
+    subprocess.run(["bash", Path(__file__).with_name("dashboard-dns.sh"), fqdn, str(address)],
+                   env=env, timeout=1800, check=True)

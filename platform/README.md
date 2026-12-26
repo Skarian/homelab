@@ -39,6 +39,50 @@ host, checks the private HTTPS endpoints and denied LAN connections, reboots
 both guests, checks a second deploy and destroys the local Terraform state.
 It uses no lab account.
 
+## Private HTTPS
+
+The optional `LAB_DASHBOARDS=true` step serves PDM at `https://home.<domain>`
+and PBS at `https://backup.<domain>`. Both use native DNS-01 certificates.
+Tailscale Serve forwards raw TCP 443 to the VM's loopback listener. Direct
+connections to ports 8443 and 8007 remain blocked. No public proxy, Funnel,
+wildcard hostname or workload route is involved. The public DNS records
+contain tailnet IPs. Certificate transparency logs will contain the names.
+
+Before enabling this on trusted main, arrange the following once.
+
+1. Set `PLATFORM_TAILNET` to the exact MagicDNS suffix (such as
+   `example.ts.net`). Authorize the dedicated client in `dashboards/client-id`
+   and `dashboards/client-secret` in the lab vault to create auth keys only
+   via the [issuer tag](../docs/operations.md) for `tag:homelab-pdm` and
+   `tag:homelab-pbs`. The client stays on the runner.
+   Each new VM receives a single-use, ten-minute join key for its own tag.
+2. Grant the owner and `tag:ci` TCP 443 to the two appliances. Allow
+   `tag:homelab-pdm` to reach `tag:homelab` on TCP 8006, and `tag:homelab` to
+   reach `tag:homelab-pbs` on TCP 443. Avoid broader matching grants. Check
+   with a non-owner device and verify a tagged appliance cannot initiate
+   other connections. Keep the enrollment test tag separate.
+3. Approve the current Let's Encrypt subscriber agreement and put its
+   exact PDF URL in `ACME_TERMS`. Store the contact in `dashboards/email`
+   and a dedicated Cloudflare DNS edit token limited to the lab zone in
+   `dashboards/dns-token`. This token remains on both appliances for renewal.
+   It can edit all DNS records in the zone, including enrollment and host
+   names. Only proceed if both VMs can be trusted with this permission.
+   The separate deployment credential manages A records on the runner.
+4. Verify recovery vault access and run a full Deploy. The initial login
+   is `root@pam` with the corresponding `Proxmox management console` or
+   `Proxmox backup console` login. Keep these available for recovery.
+
+The deploy checks an existing appliance's hostname, tag and tailnet,
+rejects unrelated listeners or ACME settings and tests the candidate's
+HTTPS login before changing DNS. It accepts only records bearing the
+expected ownership comment. It then tests DNS and login again. If a name
+is already claimed, inspect the existing device, grants and records.
+Fence the previous VM and retire its old tailnet identity before a rebuild.
+Disable access explicitly in the tailnet when retiring an appliance.
+Clearing a deploy variable alone does not revoke an existing listener.
+After rotating the certificate token, run a full Deploy to update native
+renewal settings on both VMs. Check the certificate and renewal logs too.
+
 ## Native fleet access
 
 The optional `LAB_PLATFORM=true` step uses the verified SSH sessions from

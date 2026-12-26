@@ -156,6 +156,12 @@
         state: "{{ 'restarted' if installed.changed else 'started' }}"
         enabled: true
 
+    - name: Install the private dashboard helper
+      ansible.builtin.copy:
+        src: dashboard.py
+        dest: /usr/local/sbin/dashboard.py
+        mode: "0755"
+
     - name: Prepare the private backup bridge without any Drive credentials
       ansible.builtin.include_tasks: bridge.yml
       when: inventory_hostname == 'backup' and lookup('env', 'LAB_VM_BACKUP') == 'true'
@@ -166,13 +172,34 @@
         port: "{{ dashboard_port }}"
         timeout: 90
 
-    - name: Check the dashboard serves an application page
-      ansible.builtin.uri:
-        url: "https://127.0.0.1:{{ dashboard_port }}/"
-        ca_path: "{{ '/etc/proxmox-datacenter-manager/auth/api.pem' if dashboard else '/etc/proxmox-backup/proxy.pem' }}"
-        return_content: true
-        use_proxy: false
+    - name: Check the UI against the installed certificate, including after renewal
+      ansible.builtin.command:
+        argv: [python3, -IB, /usr/local/sbin/dashboard.py, check, "{{ inventory_hostname }}"]
+      changed_when: false
       register: page
-      until: page.status == 200 and '<script' in page.content and '<title>' in page.content
+      until: page.rc == 0
       retries: 4
       delay: 3
+
+    - name: Install the dashboard network client without joining any network
+      when: lookup('env', 'LAB_DASHBOARDS') == 'true'
+      block:
+        - name: Fetch the pinned Tailscale package
+          ansible.builtin.get_url:
+            url: https://pkgs.tailscale.com/stable/debian/pool/tailscale_1.106.6_amd64.deb
+            dest: /var/cache/tailscale_1.106.6_amd64.deb
+            checksum: sha256:b6be8819e3c19ce4eaa9abb0e65a7bf4bd795087232f03499fb1320b09492603
+            mode: "0644"
+            timeout: 120
+
+        - name: Prepare private dashboard networking
+          ansible.builtin.apt:
+            deb: /var/cache/tailscale_1.106.6_amd64.deb
+            install_recommends: false
+            policy_rc_d: 101
+
+        - name: Start the network client
+          ansible.builtin.systemd_service:
+            name: tailscaled.service
+            state: started
+            enabled: true

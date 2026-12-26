@@ -91,6 +91,18 @@ jobs:
       TF_IN_AUTOMATION: "true"
       WRANGLER_SEND_METRICS: "false"
     steps:
+      - name: Check private dashboard dependencies before touching the fleet
+        if: ${{ !inputs.live_test && !inputs.trial && (vars.LAB_VM_BACKUP == 'true' || vars.LAB_PLATFORM == 'true') && vars.LAB_DASHBOARDS != 'true' }}
+        run: |
+          echo "PDM registration and VM backups require LAB_DASHBOARDS and its private access settings." >&2
+          exit 1
+
+      - name: Check the backup setup request before touching the fleet
+        if: inputs.backup_setup && inputs.backup_setup != 'verify' && (inputs.live_test || inputs.trial || vars.LAB_VM_BACKUP != 'true')
+        run: |
+          echo "Explicit datastore setup requires a full Deploy with LAB_VM_BACKUP enabled." >&2
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
@@ -133,12 +145,6 @@ jobs:
         uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50
         with:
           version: 2.41.1
-
-      - name: Check the backup setup request before touching the fleet
-        if: inputs.backup_setup && inputs.backup_setup != 'verify' && (inputs.live_test || inputs.trial || vars.LAB_VM_BACKUP != 'true')
-        run: |
-          echo "Explicit datastore setup requires a full Deploy with LAB_VM_BACKUP enabled." >&2
-          exit 1
 
       - name: Generate or reuse one verified recovery login per host and generation
         if: ${{ !inputs.live_test && !inputs.trial }}
@@ -188,6 +194,7 @@ jobs:
       - name: Publish enrollment and deploy
         id: hosts
         env:
+          LAB_DASHBOARDS: ${{ vars.LAB_DASHBOARDS }}
           LAB_PLATFORM: ${{ vars.LAB_PLATFORM }}
           LAB_VM_BACKUP: ${{ vars.LAB_VM_BACKUP }}
           RECOVERY_HASHES: ${{ runner.temp }}/recovery.json
@@ -196,6 +203,19 @@ jobs:
           TRIAL_PASS: ${{ matrix.pass }}
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
         run: bash deploy/run.sh
+      - name: Read credentials for private dashboard access
+        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work && vars.LAB_DASHBOARDS == 'true' }}
+        id: private
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          ACME_DNS_TOKEN: op://${{ env.VAULT }}/dashboards/dns-token
+          ACME_CONTACT: op://${{ env.VAULT }}/dashboards/email
+          PLATFORM_CLIENT_ID: op://${{ env.VAULT }}/dashboards/client-id
+          PLATFORM_CLIENT_SECRET: op://${{ env.VAULT }}/dashboards/client-secret
+
       - name: Read the dedicated backup server grant
         if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work && vars.LAB_VM_BACKUP == 'true' }}
         id: vm_drive
@@ -209,6 +229,13 @@ jobs:
         if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work }}
         env:
           PLATFORM_WORK: ${{ steps.hosts.outputs.platform_work }}
+          LAB_DASHBOARDS: ${{ vars.LAB_DASHBOARDS }}
+          PLATFORM_TAILNET: ${{ vars.PLATFORM_TAILNET }}
+          ACME_TERMS: ${{ vars.ACME_TERMS }}
+          ACME_DNS_TOKEN: ${{ steps.private.outputs.ACME_DNS_TOKEN }}
+          ACME_CONTACT: ${{ steps.private.outputs.ACME_CONTACT }}
+          PLATFORM_CLIENT_ID: ${{ steps.private.outputs.PLATFORM_CLIENT_ID }}
+          PLATFORM_CLIENT_SECRET: ${{ steps.private.outputs.PLATFORM_CLIENT_SECRET }}
           LAB_PLATFORM: ${{ vars.LAB_PLATFORM }}
           LAB_VM_BACKUP: ${{ vars.LAB_VM_BACKUP }}
           BACKUP_SETUP: ${{ inputs.backup_setup }}

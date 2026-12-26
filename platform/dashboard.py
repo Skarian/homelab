@@ -44,13 +44,26 @@ class Dashboard:
             self.port, self.cert, self.product = 8007, "/etc/proxmox-backup/proxy.pem", "PBS"
         self.headers = {}
 
-    def api(self, path, method="GET", data=None):
+    def connect(self):
         # The VM's own proxy certificate is the trust anchor, including after ACME renewal.
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.load_verify_locations(self.cert)
         ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
-        conn = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=120, context=ctx)
+        return http.client.HTTPSConnection("127.0.0.1", self.port, timeout=120, context=ctx)
+
+    def check_page(self):
+        conn = self.connect()
+        try:
+            conn.request("GET", "/")
+            result = conn.getresponse()
+            page = result.read(1048576)
+            require(result.status == 200 and b"<title>" in page and b"<script" in page, "Missing dashboard UI")
+        finally:
+            conn.close()
+
+    def api(self, path, method="GET", data=None):
+        conn = self.connect()
         body = None if data is None else json.dumps(data)
         # The native APIs parse JSON *instead of* the query string if the
         # content type is set, even on GET. That can silently drop a namespace.
@@ -170,4 +183,7 @@ def management(request):
 
 
 if __name__ == "__main__":
-    json.dump(management(json.load(sys.stdin)), sys.stdout)
+    if len(sys.argv) == 3 and sys.argv[1] == "check":
+        Dashboard(sys.argv[2]).check_page()
+    else:
+        json.dump(management(json.load(sys.stdin)), sys.stdout)
