@@ -49,6 +49,7 @@ publish_enrollment() {
   ln -s "$PWD/enroll/node_modules" "$work/node_modules"
   jq --arg name "$worker" --arg tag "$tag" \
     --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c 'map_values({generation,replace_generation,network,alias})' "$HOSTS_FILE")" '
+    del(.vars.FAKE_GITHUB, .vars.FAKE_TAILSCALE) |
     .name=$name | .routes=[{pattern:(env.ENROLL_URL | sub("^https://"; "")), custom_domain:true}] |
     .triggers.crons = (if env.OPERATIONS_TOKEN then ["*/5 * * * *"] else [] end) |
     (if env.ALERT_TO then .send_email = [{name:"MAIL",destination_address:env.ALERT_TO}] else . end) |

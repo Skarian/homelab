@@ -1,6 +1,6 @@
 import { env, exports } from 'cloudflare:workers'
 import { runInDurableObject } from 'cloudflare:test'
-import { beforeEach, expect, test } from 'vitest'
+import { beforeEach, expect, test, vi } from 'vitest'
 import { TOTP } from 'otpauth'
 import hosts from './hosts.json' with { type: 'json' }
 
@@ -27,6 +27,9 @@ beforeEach(async () => {
   await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
     store => {
       store.env.INSTALL_TOTP = seed
+      store.env.FAKE_GITHUB = '1'
+      delete store.env.GITHUB_TOKEN
+      delete store.env.TRIAL
       store.kv.delete('code')
     })
   await declare(hosts)
@@ -40,6 +43,75 @@ const enableCodes = (secret = seed) => runInDurableObject(env.STORE.get(env.STOR
 const ready = () => call('POST', '/ready', '', { network_interfaces: [{ mac: a }] })
 const authorize = (code, mac = a) =>
   call('POST', '/authorize', code, { network_interfaces: [{ mac }] })
+
+test('only a correct code can check GitHub and the check cannot request a deployment', async () => {
+  const stub = env.STORE.get(env.STORE.idFromName('enrollment'))
+  const requests = []
+  const fake = vi.fn(async (url, init) => {
+    requests.push([url, JSON.parse(init.body)])
+    return Response.json({ workflow_run_id: 123 }, {
+      headers: { 'GitHub-Authentication-Token-Expiration': '2027-01-01 06:00:00 UTC' },
+    })
+  })
+  vi.stubGlobal('fetch', fake)
+  try {
+    await runInDurableObject(stub, store => {
+      store.env.FAKE_GITHUB = ''
+      store.env.GITHUB_TOKEN = 'test-token'
+      store.env.TRIAL = '57-1'
+    })
+    expect((await ready()).status).toBe(200)
+    expect((await authorize('invalid')).status).toBe(401)
+    expect(fake).not.toHaveBeenCalled()
+    const grant = await (await authorize(new TOTP({ secret: seed }).generate())).json()
+    expect((await answer(a, grant.token)).status).toBe(200)
+    expect(requests).toEqual([['https://api.github.com/repos/example/homelab/actions/workflows/deploy.yml/dispatches',
+      { ref: 'main', inputs: { reason: 'dispatch check', trial: '57-1', check_dispatch: 'true' } }]])
+    expect(fake.mock.calls[0][1]).toMatchObject({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal) })
+    await runInDurableObject(stub, store => store.dispatchDeploy('enrolled example'))
+    expect(requests[1][1]).toEqual({ ref: 'main', inputs: { reason: 'enrolled example', trial: '57-1' } })
+    const probe = await runInDurableObject(stub, store => store.dispatchDeploy('dispatch check', true))
+    expect(probe.expires).toBe(Date.UTC(2027, 0, 1, 6))
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test.each(['absent', 'denied', 'lost', 'malformed'])('a %s dispatch result cannot authorize erasure', async failure => {
+  const stub = env.STORE.get(env.STORE.idFromName('enrollment'))
+  const code = new TOTP({ secret: seed }).generate()
+  const fake = vi.fn(async () => {
+    if (failure === 'lost') throw Error('no reply')
+    if (failure === 'denied') return new Response(null, { status: 403 })
+    return Response.json({ workflow_run_id: null })
+  })
+  vi.stubGlobal('fetch', fake)
+  try {
+    await runInDurableObject(stub, store => {
+      store.env.FAKE_GITHUB = ''
+      store.env.GITHUB_TOKEN = failure === 'absent' ? '' : 'test-token'
+      store.kv.put('grant', { until: Date.now() + 60_000 })
+    })
+    expect((await authorize(code)).status).toBe(424)
+    expect((await authorize(code)).status).toBe(401)
+    expect(fake).toHaveBeenCalledTimes(failure === 'absent' ? 0 : 1)
+    await runInDurableObject(stub, store => {
+      expect(store.kv.get('grant')).toBeUndefined()
+      expect(store.kv.get('host:enroll-test')).toBeUndefined()
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('enrollment closing between ready and the code is distinct from a failed dispatch', async () => {
+  expect((await ready()).status).toBe(200)
+  await deploy('POST', '/import', {})
+  const code = new TOTP({ secret: seed }).generate()
+  expect((await authorize(code)).status).toBe(503)
+  await deploy('POST', '/open')
+  expect((await authorize(code)).status).toBe(200)
+})
 
 test('misconfigured installer codes refuse readiness and legacy USB access', async () => {
   for (const secret of [null, '', '123456', '0'.repeat(32)]) {

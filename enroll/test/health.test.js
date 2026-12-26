@@ -1,7 +1,7 @@
 import { env, exports } from 'cloudflare:workers'
 import { runInDurableObject } from 'cloudflare:test'
 import { beforeEach, expect, test } from 'vitest'
-import { tick } from '../src/health.js'
+import { checkDispatch, tick } from '../src/health.js'
 
 const session = fn => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), fn)
 const ops = 'test-operations', admin = 'deploy-test-token'
@@ -59,6 +59,71 @@ test('separate report, deployment and operator rights, bound to a generation', a
   expect((await report({ ...normal, diskUnknown: 2, note: 'not stored' })).status).toBe(200)
   expect((await status()).reports.first.diskUnknown).toBe(2)
   expect((await status()).reports.first).not.toHaveProperty('note')
+})
+
+test('six months without pushes still check dispatch, backup age, alerts and recovery', async () => {
+  await toggle(true)
+  const day = 86400_000, start = Date.now()
+  await session(async store => {
+    const sent = []
+    let checks = 0, backups = 0, now
+    store.dispatchDeploy = async (reason, check) => {
+      expect(reason).toBe('dispatch check')
+      expect(check).toBe(true)
+      checks++
+      if (now === start + 70 * day) throw Error('lost response')
+      if (now > start + 70 * day && now < start + 71 * day) return { dispatch_failed: true }
+      return { run: checks, expires: start + (now < start + 71 * day ? 75 : 365) * day }
+    }
+    try {
+      // Deliver heartbeats but skip three nights. Never run a GitHub maintenance job.
+      for (let h = 0; h <= 183 * 24; h += 6) {
+        now = start + h * day / 24
+        const state = store.kv.get('monitor')
+        state.reports.first = { ...normal, generation: 1, at: now }
+        store.kv.put('monitor', state)
+        if (h % 24 === 0 && (h < 100 * 24 || h >= 103 * 24)) {
+          backups++
+          const at = new Date(now).toISOString()
+          store.kv.put('host:first', { state: 'verified', generation: 1, backup: { kind: 'vm', lastSuccess: at, at } })
+        }
+        await checkDispatch(store, now)
+        await tick(store, now, async message => sent.push(...message.text.split('\n').map(row => row.split(' ').slice(0, 2).join(' '))))
+      }
+      expect(checks).toBe(31)
+      expect(backups).toBe(181)
+      expect(sent).toEqual(['Alert maintenance/overdue', 'Alert dispatch/expiring', 'Alert dispatch/failed',
+        'Recovered dispatch/failed', 'Recovered dispatch/expiring', 'Alert first/backup-overdue', 'Recovered first/backup-overdue'])
+      const final = store.kv.get('monitor')
+      expect(final.backups.first.lastSuccess).toBe(new Date(now).toISOString())
+      expect(final.jobs.dispatch.lastSuccess).toBe(start + 183 * day)
+    } finally {
+      delete store.dispatchDeploy
+    }
+  })
+})
+
+test('rotating the credential bypasses the interval without exposing a verifier', async () => {
+  const stamp = Date.now()
+  await session(async store => {
+    let calls = 0
+    store.dispatchDeploy = async () => ({ run: ++calls })
+    try {
+      store.env.GITHUB_TOKEN = 'short-lived'
+      await checkDispatch(store, stamp)
+      await checkDispatch(store, stamp + 1)
+      expect(calls).toBe(1)
+      store.env.GITHUB_TOKEN = 'renewed'
+      await checkDispatch(store, stamp + 2)
+      expect(calls).toBe(2)
+    } finally {
+      delete store.env.GITHUB_TOKEN
+      delete store.dispatchDeploy
+    }
+  })
+  expect((await status()).jobs.dispatch.run).toBe('2')
+  expect(await status()).not.toHaveProperty('dispatchIdentity')
+  expect(await (await call('GET', 'export', admin)).json()).not.toHaveProperty('monitor')
 })
 
 test('muting keeps history, current incidents survive imports, retries do not duplicate mail', async () => {

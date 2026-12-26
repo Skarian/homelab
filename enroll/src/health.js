@@ -11,7 +11,38 @@ const diff = (from, to) => [
 export const overdue = (b, now) => b &&
   now - Math.min(Date.parse(b.at), Date.parse(b.lastSuccess ?? b.since ?? b.at)) >= 30 * 60 * minute
 
-const jobId = id => ['maintenance/overdue', 'maintenance/failed', 'deployment/failed'].includes(id)
+const jobId = id => ['maintenance/overdue', 'maintenance/failed', 'deployment/failed',
+  'dispatch/failed', 'dispatch/expiring'].includes(id)
+
+// A read-only GitHub call cannot prove that the token can dispatch Deploy.
+// Check the exact workflow, with every job disabled, even during long quiet periods.
+export async function checkDispatch(store, now, force = false) {
+  const monitoring = store.env.MONITORING === 'true'
+  if (!force && !monitoring) return
+  const state = read(store)
+  const previous = state.jobs.dispatch
+  const identity = await store.dispatchIdentity()
+  if (!force && previous && identity === state.dispatchIdentity && now - previous.at < (previous.ok ? 7 * day : 360 * minute))
+    return previous?.ok
+  let result
+  try {
+    result = await store.dispatchDeploy('dispatch check', true)
+  } catch {
+    console.error('dispatch check unconfirmed')
+  }
+  const ok = Number.isSafeInteger(result?.run) && result.run > 0
+  if (monitoring) {
+    // This value is private to the monitor and never part of an alert or export.
+    state.dispatchIdentity = identity
+    state.jobs.dispatch = {
+      at: now, ok, run: ok ? String(result.run) : undefined,
+      lastSuccess: ok ? now : previous?.lastSuccess,
+      expires: ok ? result.expires : previous?.expires,
+    }
+    refresh(store, state, now)
+  }
+  return ok
+}
 
 function refresh(store, state, now) {
   const active = []
@@ -53,6 +84,7 @@ function refresh(store, state, now) {
       active.push(name + '/security')
   }
   for (const [name, job] of Object.entries(state.jobs)) if (!job.ok) active.push(name + '/failed')
+  if (state.jobs.dispatch?.expires - now < 14 * day) active.push('dispatch/expiring')
   if (now - (state.jobs.maintenance?.lastSuccess ?? state.since) >= 35 * day) active.push('maintenance/overdue')
   for (const event of diff(state.active, active)) {
     state.history.push({ ...event, at: now, muted: !state.enabled })
@@ -126,7 +158,7 @@ export async function tick(store, now, send) {
   if (!changes.length) return
   const text = changes.map(({ open, id }) => {
     const job = jobId(id) && state.jobs[id.split('/')[0]]
-    const run = job ? ' https://github.com/' + store.env.GITHUB_REPO + '/actions/runs/' + job.run : ''
+    const run = job?.run ? ' https://github.com/' + store.env.GITHUB_REPO + '/actions/runs/' + job.run : ''
     return (open ? 'Alert ' : 'Recovered ') + id + run
   }).join('\n')
   await send({ from: 'alerts@' + store.env.DOMAIN, to: store.env.ALERT_TO, subject: 'Home Lab status', text })

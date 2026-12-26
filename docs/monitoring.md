@@ -55,6 +55,20 @@ after 35 days are separate conditions. An enrollment-time Tailscale expiry
 within 14 days is a warning. Deployment outcomes link to the Actions run.
 Email contains incident names and links, never VM settings, tokens or logs.
 
+The Worker checks its own GitHub dispatch credential every seven days,
+independently of Git activity. GitHub records an `Enrollment dispatch check`
+with all Deploy jobs skipped. A failed check raises `dispatch/failed` and
+retries every six hours. Publishing a replacement credential forces a new
+check at the next monitor tick. This checks dispatch access independently
+of GitHub's maintenance schedule. A missed monthly review still alerts.
+When GitHub returns a
+[token expiration date](https://github.blog/changelog/2021-07-26-expiration-options-for-personal-access-tokens/),
+the monitor warns within 14 days of that date. Missing dates remain unknown.
+Look at `jobs.dispatch` in `/alerts` for the last check and last success.
+The [installer procedure](operations.md) covers repairs and checks the token
+again before each erase prompt. A successful check proves dispatch access at
+that moment. The later deployment still needs a runner and working providers.
+
 Unverified enrollments that remain in progress for 15 minutes raise an
 enrollment incident. The monitor preserves earlier incidents through a reinstall
 until the new generation verifies. Removing a host retires its incidents silently.
