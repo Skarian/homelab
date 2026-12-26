@@ -23,6 +23,8 @@ on:
       - tests/capacity.py
       - .github/workflows/inventory.yml
       - .github/workflows/power.yml
+      - .github/workflows/preflight.yml
+      - tests/preflight.sh
       - .github/workflows/deploy.yml
 
 permissions:
@@ -44,6 +46,7 @@ jobs:
       - run: for script in deploy/*.sh platform/*.sh proxmox/api-token.sh tests/live/*.sh; do bash -n "$script" || exit 1; done
       - run: bash tests/validate-plan.sh
       - run: bash tests/live/guards.sh
+      - run: bash tests/preflight.sh
       - run: python3 -B tests/capacity.py
       - run: python3 -B tests/recovery.py
       - run: python3 -B tests/commission.py

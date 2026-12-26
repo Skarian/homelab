@@ -35,12 +35,16 @@ jobs:
           echo "Checking https://github.com/$GITHUB_REPOSITORY/actions/runs/$check"
           while true; do
             run=$(api "runs/$check")
-            jq -e '.event == "workflow_dispatch" and .head_branch == "main" and
-              .display_title == "Enrollment dispatch check"' <<< "$run" >/dev/null
             if jq -e '.status == "completed"' <<< "$run" >/dev/null; then break; fi
             (( SECONDS < 300 )) || exit 1
             sleep 5
           done
+          # GitHub reports the workflow name until it evaluates run-name.
+          jq -e --arg id "$check" '(.id | tostring) == $id and .event == "workflow_dispatch" and
+            .head_branch == "main" and .path == ".github/workflows/deploy.yml" and
+            .display_title == "Enrollment dispatch check" and .conclusion == "skipped"' <<< "$run" >/dev/null ||
+            { echo 'Unexpected completed deployment check' >&2; exit 1; }
           api "runs/$check/jobs?per_page=100" |
-            jq -e '.total_count > 0 and .total_count == (.jobs | length) and all(.jobs[]; .conclusion == "skipped")'
+            jq -e '.total_count > 0 and .total_count == (.jobs | length) and all(.jobs[]; .conclusion == "skipped")' ||
+            { echo 'Expected at least one job and every job skipped' >&2; exit 1; }
           api workflows/enrollment.yml/dispatches -f ref=main --jq '.html_url'
