@@ -50,13 +50,19 @@ for role in management backup; do
   if cmp -s "$workdir/$role.boot" "$workdir/$role.reboot"; then exit 1; fi
 done
 test_services
+# Refresh only Debian's signed indexes on this disposable host. It has no
+# subscription for the enterprise repositories shipped with the installer.
+node 'apt-get update -qq -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian.sources \
+  -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=false -o APT::Update::Error-Mode=any' </dev/null
 node 'install -d -m 0700 /run/platform-report && cat > /run/platform-report/report.py' \
   < "$repo/proxmox/health/report.py"
 health() {
   node "cd /run/platform-report && python3 -B -c 'import json,report,sys; print(json.dumps(report.collect(dict(platform=json.load(sys.stdin)))))'" \
     < "$workdir/platform.json"
 }
-health | jq -e 'all(.appliances.management, .appliances.backup; .ready and (.updates | type) == "number")'
+health | jq -e '
+  def counts: (.updates | type) == "number" and (.security | type) == "number";
+  counts and all(.appliances.management, .appliances.backup; .ready and counts)'
 source "$fixture/commission.sh"
 WORKLOAD_ONLY=1 "$repo/deploy/node.sh" | tee "$workdir/workloads"
 if grep -q 'Preparing platform machines' "$workdir/workloads"; then exit 1; fi

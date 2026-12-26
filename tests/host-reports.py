@@ -3,11 +3,12 @@ from pathlib import Path
 import ssl
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxmox" / "health"))
-from report import appliance, dashboard_health, summary, send
+from report import appliance, dashboard_health, summary, send, updates
 
 
 class Reports(unittest.TestCase):
@@ -21,6 +22,41 @@ class Reports(unittest.TestCase):
                        disks, (None, None))
         self.assertEqual(data, dict(storage=90, metadata=25, diskErrors=1, diskUnknown=1,
                                     updates=None, security=None))
+
+    @patch("report.time.time", return_value=1800000000)
+    def test_security_count_requires_a_current_trusted_package_index(self, _clock):
+        apt, apt_pkg = Mock(), Mock()
+        apt.Cache.return_value = [Mock(is_upgradable=True, candidate=Mock(
+            origins=[Mock(label="Debian-Security", archive="stable-security")]))]
+        feed = Mock(uri="https://mirror.test/", dist="trixie-security", is_trusted=True)
+        sources = apt_pkg.SourceList.return_value
+        sources.list = [feed]
+        apt_pkg.config.find.return_value = "amd64"
+        apt_pkg.uri_to_filename.return_value = "mirror_dists_trixie-security_"
+        with TemporaryDirectory() as folder, patch.dict(sys.modules, {"apt": apt, "apt_pkg": apt_pkg}):
+            apt_pkg.config.find_dir.return_value = folder
+            root = Path(folder)
+            (root / "debian_dists_trixie-updates_InRelease").touch()
+            self.assertEqual(updates(), (None, None))
+            release = root / "mirror_dists_trixie-security_InRelease"
+            packages = root / "mirror_dists_trixie-security_main_binary-amd64_Packages.lz4"
+            release.write_text("Valid-Until: Wed, 01 Jan 2031 00:00:00 UTC\n")
+            self.assertEqual(updates(), (None, None))
+            packages.touch()
+            self.assertEqual(updates(), (None, None))
+            packages.write_bytes(b"index")
+            self.assertEqual(updates(), (1, 1))
+            apt.Cache.return_value = []
+            self.assertEqual(updates(), (0, 0))
+            feed.is_trusted = False
+            self.assertEqual(updates(), (None, None))
+            feed.is_trusted = True
+            sources.list = []
+            self.assertEqual(updates(), (None, None))
+            sources.list = [feed]
+            for stamp in ["", "invalid", "Thu, 01 Jan 2026 00:00:00 UTC"]:
+                release.write_text("Valid-Until: " + stamp + "\n")
+                self.assertEqual(updates(), (None, None))
 
     def test_inactive_store_and_unhealthy_pool(self):
         data = summary([dict(self.store, active=0)], [dict(self.pool, lv_state="s")], [], (9, 2))
