@@ -61,6 +61,31 @@ test('separate report, deployment and operator rights, bound to a generation', a
   expect((await status()).reports.first).not.toHaveProperty('note')
 })
 
+test('platform summaries expose only health, and stopped machines cannot clear earlier incidents', async () => {
+  const healthy = { ready: true, updates: 2, security: 0, expires: Math.floor(Date.now() / 1000) + 90 * 86400 }
+  const send = (management, backup = healthy) => report({ ...normal, appliances: { management, backup } })
+  await toggle(true)
+  expect((await send({ ...healthy, extra: 'private detail', security: 1, expires: 0 })).status).toBe(200)
+  expect(JSON.stringify(await status())).not.toContain('private detail')
+  expect(await deliver()).toEqual(['Alert first/management-security\nAlert first/management-certificate'])
+  await send(null)
+  expect(await deliver()).toEqual(['Alert first/management-offline'])
+  await report(normal)
+  expect(await deliver()).toEqual(['Alert first/backup-offline'])
+  await send(healthy, { ...healthy, ready: false })
+  expect((await status()).active).toEqual(['first/backup-offline'])
+  await send(healthy)
+  expect((await status()).active).toEqual([])
+  expect((await deliver())[0]).toContain('Recovered first/backup-offline')
+  await send({ ...healthy, expires: Math.floor(Date.now() / 1000) + 13 * 86400, updates: null, security: null })
+  expect((await status()).active).toEqual(['first/management-updates-unknown', 'first/management-certificate'])
+  await report({ ...normal, appliances: {} })
+  expect((await status()).active).toEqual([])
+  for (const appliances of [null, [], { personal: healthy }, { backup: 'private' },
+    { management: { ...healthy, expires: 'bad' } }, { backup: { ...healthy, updates: -1 } }])
+    expect((await report({ ...normal, appliances })).status).toBe(400)
+})
+
 test('six months without pushes still check dispatch, backup age, alerts and recovery', async () => {
   await toggle(true)
   const day = 86400_000, start = Date.now()

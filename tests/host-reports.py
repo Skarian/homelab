@@ -1,10 +1,12 @@
+import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxmox" / "health"))
-from report import summary, send
+from report import appliance, summary, send
 
 
 class Reports(unittest.TestCase):
@@ -25,6 +27,29 @@ class Reports(unittest.TestCase):
         self.assertNotIn("lastBackup", data)
         with self.assertRaises(ValueError):
             summary([], [], [], (None, None))
+
+    @patch("report.subprocess.check_output")
+    @patch("report.read")
+    def test_agent_only_visits_current_platform_guests(self, read, execute):
+        config = dict(domain="lab.test", token="never-forward-this", sso=True, bridge=True)
+        read.return_value = dict(name="backup", tags="homelab-platform;guest-backup;terraform")
+        sample = dict(ready=True, updates=1, security=0, expires=1800000000)
+        execute.return_value = json.dumps({"exitcode": 0, "out-data": json.dumps(dict(sample, private=1))})
+        self.assertEqual(appliance("backup", 9102, config), sample)
+        read.assert_called_once_with("qemu/9102/config", "--current", "1")
+        self.assertEqual(execute.call_args.args[0][-3:], ["backup", "lab.test", "homelab-bridge.service"])
+        self.assertNotIn(config["token"], str(execute.call_args))
+        for response in ({"pid": 12}, {"exitcode": 0, "out-data": "invalid"},
+                         {"exitcode": 0, "out-data": json.dumps(dict(sample, updates="private"))}):
+            execute.return_value = json.dumps(response)
+            self.assertIsNone(appliance("backup", 9102, config))
+        execute.side_effect = subprocess.TimeoutExpired("qm", 80)
+        self.assertIsNone(appliance("backup", 9102, config))
+        execute.reset_mock()
+        for change in (dict(name="delphi"), dict(template=1), dict(tags="guest-backup")):
+            read.return_value = dict(name="backup", tags="homelab-platform;guest-backup") | change
+            self.assertIsNone(appliance("backup", 9102, config))
+        execute.assert_not_called()
 
     @patch("report.HTTPSConnection")
     def test_https_only_without_following_redirects(self, connect):

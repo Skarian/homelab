@@ -14,6 +14,12 @@ export const overdue = (b, now) => b &&
 const jobId = id => ['maintenance/overdue', 'maintenance/failed', 'deployment/failed',
   'dispatch/failed', 'dispatch/expiring'].includes(id)
 
+function packages(prefix, sample, previous, active) {
+  if (sample.updates === null || sample.security === null) active.push(prefix + 'updates-unknown')
+  if (sample.security || (sample.security === null && previous.includes(prefix + 'security')))
+    active.push(prefix + 'security')
+}
+
 // A read-only GitHub call cannot prove that the token can dispatch Deploy.
 // Check the exact workflow, with every job disabled, even during long quiet periods.
 export async function checkDispatch(store, now, force = false) {
@@ -79,9 +85,19 @@ function refresh(store, state, now) {
     if (report.storage >= 90) active.push(name + '/storage')
     if (report.metadata >= 90) active.push(name + '/metadata')
     if (report.diskErrors) active.push(name + '/disk')
-    if (report.updates === null || report.security === null) active.push(name + '/updates-unknown')
-    if (report.security || (report.security === null && state.active.includes(name + '/security')))
-      active.push(name + '/security')
+    packages(name + '/', report, state.active, active)
+    for (const [role, sample] of Object.entries(report.appliances ?? {})) {
+      const prefix = name + '/' + role + '-'
+      if (!sample?.ready) active.push(prefix + 'offline')
+      if (!sample) {
+        // Losing the guest agent does not repair a bad certificate or apply updates.
+        active.push(...state.active.filter(id => id.startsWith(prefix) && id !== prefix + 'offline'))
+        continue
+      }
+      packages(prefix, sample, state.active, active)
+      if (sample.expires !== null && sample.expires * 1000 - now < 14 * day)
+        active.push(prefix + 'certificate')
+    }
   }
   for (const [name, job] of Object.entries(state.jobs)) if (!job.ok) active.push(name + '/failed')
   if (state.jobs.dispatch?.expires - now < 14 * day) active.push('dispatch/expiring')
@@ -96,6 +112,7 @@ function refresh(store, state, now) {
 }
 
 const validCount = n => Number.isSafeInteger(n) && n >= 0
+const nullableCount = n => n === null || validCount(n)
 const percent = n => Number.isFinite(n) && n >= 0 && n <= 100
 const invalid = () => new Response('invalid report', { status: 400 })
 const refused = () => new Response('unauthorized', { status: 401 })
@@ -111,13 +128,30 @@ export async function report(request, name) {
   const at = Date.now()
   if (![storage, metadata].every(percent) || !validCount(diskErrors) ||
       (diskUnknown !== undefined && !validCount(diskUnknown)) ||
-      ![updates, security].every(n => n === null || validCount(n))) return invalid()
+      ![updates, security].every(nullableCount)) return invalid()
+  const appliances = {}
+  if (body.appliances !== undefined) {
+    if (!body.appliances || typeof body.appliances !== 'object' || Array.isArray(body.appliances)) return invalid()
+    for (const [role, sample] of Object.entries(body.appliances)) {
+      if (role !== 'management' && role !== 'backup') return invalid()
+      if (sample === null) {
+        appliances[role] = null
+        continue
+      }
+      const { ready, updates, security, expires } = sample
+      if (typeof ready !== 'boolean' || ![updates, security, expires].every(nullableCount)) return invalid()
+      appliances[role] = { ready, updates, security, expires }
+    }
+  }
   const current = this.kv.get('host:' + name)
   if (current?.generation !== generation || !['joined', 'verified'].includes(current.state)) return refused()
   const state = read(this)
   const previous = state.reports[name]
   const waiting = previous?.generation === generation ? previous.waiting : undefined
-  state.reports[name] = { at, generation, waiting, storage, metadata, diskErrors, diskUnknown, updates, security }
+  // A new collector explicitly sends {} when placement was removed.
+  if (body.appliances === undefined && previous?.generation === generation)
+    for (const role of Object.keys(previous.appliances ?? {})) appliances[role] = null
+  state.reports[name] = { at, generation, waiting, storage, metadata, diskErrors, diskUnknown, updates, security, appliances }
   refresh(this, state, at)
   return new Response('ok')
 }
