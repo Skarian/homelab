@@ -42,3 +42,80 @@ directory and checks its removal. If cleanup fails, use **retry_cleanup**
 with the failed run number. Never enable datastore takeover until the
 previous server has stopped. The live backup schedule remains unchanged
 until the whole-VM path is commissioned.
+
+## Recover a workload
+
+The goal is one authoritative VM, one Terraform owner and a verified
+backup of the recovered data. A test restore never takes over traffic.
+Keep the original disks and snapshots until the owner accepts recovery.
+
+### Make it safe to restore
+
+1. Pause automatic Deploy and wait for running changes to finish. Record
+   the source node, generation, VM ID, Terraform address, bridges, device
+   bindings and backup namespace. Preserve each affected state and the
+   last verified commit. Pick a completed, verified point by timestamp.
+   Check its encryption fingerprint against the original host's recovery
+   key. Losing the host does not change which key decrypts the backup.
+2. For a takeover, **fence the source first**. If reachable, stop its
+   writer cleanly, disable VM autostart and disconnect every NIC while
+   preserving the MACs and bridge names. Confirm the VM is stopped. If
+   unreachable, keep the original host powered off and isolated until
+   you can prevent its return. Missing heartbeats alone prove nothing.
+3. For a whole-host failure, stop the old backup timer and prevent
+   deployments, name updates and access by the retired identity. The
+   [rehearsal](../../tests/backup/vm.sh) also disables dedicated storage
+   and its PBS entry. Do not disable a shared store or stop unrelated
+   guests' protection for a single VM move. If PBS itself was lost,
+   [recover its datastore](../../platform/README.md#encrypted-vm-backups)
+   with the old server fenced before attempting a guest restore.
+4. Check the destination's CPU, RAM, network and storage with the same
+   reserves as a new VM. A single virtual disk must fit its destination
+   pool. The number of physical drives may differ. Obtain authorized
+   access to the **source** namespace and key for the restore. The
+   destination's normal writer has a separate namespace.
+
+### Prove the copy before it can serve traffic
+
+Restore with startup disabled. For a drill, use a free VM ID. For takeover,
+preserve the original ID if it is free and the intended state requires it.
+Check the restored configuration before starting. Disable autostart, omit
+physical devices and isolate all NICs on a bridge with no uplink or route
+to the lab. Keep links down unless an isolated test peer needs access.
+Never let a duplicate guest join the real network, including the tailnet.
+
+Boot the copy. Check its filesystems, machine ID, host keys, owner login,
+expected files and application data against independent evidence. Check that
+changes made after the selected point are absent. If the guest agent needs
+an address for a provider read, use a temporary address on the isolated
+interface with no gateway. Remove it when the check finishes.
+
+### Reconcile ownership before cutover
+
+- **Same enrolled host and state.** Preserve the backend, resource address
+  and VM ID. Refresh against the recovered VM and inspect a normal saved
+  plan. The [installer rehearsal](../../tests/live/backup.sh) and two-host
+  fixture reuse the original state. They require a no-change adoption.
+- **Different enrolled host and state.** Each node has a separate backend.
+  A `moved` block alone cannot transfer ownership between them. Prepare
+  reviewed source and destination declarations while Deploy is paused.
+  After fencing, [retire the source binding without destroying the VM](https://developer.hashicorp.com/terraform/language/state/remove)
+  and [import the existing VM](https://developer.hashicorp.com/terraform/cli/commands/import)
+  in the initialized, locked destination backend. Use the resource address
+  in the destination file and the provider's `<node>/<vmid>` identifier.
+  Confirm the endpoint and backend key before each operation. This is a
+  reviewed recovery operation. An ordinary placement edit cannot do it.
+
+Require a no-change plan for the restored resource before any ordinary
+apply. Stop on unexpected changes, missing bindings, proposed creates,
+replacements or deletes. Compare imported provider defaults and the actual
+VM settings. Never approve a replacement to clear a difference. Keep
+intentional network, hardware and autostart changes separate from adoption.
+
+Before returning traffic, verify the old writer still cannot run. On an
+isolated return of the old host, check its boot ID changed and the original
+VM stayed stopped, without autostart or connected links. Confirm the new
+host can make and verify an encrypted point in its own namespace. Review
+the exact routing and startup changes, restore access once, then check
+health and the next backup. Resume Deploy only after both states, Git,
+the enrollment ledger and actual placement agree.
