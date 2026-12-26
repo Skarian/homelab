@@ -26,24 +26,23 @@ CONSOLE_PATH = "/pool/" + CONSOLE_POOL
 
 
 def console_paths():
-    pool = json.loads(subprocess.check_output(
-        ["pvesh", "get", "/pools/" + CONSOLE_POOL, "--output-format", "json"], timeout=45))
+    pool, = pve("pool", "list", "--poolid", CONSOLE_POOL)
     require(pool.get("comment") == "homelab-platform")
     paths = {CONSOLE_PATH}
     for member in pool["members"]:
-        require(member["type"] == "qemu" and member["vmid"] not in (9101, 9102))
+        require(member["type"] == "qemu" and type(member["vmid"]) is int and member["vmid"] not in (9101, 9102))
         paths.add(f"/vms/{member['vmid']}")
     return paths
 
 
 def reconcile(identities):
-    # The owner opts a VM in through pool_id. Never grant a console at /.
+    # The owner opts a VM in through pool membership. Never grant a console at /.
     pools = {pool["poolid"]: pool for pool in pve("pool", "list")}
+    require(not any(name.startswith(CONSOLE_POOL + "/") for name in pools))
     if CONSOLE_POOL not in pools:
         subprocess.run(["pveum", "pool", "add", CONSOLE_POOL, "--comment", "homelab-platform"],
                        check=True, timeout=45)
     else:
-        require(pools[CONSOLE_POOL].get("comment") == "homelab-platform")
         console_paths()
     roles = {r["roleid"]: r for r in pve("role", "list")}
     for name, rights in {"HomelabPower": {"VM.PowerMgmt", "Sys.PowerMgmt"},

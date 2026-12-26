@@ -117,32 +117,32 @@ assert value == 'x'*36
         accounts = [{"userid": user, "enable": 1, "comment": "homelab-platform"} for user in users]
         acl = [{"ugid": user, "roleid": "PVEAuditor", "path": "/", "propagate": 1} for user in users]
         acl.append({"ugid": users[0], "roleid": "HomelabPower", "path": "/", "propagate": 1})
-        with (patch.object(access, "pve") as pve, patch.object(access.subprocess, "run") as run,
-              patch.object(access.subprocess, "check_output") as inspect):
+        with patch.object(access, "pve") as pve, patch.object(access.subprocess, "run") as run:
             member = {"type": "qemu", "vmid": 300}
-            inspect.return_value = json.dumps(dict(pool, members=[member]))
+            details = [dict(pool, members=[member])]
+            pve.return_value = details
             self.assertEqual(access.console_paths(), {"/pool/homelab-console", "/vms/300"})
-            pve.side_effect = [[pool], roles, accounts, acl]
+            pve.side_effect = [[pool], details, roles, accounts, acl]
             access.main(request)
             run.assert_called_once_with(["pveum", "acl", "modify", "/pool/homelab-console", "--users",
                                          users[0], "--roles", "HomelabConsole", "--propagate", "1"],
                                         check=True, timeout=45)
             run.reset_mock()
             grant = {"ugid": users[0], "roleid": "HomelabConsole", "path": "/pool/homelab-console", "propagate": 1}
-            pve.side_effect = [[pool], roles, accounts, acl + [grant]]
+            pve.side_effect = [[pool], details, roles, accounts, acl + [grant]]
             access.main(request)
             for responses in (
-                [[dict(pool, comment="foreign")]],
-                [[pool], [roles[0], dict(roles[1], privs="VM.Console,Sys.Console")]],
-                [[pool], roles, accounts, acl + [dict(grant, path="/")]],
-                [[pool], roles, accounts, acl + [grant, dict(grant, ugid=users[1])]],
+                [[pool], [dict(pool, comment="foreign")]],
+                [[pool, dict(pool, poolid="homelab-console/nested")]],
+                [[pool], details, [roles[0], dict(roles[1], privs="VM.Console,Sys.Console")]],
+                [[pool], details, roles, accounts, acl + [dict(grant, path="/")]],
+                [[pool], details, roles, accounts, acl + [grant, dict(grant, ugid=users[1])]],
             ):
                 pve.side_effect = responses
                 with self.assertRaises(ValueError):
                     access.main(request)
-            for vmid in (9101, 9102):
-                inspect.return_value = json.dumps(dict(pool, members=[dict(member, vmid=vmid)]))
-                pve.side_effect = [[pool]]
+            for vmid in (9101, 9102, "9101"):
+                pve.side_effect = [[pool], [dict(pool, members=[dict(member, vmid=vmid)])]]
                 with self.assertRaises(ValueError):
                     access.main(request)
             run.assert_not_called()

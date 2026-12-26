@@ -32,9 +32,21 @@
 
   # A diskless VM is enough for the full noVNC handshake. Never open a
   # platform VM's console or expose the test ticket outside management.
-  node qm create 9199 --name console-test --pool homelab-console --memory 128 --onboot 0 --vga std
+  node qm create 9199 --name console-test --memory 128 --onboot 0 --vga std
   node qm start 9199
+  cat > "$TF_DIR/console.tf" <<'TF'
+resource "proxmox_virtual_environment_pool_membership" "console" {
+  pool_id = "homelab-console"
+  vm_id   = 9199
+}
+TF
+  WORKLOAD_ONLY=1 "$repo/deploy/node.sh"
+  MODE=readonly python3 -B "$repo/deploy/commission.py" "$PWD"
   PYTHONPATH="$repo/deploy" python3 -B "$repo/tests/proxmox/console.py"
+  mv "$TF_DIR/console.tf" ./removed.tf
+  WORKLOAD_ONLY=1 "$repo/deploy/node.sh"
+  PYTHONPATH="$repo/deploy" python3 -B "$repo/tests/proxmox/console.py" withdrawn
+  cmp issued db.json
   node qm stop 9199
   node qm destroy 9199
 

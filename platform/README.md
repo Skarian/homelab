@@ -154,17 +154,28 @@ writes. Leave that decision to the owner.
 ### Open a workload console
 
 The first full PDM registration creates an empty Proxmox resource pool
-named `homelab-console` on each host. After registration, add
-`pool_id = "homelab-console"` to a workload's Terraform VM resource and
-review the plan. In PDM, select that VM and open **Console**. The guest
-still controls its own login. Leave the pool unset for SSH-only access.
+named `homelab-console` on each host. Wait until the host is registered
+and the VM ID is known. For an existing VM named `delphi`, add a separate
+membership in its host's Terraform file and review the plan.
 
-Pool membership gives the PDM connection interactive access, including
-the guest's boot screen. Keep management and backup out of this pool.
-One VM can belong to one resource pool. If it already belongs to another
-pool, use SSH or the host's own interface. Remove the setting and apply
-to withdraw access for new console sessions. Neither agent reader gets
-a console. No Proxmox host shell is granted.
+```hcl
+resource "proxmox_virtual_environment_pool_membership" "delphi_console" {
+  pool_id = "homelab-console"
+  vm_id   = proxmox_virtual_environment_vm.delphi.vm_id
+}
+```
+
+Use the actual VM resource address. In PDM select the VM and open
+**Console**. The guest controls login. Membership gives the PDM connection
+interactive access, including the boot screen. Keep the two platform VMs,
+storage and subpools out. If the guest already belongs to another pool,
+use SSH or the host's interface. Neither reader gets a console.
+
+To withdraw access for new sessions, remove just the membership block.
+Check the plan deletes only that link, then verify the console is refused.
+Other deletions still require approval. Avoid setting `pool_id` directly
+on the VM. The [pinned provider](https://github.com/bpg/terraform-provider-proxmox/blob/v0.91.0/proxmoxtf/resource/vm/vm.go#L1292-L1299)
+ignores clearing that field, which can leave access in place.
 
 Use `GET /api2/json/resources/list?max-age=0` to find a VM. A cached result
 can survive a disconnect. Confirm the chosen host through
