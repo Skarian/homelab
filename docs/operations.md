@@ -322,8 +322,9 @@ own their own routes outside these names.
 
 Declare VMs in `terraform/hosts/<node>.tf`. Each file shares the Terraform
 settings and state of its own node. Keep VM settings out of the enrollment
-inventory. Configure owner SSH in cloud-init with the public key in your
-host file. A workload receives no temporary CI login. Run any containers,
+inventory. Follow the [image and first login guide](../images/README.md)
+to configure owner SSH in cloud-init with the public key in your host file.
+A workload receives no temporary CI login. Run any containers,
 manage their data paths and publish their routes inside the workload.
 The lab protects the whole VM through [the backup timer](../backups/vm/README.md).
 

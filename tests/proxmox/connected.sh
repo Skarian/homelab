@@ -255,26 +255,21 @@ ubuntu() (
   export TF_VAR_template_vm_id=9002 TF_VAR_owner_key
   ssh-keygen -q -t ed25519 -N '' -f "$workdir/ubuntu-key"
   TF_VAR_owner_key=$(cat "$workdir/ubuntu-key.pub")
-  # Proxmox 9.2 generates the deprecated scalar user field for ciuser.
-  # Exercise native cloud-init user data and require a clean first boot.
-  {
-    echo '#cloud-config'
-    jq -n --arg key "$TF_VAR_owner_key" '{ssh_pwauth:false,users:[{
-      name:"owner",shell:"/bin/bash",lock_passwd:true,
-      sudo:"ALL=(ALL) NOPASSWD:ALL",ssh_authorized_keys:[$key]}]}'
-  } | node 'mkdir -p /var/lib/vz/snippets && cat > /var/lib/vz/snippets/ubuntu-owner.yaml'
   cp "$fixture/guests.tf" "$TF_DIR/host.tf"
   echo 'locals { workloads = toset(["ubuntu"]) }' > "$TF_DIR/names.tf"
   "$repo/deploy/node.sh"
   id=$(terraform -chdir="$TF_DIR" output -json workload_ids | jq -er .ubuntu)
+  node qm cloudinit dump "$id" user > "$workdir/ubuntu-init"
+  if grep -q '^user:' "$workdir/ubuntu-init"; then exit 1; fi
+  grep -Fq "$(cut -d' ' -f1-2 "$workdir/ubuntu-key.pub")" "$workdir/ubuntu-init"
   node qm guest exec "$id" --timeout 0 -- cloud-init status --wait --long |
     jq -e 'if .exitcode == 0 then true else error(."out-data" // ."err-data" // "cloud-init failed") end'
   node qm guest exec "$id" -- cat /etc/ssh/ssh_host_ed25519_key.pub |
     jq -er 'select(.exitcode == 0) | "ubuntu " + ."out-data"' > "$workdir/ubuntu-known"
-  ip=$(node qm guest exec "$id" -- hostname -I | jq -er 'select(.exitcode == 0)."out-data" | split(" ")[0]')
+  ip=$(node homelab-ip ubuntu)
   ssh -F "$HOMELAB_SSH_CONFIG" -J "$HOMELAB_NODE" -i "$workdir/ubuntu-key" -o BatchMode=yes \
-    -o HostKeyAlias=ubuntu -o UserKnownHostsFile="$workdir/ubuntu-known" \
-    "owner@$ip" '. /etc/os-release && test "$ID $VERSION_ID" = "ubuntu 24.04" && test "$(id -un)" = owner && echo "$PRETTY_NAME"'
+    -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=ubuntu -o UserKnownHostsFile="$workdir/ubuntu-known" \
+    "ubuntu@$ip" '. /etc/os-release && test "$ID $VERSION_ID" = "ubuntu 24.04" && test "$(id -un)" = ubuntu && sudo -n true && echo "$PRETTY_NAME"'
   destroy
 )
 

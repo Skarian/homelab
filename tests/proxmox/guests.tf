@@ -86,13 +86,11 @@ resource "proxmox_virtual_environment_vm" "workload" {
         address = "dhcp"
       }
     }
-    user_data_file_id = each.key == "ubuntu" ? "local:snippets/ubuntu-owner.yaml" : null
-    dynamic "user_account" {
-      for_each = each.key == "ubuntu" ? [] : [each.key]
-      content {
-        username = "debian"
-        keys     = [var.owner_key]
-      }
+    user_account {
+      # Let Ubuntu choose its default account. An explicit ciuser generates
+      # the deprecated scalar user field on Proxmox 9.2.
+      username = each.key == "ubuntu" ? null : "debian"
+      keys     = [var.owner_key]
     }
   }
 }
