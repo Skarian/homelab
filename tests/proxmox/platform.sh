@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # Sourced by connected.sh on a fresh, isolated Proxmox host.
 setup_node trial
-export TF_VAR_guests='{}'
 export LAB_VM_BACKUP=true LAB_SSO=true LAB_DASHBOARDS=true
 sed 's/node = null/node = "pve1"/g' "$repo/terraform/platform.tf" > "$TF_DIR/platform.tf"
 "$repo/deploy/node.sh"
 tokens_gone
 jq -e '. == {management:9101,backup:9102}' "$workdir/platform.json"
-test ! -s "$workdir/guests.tsv"
+test ! -e "$workdir/guest-ssh-config"
 
 dashboard() { ssh -n -F "$workdir/platform/guest-ssh-config" "$@"; }
 test_services() {

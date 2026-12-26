@@ -19,10 +19,6 @@ resource "proxmox_virtual_environment_vm" "platform" {
 
   lifecycle {
     ignore_changes = [started]
-    precondition {
-      condition     = !contains(keys(var.guests), each.key)
-      error_message = "Keep platform names separate from workload VMs."
-    }
   }
 
   clone {

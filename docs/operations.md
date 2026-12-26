@@ -6,11 +6,11 @@ How the implemented pieces are set up and used. Status and evidence live in the
 ## One-time setup
 
 The `production` environment allows only `main`. Its one secret,
-`OP_SERVICE_ACCOUNT_TOKEN`, currently reads only the `skaria.cloud` vault. The deploy
-and restic passwords have been generated and their references verified. The
-[disposable live trial](https://github.com/Skarian/homelab/actions/runs/49210793683)
-passed through guest deployment, Drive restore and cleanup. The [second trial](https://github.com/Skarian/homelab/actions/runs/49433037461)
-also triggered a separate deployment job. Physical deployment remains untested.
+`OP_SERVICE_ACCOUNT_TOKEN`, needs read access to the lab vault. The
+[disposable timer rehearsal](https://github.com/Skarian/homelab/actions/runs/51859567818)
+restored an encrypted VM from Google Drive after replacing its host and PBS
+cache. This was a small test on virtual hardware. The physical lab also
+needs a separate recovery vault as described below.
 
 To copy the setup, use the item and field names below in your own vault. Set the domain in
 [`config/domain`](../config/domain). GitHub can override it with `LAB_DOMAIN`, and local commands with `DOMAIN`.
@@ -23,7 +23,8 @@ non-secret variables in the GitHub environment.
 | Trial tunnel | `trial-tunnel/password` | Connector token for a dedicated remotely managed tunnel. Proxy `trial.<domain>` to `<tunnel-id>.cfargotunnel.com`. Route only that hostname and path `^/$` to `http://127.0.0.1:8080`, then return `http_status:404` for everything else. |
 | Terraform | `terraform/access-key-id`, `terraform/secret-access-key` | Create a private R2 bucket named `homelab-state`. Use the S3 credentials of an R2 Object Read & Write token restricted to that bucket. |
 | Tailscale | `tailscale/client-id`, `tailscale/client-secret` | OAuth client with device read and key creation for both host tags. Federate `tag:ci` only for this repo's trusted workflow on main. Set `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE`. |
-| Google Drive | `backup/rclone-config` (full config with a `gdrive` remote), `restic-password/password` | Authorize rclone once. Keep a recovery copy of the restic password. |
+| Rehearsal Drive | `backup/rclone-config` | Use a `gdrive` remote for disposable trials only. Keep the production backup grant separate. |
+| VM backup server | `vm-backup/rclone-config` | Configure the dedicated project and scoped token described in [Encrypted VM backups](../platform/README.md#encrypted-vm-backups). |
 | Physical lab only | `github/actions-token`, `recovery/public-key`, `installer/otp`, `deploy-token/password` | Repo-scoped Actions write token, public LAN recovery key, installer one-time password and random deployment password. Keep the private key outside automation. |
 
 The [workflow](../.github/workflows/deploy.yml) resolves these references and
@@ -95,24 +96,33 @@ The 1Password step can read the whole lab vault. Only the connector receives
 the tunnel token. Rotate it if exposed. This test does not verify routing or
 admin isolation for real services.
 
-With the trial guest's daily timer stopped, the trial takes a Drive backup,
-then overwrites the database record and file. It saves verified enrollment to R2,
-stops the virtual Proxmox host and discards its disk. It clears the trial
-Worker records, restores them closed and checks that replaying the original
-install request is refused after reopening. The trial then publishes generation
-2 and boots the same installer on a blank disk with a new virtual NIC.
-The replacement must read the trial ID from SQLite and a file restored from
-Drive. The two later edits must be gone. The hosting job reports recovery time.
-The host waits for both a successful run and a verified enrollment record.
-This path does not exercise the physical Worker's long-lived dispatch credential.
+A disposable PBS gateway receives the test Drive credential on the parent
+runner. The QEMU host reaches it over pinned SSH. The timer backs up a running
+Debian VM with a database and marker file, reports the result to enrollment
+and stops. The trial changes both records, shuts down the guest, removes
+the first PBS and cache, saves enrollment to R2 and discards the first host.
+The trial restores enrollment closed, reopens it and checks that the old
+NIC cannot claim a new generation.
 
-The test removes its guest and Drive folder on success. Each runner cleans up
-its R2 exports and local VM on exit. A separate job removes the trial DNS record
-and Worker after the hosting job ends, even on failure. Rerunning cleanup covers
-all attempts of the same run. Both generations share the trial's own R2 state,
-removed after the final guest is destroyed. After interruption, inspect the run's
-`probe-…` Drive folder and `testing/probe-<run>-<attempt>/terraform.tfstate` in R2. The test
-shares provider permissions with production. Only run trusted code here.
+The second installer boots with a different NIC and a blank disk. A fresh
+PBS retrieves the encrypted VM and restores its original ID behind an
+isolated bridge. The owner login, machine ID, keys, SQLite integrity and
+saved contents must match. The two later edits must be absent. Only then
+can the callback compare the restored VM with the previous Terraform
+state. Both the interrupted apply and its resume require a no-change
+plan on the replacement. The test uses a temporary GitHub dispatch token.
+
+After the final destroy, the callback checks for empty state and removes
+`testing/lab-<run>-<attempt>/terraform.tfstate`. Every runner removes its
+R2 exports on exit. A fresh job removes trial DNS and the Worker, then
+checks that the state key and lock are absent. If the parent failed, it
+can remove only its own unlocked trial state. Inspect a remaining lock
+and the callback before intervening. The
+parent checks the owner marker, deletes only its own `homelab-pbs-…`
+Drive folder and verifies removal. If interrupted, inspect the logs
+for the exact folder and state key. Use **Backup rehearsal** with
+`retry_cleanup` and the completed parent run ID to retry Drive cleanup.
+These jobs can access real providers. Run only trusted main code.
 
 For the physical lab, open enrollment once after the initial Worker deployment.
 A new or restored store stays closed until you reconcile its records.
@@ -145,20 +155,20 @@ Automatic discovery and smallest-disk selection passed the
 on `664bada`, including Secure Boot. Live accounts have been tested with virtual hardware only.
 Tests use `enroll-test`; real machine names are chosen in Git.
 
-Declare it in [`hosts.json`](../hosts.json) and merge:
+Declare one new host in [`hosts.json`](../hosts.json) and merge the change.
 
 ```json
-{ "node01": { "generation": 1, "alias": "delphi" } }
+{ "node01": { "generation": 1, "alias": "studio" } }
 ```
 
 Keep `node01` permanent. To rename the machine for people, edit only `alias`
 and deploy. Use a unique lowercase DNS label. This changes the Tailscale name
-(`ssh root@delphi` with MagicDNS) and the Cloudflare CNAME
-(`delphi.skaria.cloud`). Removing the alias restores the node ID on Tailscale
+(`ssh root@studio` with MagicDNS) and the Cloudflare CNAME
+(`studio.skaria.cloud`). Removing the alias restores the node ID on Tailscale
 and removes the managed CNAME. Allow for DNS caching. Use the permanent
 `node01.skaria.cloud` for Proxmox HTTPS, certificates and recovery records.
 The status page shows the requested alias alongside the ID.
-Reserve `enroll`, `home` and `backup` for enrollment, management and backups.
+Reserve `enroll`, `home`, `management` and `backup` for enrollment, management and backups.
 An address record must carry its full name as the Cloudflare comment before
 Deploy can update it. Review any existing record before marking it as managed.
 Aliases use `homelab-<node>` and must point at the permanent node name.
@@ -177,7 +187,7 @@ single-target change skips this selection.
 Deploy checks SSH and HTTPS on every selected host before a multi-host
 rollout. If the designated host is unavailable, fix that host and rerun
 Deploy. A failed deployment stops the remaining hosts. The Actions summary
-shows the order and results. A probe move must stop its old writer first.
+shows the order and results.
 
 Adding another host does not move a VM. Superseded enrollment records stay
 available for recovery.
@@ -216,11 +226,6 @@ and gives no credit for pending deletes. For a first clone it reserves
 plan and fresh measurements remain authoritative, including on a manual
 reconciliation. The PR supplies its own resource requests. Approval reflects
 the measurements and base at review time only, and reserves no capacity.
-
-For the first installation of the sample app with **no previous data**, add
-`"initialize_backup": true` beside `"generation": 1` on its host. This permits
-creating a new repository only until the first verified deployment. An existing
-repository still stops initialization. Omit the flag for restores and moves.
 
 - Keep enrolled names in Git and add exactly one new name at a time. The next new
   machine confirmed at the console claims that name. The installer reports its NIC MACs;
@@ -300,18 +305,32 @@ open `https://home.<domain>` or `https://backup.<domain>`. Personal services
 own their own routes outside these names.
 
 Declare VMs in `terraform/hosts/<node>.tf`. Each file shares the Terraform
-settings and state of its own node. Leave `guests` empty in that node's
-inventory entry. Configure owner access in the VM itself. A native VM
-receives no temporary CI login, application playbook or scheduled Compose
-backup. Supply your public SSH key in the VM's cloud-init configuration.
-The test fixture's `owner_key` variable is provided only by the test.
+settings and state of its own node. Keep VM settings out of the enrollment
+inventory. Configure owner SSH in cloud-init with the public key in your
+host file. A workload receives no temporary CI login. Run any containers,
+manage their data paths and publish their routes inside the workload.
+The lab protects the whole VM through [the backup timer](../backups/vm/README.md).
 
-Only switch hosts without managed apps. Hand over any workloads and verify
-replacement backups before retiring their legacy configuration in a separate
-deployment. Install and test an independent login before the move.
-Match its current settings and move its address with a Terraform `moved`
-block. The migration plan must change no VM. Make any edits afterward.
-See the [disposable migration](../tests/proxmox/guests.tf).
+For an existing deployment, use its current release to hand off managed
+applications first. Verify a replacement backup and an independent login.
+Retire the old app and backup settings in a separate deployment. The new
+release rejects legacy `guests` and `initialize_backup` entries, old backup
+requirements and Terraform outputs that still describe managed apps.
+Remove even an empty `guests` object. Check the authenticated `/hosts` result
+for each declared host and the prior Terraform outputs before upgrading.
+If a legacy backup requirement remains, use the prior release to complete
+the handoff and a verified deployment before retrying. Retired entries
+stay in the ledger to protect previously enrolled network cards.
+
+Preserve existing resource addresses or move them with a Terraform
+`moved` block. Keep the same host backend. Require a plan with no VM
+changes before editing size or hardware. See the [disposable address
+move](../tests/proxmox/connected.sh) and [VM declarations](../tests/proxmox/guests.tf).
+The fixture demonstrates the address change and supplies a temporary key
+and CPU model. For the first move, match your existing VM resource exactly.
+Use `git show 183eca61e3f1625b9903ed92940040ef785e40c1:terraform/main.tf`
+to inspect the old Debian resource, including clone, disks, CPU, cloud-init
+and startup settings. A different disk layout or owner key is a separate change.
 
 For an ordinary VM, set `started = true` at creation and use
 `lifecycle { ignore_changes = [started] }`. A manual stop then survives a
@@ -358,105 +377,11 @@ The device itself does not move with a disk backup. Recheck the destination
 before booting a restored VM. Leave passthrough disconnected during isolated
 recovery. Test actual hotplug, reset and driver behavior on approved hardware.
 
-Pushes that only change host VM files or service directories can reuse the
+Pushes that only change host VM files can reuse the
 running Worker and skip verified hosts unaffected since their last deployment.
 After rotating credentials or changing external settings, use **Actions >
 Deploy > Run workflow** on `main` with default inputs to republish the Worker
 and reconcile all enrolled hosts.
-
-### Legacy application guests
-
-These use `guests` under each host in `hosts.json`. Keep guest keys stable for
-Terraform, runner SSH, IP lookup and backups. Edit only the guest's `alias`
-to change its Proxmox name. Cloud-init may update the guest hostname on reboot.
-Use the stable key in deployment scripts. VM aliases do not create DNS records.
-The example below uses the rehearsal services in [tests/services](../tests/services).
-To run either sample outside a rehearsal, copy its directory into `config/services`
-before declaring it. Only one host can own the probe and its Drive repository.
-
-```json
-{
-  "worker1": {
-    "generation": 1,
-    "guests": {
-      "probe": { "app": "probe" },
-      "sandbox": { "cores": 1, "memory_mb": 1024 }
-    }
-  },
-  "worker2": {
-    "generation": 1,
-    "guests": {
-      "web": {
-        "alias": "athens", "app": "web",
-        "data_disk": { "datastore": "local-lvm", "size_gb": 10 }
-      }
-    }
-  }
-}
-```
-
-Omit `app` for a plain Debian VM. Set `datastore` for its OS disk. On a new
-plain or Compose VM, optionally set `data_disk` to mount a separate disk at
-`/srv`. Pick its datastore independently. Keep that declaration unchanged.
-To migrate, stop the stack, back up, restore on a fresh VM and verify before
-deleting the original. Both disks belong to the VM and are deleted with it.
-The mount is required at boot so a missing disk cannot silently redirect writes
-to the OS disk. Restore the attachment before restarting the guest.
-The probe keeps its own backup and restore path under `/var/lib`.
-Native services use `config/services/<app>/app.yml`. Compose services use
-`config/services/<app>/compose.yml`, one stack per VM with a health check on each service.
-The web example serves files from `/srv/homelab/web` on guest loopback.
-Copy any existing named volume there before upgrading this example.
-
-In Deploy, choose `compose_backup=initialize` once for a new Drive repository.
-Enabled labs back up `/srv/homelab` daily at 04:17 UTC or with `compose_backup=backup`.
-Running containers stop during capture. Allow runner space for one archive.
-Snapshots are retained until manually removed. To restore before adding `app`,
-use a fresh guest with the same ID, the runner SSH config, rclone and Restic credentials,
-and `RESTIC_REPOSITORY=rclone:gdrive:homelab/compose HOMELAB_NODE=<source-node> bash backups/compose-data.sh restore web`.
-
-## Moving the probe
-
-Keep the sample in `config/services/probe` on both sides of the move.
-Enroll the destination first. In one PR, change the source
-probe's `app` to `probe-stopped` and declare `"probe": {"app": "probe"}` under
-the destination's `guests`. Leave `initialize_backup` off on the destination.
-The source stops its service and timer and takes a final backup. It keeps
-the VM and moves the old data aside to `/var/lib/homelab-probe.retired-<timestamp>`.
-These copies use disk space until removed manually. If the source fails,
-the destination waits.
-
-For an admin check over Tailscale, run
-`ssh root@app.probe.skaria.cloud 'curl -fsS "http://$(homelab-ip probe):8080/"'`.
-The node asks the guest agent for its current IPv4 address on each check.
-DNS switches after the whole destination deploy passes, including the HTTP check.
-Allow for downtime during setup and DNS propagation. The record TTL is 60 seconds.
-The [live rehearsal](https://github.com/Skarian/homelab/actions/runs/49771413873)
-took 16 min 28 s from the stop command to the first verified read. Verify the new SSH key
-against the destination's enrollment record. A changed guest lease still
-requires refreshing any IP-based firewall rules and runner SSH config.
-Retiring the last writer leaves the DNS record pointing at its former host.
-
-To roll back, swap the two app values in another PR. The returning host
-restores from Drive, including writes accepted on the destination. If the
-destination never restored a database, stopping it skips the final backup.
-Do not manually start either service.
-An unreachable source blocks the move. The tested disaster recovery path
-is to reinstall the same host at a new generation and restore from Drive.
-
-## Two-host rehearsal
-
-In **Actions → Proxmox integration → Run workflow**, select **move** to run
-the probe transfer instead of the Compose test. The runner creates two
-independent Proxmox installations. It withholds the test backup password
-and checks that a failed final backup leaves the source data intact with
-the writer and timer disabled. It restores the password, retries the backup
-and sends the repository without its data packs. The
-target must fail to restore and stay offline before the source restarts.
-The trial writes a new record, stops the source again and repeats the transfer
-with all files. It then moves back after a new write on the destination.
-Each node checks its own guest. The [live move](https://github.com/Skarian/homelab/actions/runs/49771413873)
-also checked DNS cutover. Unexpected host loss is a separate recovery test.
 
 ## Additional storage
 
@@ -465,9 +390,11 @@ error leaves the disk alone. Large scans can take hours. Blank drives extend the
 host's `homelab` LVM group. Its `guests` thin pool uses 90% of the group. The
 remaining extents provide space for metadata and repairs. The OS disk stays separate.
 
-Set `datastore_id = "homelab"` in a native Terraform disk block to use the pool.
-Legacy guest declarations use `datastore: homelab`. Increasing
-that disk's size can use space from several drives. The guest sees one disk.
+To use the pool, set `datastore_id = "homelab"` in the clone, disk and
+cloud-init blocks. Enlarge the existing disk in Terraform. Extend the
+partition and filesystem inside the VM if the OS does not grow them at
+boot. The [disposable test](../tests/proxmox/connected.sh) exercises this
+on a Debian VM with an ext4 root. Check the size before and after.
 Check the filesystem size after growing it. A lost member can cost the whole
 pool. Restore from an independent backup before resuming service.
 
@@ -484,7 +411,7 @@ confirmed OS disk, including any guests on its local storage.
 ## Watching progress
 
 Follow **Publish enrollment and deploy** in Actions. The summary shows UTC stages
-through DNS, Proxmox, Terraform, guest access, service checks, backup, restore and
+through DNS, Proxmox, Terraform, platform checks, backup, restore and
 cleanup. Use the first failed stage and exit code even if recovery also failed.
 
 The authenticated Worker `/hosts` response shows the last contact, current phase
@@ -494,7 +421,7 @@ and `/var/lib/homelab-enroll/installer.err`. Without a network the host cannot r
 
 Live trials save the first observed error per phase and exit code in private R2
 under `homelab-recovery/diagnostics/<run-id>-<attempt>/`. On failure the runner
-also tries to save the latest enrollment status, node inventory and guest service
+also tries to save the latest enrollment status, node inventory and enrollment
 journals there. These files survive trial cleanup. Delete them after diagnosis.
 A hard stop can prevent final collection. If the entire workflow stops,
 run `bash tests/live/cleanup.sh RUN_ID-ATTEMPT` with the same Cloudflare
@@ -514,11 +441,11 @@ Compare the requested commit with the last verified commit and follow the
 Actions link for detailed logs. A hard stop can leave the last stage on screen.
 Verification describes the last deployment check, not continuous health.
 
-The daily backup job reports its result directly to the Worker. A failure keeps
-the last successful time visible. After 48 hours without a report, the page
-shows the backup as overdue and flags any prior failure. Check `journalctl -u homelab-backup` on
-the guest to distinguish a backup failure from a lost report. The guest token
-can report only for that host and install generation.
+The nightly VM backup job reports directly to the Worker. A failure keeps
+the last successful time visible. After 30 hours without a success, the page
+shows the backup as overdue and flags any prior failure. Check
+`journalctl -u homelab-vm-backup` on the Proxmox host to distinguish a
+backup failure from a lost report. The token covers one host and generation.
 
 ## Recovery
 
@@ -549,7 +476,7 @@ can report only for that host and install generation.
   VMs, then use `state push <snapshot>` and inspect the plan before resuming.
   Rewinding the serial requires an intentional `-force`. Restoring state does
   not restore disks or undo completed Proxmox operations.
-- **Application data:** a fresh guest restores the latest `probe` snapshot before
-  starting the app. A wrong path, unreadable repository or missing snapshot stops
-  recovery. Check the repository and password before retrying. The snapshot covers
-  SQLite and `/var/lib/homelab-probe/files`.
+- **Whole VM recovery** requires a verified encrypted point and its matching
+  key. Follow [the PBS recovery steps](../platform/README.md#encrypted-vm-backups).
+  Fence the old writer and boot the recovered VM without an uplink.
+  Verify its data, identity and Terraform plan before restoring traffic.

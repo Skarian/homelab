@@ -6,10 +6,18 @@ on:
       - .github/workflows/backup-test.yml
       - backups/vm/**
       - tests/backup/**
+      - tests/live/backup.sh
+      - tests/live/delphi.tf
+      - tests/check-resume.sh
       - images/debian/**
       - images/prepare-template.sh
       - tests/proxmox/cluster.yml
       - deploy/requirements.txt
+      - deploy/node.sh
+      - terraform/main.tf
+      - terraform/provider.tf
+      - terraform/versions.tf
+      - terraform/.terraform.lock.hcl
       - proxmox/storage.sh
       - proxmox/ansible.cfg
   workflow_dispatch:
@@ -41,7 +49,7 @@ jobs:
       - name: Check backup coverage and rehearsal scripts
         run: |
           python3 -B tests/backup/coverage.py
-          for file in tests/backup/*.sh; do bash -n "$file"; done
+          for file in tests/backup/*.sh tests/live/*.sh; do bash -n "$file"; done
       - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
       - name: Back up and recover with networking disabled
         run: bash tests/backup/run.sh
@@ -49,7 +57,7 @@ jobs:
         uses: ./tests/backup/pve
       - name: Boot the selected encrypted restore on another isolated node
         if: env.NATIVE == 'true'
-        timeout-minutes: 70
+        timeout-minutes: 105
         run: bash tests/backup/run.sh local vm
       - name: Remove disposable Proxmox nodes
         if: always() && env.NATIVE == 'true'
@@ -82,8 +90,10 @@ jobs:
           [[ $PREVIOUS =~ ^[1-9][0-9]*$ ]]
           path=repos/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS
           attempt=$(gh api "$path" | jq -er 'select(.status=="completed" and .event=="workflow_dispatch" and
-            .head_branch=="main" and .path==".github/workflows/backup-test.yml") | .run_attempt')
-          job=$(gh api "$path/attempts/$attempt/jobs" | jq -er '.jobs[] | select(.name=="drive") | .id')
+            .head_branch=="main" and (.path==".github/workflows/backup-test.yml" or .path==".github/workflows/deploy.yml")) | .run_attempt')
+          job=$(gh api "$path/attempts/$attempt/jobs" | jq -er '
+            [.jobs[] | select(.name=="drive" or any(.steps[]?; .name=="Read the rehearsal Drive grant on the parent runner only" and .conclusion=="success")) | .id] |
+            if length==1 then first else error("No single rehearsal job") end')
           echo "Verified completed rehearsal $PREVIOUS attempt $attempt, Drive job $job"
           # Raw build logs can contain terminal escape sequences. Read only the path records.
           prefix=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
@@ -112,7 +122,7 @@ jobs:
         if: env.NATIVE == 'true'
         env:
           RCLONE_DRIVE_CONFIG: ${{ steps.drive.outputs.RCLONE_DRIVE_CONFIG }}
-        timeout-minutes: 115
+        timeout-minutes: 150
         run: bash tests/backup/run.sh drive vm
       - name: Remove the previous rehearsal's marked directory
         if: inputs.retry_cleanup

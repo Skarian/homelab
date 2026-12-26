@@ -2,9 +2,14 @@ variable "owner_key" {
   type = string
 }
 
-moved {
-  from = proxmox_virtual_environment_vm.debian["delphi"]
-  to   = proxmox_virtual_environment_vm.workload["delphi"]
+variable "disk_size" {
+  type    = number
+  default = 20
+}
+
+variable "memory_mb" {
+  type    = number
+  default = 1024
 }
 
 resource "proxmox_virtual_environment_vm" "workload" {
@@ -21,8 +26,9 @@ resource "proxmox_virtual_environment_vm" "workload" {
   }
 
   clone {
-    node_name = each.key == "ubuntu" ? null : var.node_name
-    vm_id     = var.template_vm_id
+    node_name    = each.key == "ubuntu" ? null : var.node_name
+    vm_id        = var.template_vm_id
+    datastore_id = each.key == "experiments" ? "homelab" : var.vm_datastore_id
   }
 
   agent {
@@ -39,20 +45,21 @@ resource "proxmox_virtual_environment_vm" "workload" {
   }
 
   memory {
-    dedicated = 1024
+    dedicated = var.memory_mb
   }
 
   disk {
     interface    = "scsi0"
-    datastore_id = var.vm_datastore_id
-    size         = 20
+    datastore_id = each.key == "experiments" ? "homelab" : var.vm_datastore_id
+    size         = each.key == "experiments" || each.key == "oversize" ? var.disk_size : 20
     discard      = "on"
   }
 
   network_device {
-    bridge  = var.bridge
-    model   = "virtio"
-    enabled = true
+    bridge   = var.bridge
+    model    = "virtio"
+    enabled  = true
+    firewall = each.key == "experiments"
   }
 
   dynamic "network_device" {
@@ -73,7 +80,7 @@ resource "proxmox_virtual_environment_vm" "workload" {
   }
 
   initialization {
-    datastore_id = var.vm_datastore_id
+    datastore_id = each.key == "experiments" ? "homelab" : var.vm_datastore_id
     ip_config {
       ipv4 {
         address = "dhcp"
@@ -84,7 +91,7 @@ resource "proxmox_virtual_environment_vm" "workload" {
       for_each = each.key == "ubuntu" ? [] : [each.key]
       content {
         username = "debian"
-        keys     = each.key == "delphi" ? null : [var.owner_key]
+        keys     = [var.owner_key]
       }
     }
   }

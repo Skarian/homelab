@@ -53,6 +53,9 @@ check_move() {
 check_move '.'
 if message=$(check_move '.output_changes.guests = {before:{web:{app:"site"}}, after:{}}' 2>&1); then exit 1; fi
 grep -Fq 'Hand off managed applications' <<< "$message"
+if message=$(jq '.prior_state.values.outputs.guests.value = {web:{app:"site"}}' <<< "$plan" |
+    jq -e --arg allowed '' -f deploy/validate-plan.jq 2>&1); then exit 1; fi
+grep -Fq 'Hand off managed applications' <<< "$message"
 for change in '.resource_changes[0].change.actions = ["update"]' \
               '.resource_changes[0].change.actions = ["delete","create"]' \
               '.resource_changes += [.resource_changes[0] | del(.previous_address) | .address = "vm.new" | .change.actions = ["create"]]'; do

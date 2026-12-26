@@ -17,7 +17,7 @@ const report = async (body, generation = 1) => {
   return call('POST', 'report/first', key, body)
 }
 const backup = async result => {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(admin + ':backup:first:1'))
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(admin + ':vm-backup:first:1'))
   const token = new Uint8Array(hash).toHex()
   const response = await exports.default.fetch('https://lab.test/backup/first', {
     method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: result,
@@ -91,7 +91,7 @@ test('missed host reports, actual backup time and a six-month GitHub gap', async
   await toggle(true)
   await session(store => {
     const when = new Date(now - 29 * hour).toISOString()
-    store.kv.put('host:first', { generation: 1, state: 'verified', backup: { at: when, lastSuccess: when } })
+    store.kv.put('host:first', { generation: 1, state: 'verified', backup: { kind: 'vm', at: when, lastSuccess: when } })
   })
   await report(normal)
   expect(await deliver(now)).toEqual([])
@@ -142,6 +142,7 @@ test('only a successful maintenance review clears an overdue incident', async ()
 })
 
 test('failure messages link to the run and health events do not leak enrollment details', async () => {
+  await call('POST', 'verified/first', admin, { commit: 'c1', backups: 'vm' })
   await toggle(true)
   await backup('exit-code')
   await report({ ...normal, storage: 93, security: 2, diskErrors: 1, failed: false, lastBackup: Date.now() })
@@ -163,7 +164,7 @@ test('a failed backup stays overdue despite heartbeats or repeated failures', as
   await toggle(true)
   const old = new Date(Date.now() - 32 * 3600_000).toISOString()
   await session(store => store.kv.put('host:first', {
-    state: 'verified', generation: 1, backup: { at: old, lastSuccess: old },
+    state: 'verified', generation: 1, backup: { kind: 'vm', at: old, lastSuccess: old },
   }))
   await backup('failure')
   await backup('failure')

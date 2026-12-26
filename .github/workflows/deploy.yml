@@ -1,8 +1,6 @@
 name: Deploy
 
 on:
-  schedule:
-    - cron: '17 4 * * *'
   push:
     branches: [main]
     paths-ignore: ["**/*.md"]
@@ -13,11 +11,6 @@ on:
         type: choice
         options: [verify, initialize, recover-fenced]
         default: verify
-      compose_backup:
-        description: Back up Compose files or initialize their Drive repository once
-        type: choice
-        options: [disabled, backup, initialize]
-        default: disabled
       live_test:
         description: Boot a disposable Proxmox host against real providers
         type: boolean
@@ -39,45 +32,12 @@ concurrency:
   queue: max
 
 jobs:
-  compose-backup:
-    if: github.ref == 'refs/heads/main' && vars.LAB_ENABLED == 'true' && !inputs.live_test && !inputs.trial && (github.event_name == 'schedule' || inputs.compose_backup == 'backup' || inputs.compose_backup == 'initialize')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    environment: production
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
-      DOMAIN: ${{ vars.LAB_DOMAIN }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y restic rclone
-      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
-        with:
-          oauth-client-id: ${{ vars.TAILSCALE_FEDERATED_CLIENT_ID }}
-          audience: ${{ vars.TAILSCALE_FEDERATED_AUDIENCE }}
-          tags: tag:ci
-      - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
-        with:
-          export-env: true
-        env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
-          RCLONE_DRIVE_CONFIG: op://${{ env.VAULT }}/backup/rclone-config
-          RESTIC_PASSWORD: op://${{ env.VAULT }}/restic-password/password
-      - run: bash backups/compose.sh "$MODE"
-        env:
-          MODE: ${{ inputs.compose_backup }}
-
   deploy:
     strategy:
       max-parallel: 1
       matrix:
         pass: ${{ fromJSON(inputs.trial && '["interrupt","resume"]' || '["deploy"]') }}
-    if: github.ref == 'refs/heads/main' && github.event_name != 'schedule' && (!inputs.compose_backup || inputs.compose_backup == 'disabled') && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
+    if: github.ref == 'refs/heads/main' && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
     runs-on: ubuntu-24.04
     environment: production
     env:
@@ -115,7 +75,6 @@ jobs:
           terraform_wrapper: false
 
       - name: Install Ansible
-        if: ${{ !inputs.live_test }}
         run: |
           python3 -m venv "$RUNNER_TEMP/ansible"
           "$RUNNER_TEMP/ansible/bin/pip" install -r deploy/requirements.txt
@@ -128,10 +87,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 ovmf acl
-
-      - name: Install Compose backup tools on the trial runner
-        if: inputs.trial && matrix.pass == 'resume'
-        run: sudo apt-get update -qq && sudo apt-get install -y restic rclone
+          docker build -t homelab-pbs-trial:4.2.16 tests/backup
 
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         if: ${{ !inputs.live_test }}
@@ -167,8 +123,16 @@ jobs:
           AWS_SECRET_ACCESS_KEY: op://${{ env.VAULT }}/terraform/secret-access-key
           TAILSCALE_CLIENT_ID: op://${{ env.VAULT }}/tailscale/client-id
           TAILSCALE_CLIENT_SECRET: op://${{ env.VAULT }}/tailscale/client-secret
-          RCLONE_DRIVE_CONFIG: op://${{ env.VAULT }}/backup/rclone-config
-          RESTIC_PASSWORD: op://${{ env.VAULT }}/restic-password/password
+
+      - name: Read the rehearsal Drive grant on the parent runner only
+        if: inputs.live_test
+        id: trial_drive
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          DRIVE: op://${{ env.VAULT }}/backup/rclone-config
 
       - name: Read physical lab credentials
         if: ${{ !inputs.live_test && !inputs.trial }}
@@ -194,6 +158,7 @@ jobs:
       - name: Publish enrollment and deploy
         id: hosts
         env:
+          RCLONE_DRIVE_CONFIG: ${{ steps.trial_drive.outputs.DRIVE }}
           LAB_SSO: ${{ vars.LAB_SSO }}
           LAB_DASHBOARDS: ${{ vars.LAB_DASHBOARDS }}
           LAB_PLATFORM: ${{ vars.LAB_PLATFORM }}
@@ -203,7 +168,14 @@ jobs:
           PUSH_BASE: ${{ github.event.before }}
           TRIAL_PASS: ${{ matrix.pass }}
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
+        timeout-minutes: ${{ inputs.live_test && 245 || 355 }}
         run: bash deploy/run.sh
+      - name: Stop the rehearsal gateway and verify removal of its marked Drive data
+        if: always() && inputs.live_test && env.PBS_TRIAL != ''
+        env:
+          RCLONE_DRIVE_CONFIG: ${{ steps.trial_drive.outputs.DRIVE }}
+        timeout-minutes: 30
+        run: bash tests/backup/run.sh clean
       - name: Read credentials for private dashboard access
         if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work && vars.LAB_DASHBOARDS == 'true' }}
         id: private
@@ -375,3 +347,22 @@ jobs:
             bash tests/live/cleanup.sh "$GITHUB_RUN_ID-$attempt" || status=1
           done
           exit "$status"
+      - name: Load the state credential for the final trial check
+        if: always()
+        id: trial_state
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          ACCESS: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/terraform/access-key-id
+          SECRET: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/terraform/secret-access-key
+      - name: Verify trial state removal after the parent runner has stopped
+        if: always() && steps.trial_state.outcome == 'success'
+        env:
+          LIVE_TEST: '1'
+          PARENT_RESULT: ${{ needs.deploy.result }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ steps.trial_state.outputs.ACCESS }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.trial_state.outputs.SECRET }}
+        run: bash tests/live/state.sh

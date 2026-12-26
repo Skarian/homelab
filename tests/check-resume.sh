@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ssh -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" pvesh get /cluster/resources --type vm --output-format json |
-  jq -e --argjson guests "$(terraform output -json guests)" '
-    . as $vms | all($guests | to_entries[]; . as $g |
-      [$vms[] | select(.name == ($g.value.name // $g.key)) | .vmid] == [($g.value.id | tonumber)])'
-jq -e 'all((.resource_changes // [])[] | select(.type == "proxmox_virtual_environment_vm");
-  .change.actions == ["no-op"])' "$HOMELAB_WORKDIR/plan.json"
+# The replacement must adopt the original VM in the original backend. Do not
+# accept an empty plan or a refresh that intends to recreate it.
+jq -e '
+  [.resource_changes[]? | select(.mode=="managed")] |
+  length==1 and (.[0] |
+    .address=="proxmox_virtual_environment_vm.delphi" and .change.actions==["no-op"] and
+    .change.after.vm_id==302 and .change.after.name=="delphi")
+' "$HOMELAB_WORKDIR/plan.json"
+ssh -n -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" pvesh get /cluster/resources --type vm --output-format json |
+  jq -e '[.[] | select(.template != 1) | [.vmid,.name,.status]] == [[302,"delphi","running"]]'

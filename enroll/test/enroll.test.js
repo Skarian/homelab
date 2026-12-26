@@ -409,8 +409,8 @@ test('only a whole-VM report can satisfy the VM deadline and redeploy preserves 
       method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: result,
     })
   }
-  await verify(true)
-  expect((await report('backup', 'success')).status).toBe(200)
+  expect((await verify(true)).status).toBe(400)
+  expect((await report('backup', 'success')).status).toBe(401)
   await verify('vm')
   expect(await statusPage()).toContain('Backup Pending')
   expect((await report('backup', 'success')).status).toBe(401)
@@ -427,9 +427,9 @@ test('daily backup reports are scoped to one installation and preserve the last 
   const nonce = nonceOf(await (await claim()).text())
   await keys(nonce)
   await call('POST', '/enroll/joined', nonce, { node_id: 'n1' })
-  await deploy('POST', '/verified/enroll-test', { commit: 'c1', backups: true })
+  await deploy('POST', '/verified/enroll-test', { commit: 'c1', backups: 'vm' })
   expect(await statusPage()).toContain('Backup Pending')
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(env.DEPLOY_TOKEN + ':backup:enroll-test:1'))
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(env.DEPLOY_TOKEN + ':vm-backup:enroll-test:1'))
   const token = new Uint8Array(digest).toHex()
   const report = result => exports.default.fetch('https://enroll.test/backup/enroll-test', {
     method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: result,

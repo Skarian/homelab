@@ -5,4 +5,5 @@
 *.timer text eol=lf
 images/*/template.yml text eol=lf
 *.jq text eol=lf
+*.tf text eol=lf
 config/domain text eol=lf

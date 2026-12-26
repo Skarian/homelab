@@ -1,35 +1,28 @@
 # Connected Proxmox test
 
-[`integration.yml`](../../.github/workflows/integration.yml) runs on pull requests
-that change deployment code (not documentation). It uses one disposable Proxmox 9.2-1
-node from Proxbase v0.4.2 on a standard GitHub runner, Terraform 1.14.0, and bpg
-provider 0.91.0. It needs no repository secrets and never reaches the lab.
+The [integration workflow](../../.github/workflows/integration.yml) boots a
+disposable Proxbase host with three 12 GiB data drives and local Terraform
+state. It uses the real deployment entry point with temporary API tokens.
+The owner keys are generated for the test. No live provider access is needed.
 
-1. Trust comes from the fixture: Proxbase pins the node's SSH host key during its own
-   install and exports the node CA. A different host key is rejected.
-2. [`deploy/node.sh`](../../deploy/node.sh) configures host storage and permissions,
-   requests a per-run API token, checks the Terraform plan for unapproved deletions,
-   prepares requested templates and applies the plan. The sample app (v1 writes a SQLite record
-   over HTTP) runs in a legacy guest. The guest's host key comes from the guest agent through the verified
-   node, and Ansible uses an expiring per-run key installed the same way.
-3. Terraform rejects the API certificate when the CA is untrusted and when the
-   endpoint name is not in the certificate.
-4. A second deployment must report no host or Terraform changes; app v2 reads the
-   same record after its restart.
-5. Replace the probe VM and restore its database and file from a test backup.
-6. On PRs, rename a Compose VM, reject disk detachment and restore its files
-   onto a replacement with a separate `/srv` disk. Remove the alias and restart
-   the host. Check guest auto-start, the original replacement SSH key, the
-   data mount, both apps' data and the web VM's firewall.
-   Proxbase resets DHCP on restart. The test uses the node's `homelab-ip`
-   helper to refresh runner SSH and the firewall's HTTP destination.
-   The probe check looks up its address on every request.
-   Factory pin updates and manual workloads runs cache Qwen before reboot,
-   then run Pi once the firewall checks pass. Pin updates also reload the
-   base commit's image and repeat both checks behind the firewall. Each
-   load must point the Factory tag at the image ID in the verified archive.
-   A manual run with `move` instead tests a round trip between independent hosts.
-7. Terraform destroys the guests. The test checks that no API token remains.
+1. Reject a false SSH key and a VM larger than the available memory and
+   storage. Check that refusal leaves no new template or VM.
+2. Create Delphi, record its boot ID, configuration, SSH keys and owner
+   marker, then change only its Terraform address. Reject an untrusted CA
+   and a certificate for the wrong host.
+3. Compare native Proxmox capacity with Terraform inventory, including
+   a stopped VM. Check which hardware reads and writes the auditor can make.
+4. Add experiments on the thin pool with a disconnected second NIC. Grow
+   the only disk from 20 to 24 GiB and extend the root filesystem. Verify
+   a rejected shrink to 20 GiB leaves 24 GiB and the project marker intact.
+   Compare Delphi with the untouched baseline.
+5. Confirm a manual stop survives an apply. Reboot the host, verify both
+   owner logins, then check that experiments cannot connect to hypervisor
+   management or peer SSH. Destroy the VMs and check that the tokens are gone.
+6. For image and provisioning changes, boot pinned Ubuntu with a separate
+   owner account and verify cloud-init and SSH.
 
-Failed runs print the guest boot console and Proxmox diagnostics. There are no custom
-boot deadlines or step timeouts; GitHub's job limit applies.
+The [platform job](../../.github/workflows/platform.yml) uses the same
+harness on a fresh node for PDM and PBS. See [backup recovery](../../backups/vm/README.md)
+for the two-host rehearsal and [the live test](../../docs/operations.md#live-test)
+for the full installer and enrollment path.

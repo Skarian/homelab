@@ -50,7 +50,7 @@ read_api nodes/pve1/hardware/pci | jq -e 'length > 0'
 read_api nodes/pve1/disks/list | jq -e 'length > 0'
 read_api nodes/pve1/network | jq -e 'any(.[]; .iface == "vmbr0")'
 read_api 'cluster/resources?type=vm' > guests.json
-id=$(jq -er '.[] | select(.name == "probe").vmid' guests.json)
+id=$(jq -er '.[] | select(.name == "delphi").vmid' guests.json)
 read_api "nodes/pve1/qemu/$id/config" > running.json
 jq -e --slurpfile node node.json --slurpfile stores stores.json --arg id "$id" '
   .cpus == $node[0].cpuinfo.cpus and .memory == $node[0].memory.total and
@@ -58,7 +58,7 @@ jq -e --slurpfile node node.json --slurpfile stores stores.json --arg id "$id" '
   .guests[$id] == "running" and .guests["8800"] == "stopped"' inventory.json
 jq -e '(.memory | tonumber) == 256 and ((.cores | tonumber) * (.sockets | tonumber)) == 2 and (.scsi0 | contains("size=1G"))' stopped.json
 jq -e --slurpfile config running.json '
-  [.resource_changes[] | select(.type == "proxmox_virtual_environment_vm" and .index == "probe") | .change.after] |
+  [.resource_changes[] | select(.type == "proxmox_virtual_environment_vm" and .index == "delphi") | .change.after] |
   length == 1 and (.[0] |
     .memory[0].dedicated == ($config[0].memory | tonumber) and .cpu[0].cores == ($config[0].cores | tonumber) and
     (.disk[0].size as $size | $config[0].scsi0 | contains("size=\($size)G")))' "$workdir/plan.json"

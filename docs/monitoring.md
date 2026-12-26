@@ -26,8 +26,9 @@ and security update counts. Stale or absent package lists give null counts.
 No packages are installed by this check. An unknown package count raises an
 incident until a current result arrives. A host report cannot mark a backup
 successful. The status page and the monitor both use the separate authenticated
-backup callback. The current probe sends it on every run. Backup alerts cover
-only jobs connected to this callback. An error preserves the previous success.
+backup callback. The host sends a result for the complete VM backup pass.
+An error preserves the previous success. A missing success for 30 hours
+triggers an overdue alert on hosts with a backup requirement.
 
 Email starts muted. Use the operations credential only on the private client.
 From the repository root with `OPERATIONS_TOKEN` loaded, inspect alerts and

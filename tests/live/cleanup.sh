@@ -19,13 +19,12 @@ remove() {
 }
 zone=zones/$CLOUDFLARE_ZONE_ID/dns_records
 status=0
-for name in probe-$1.$DOMAIN app.probe-$1.$DOMAIN; do
-  echo "Checking trial DNS for $name"
-  if records=$(api "$zone?type=A&name=$name" -f); then
-    if ids=$(jq -r --arg name "$name" '.result[] | select(.name == $name and .comment == $name) | .id' <<<"$records"); then
-      for id in $ids; do remove "$zone/$id" "$name" || status=1; done
-    else status=1; fi
+name=lab-$1.$DOMAIN
+echo "Checking trial DNS for $name"
+if records=$(api "$zone?type=A&name=$name" -f); then
+  if ids=$(jq -r --arg name "$name" '.result[] | select(.name == $name and .comment == $name) | .id' <<<"$records"); then
+    for id in $ids; do remove "$zone/$id" "$name" || status=1; done
   else status=1; fi
-done
+else status=1; fi
 remove "accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$worker" "$worker" || status=1
 exit "$status"

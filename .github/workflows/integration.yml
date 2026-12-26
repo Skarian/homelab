@@ -4,45 +4,25 @@ on:
   pull_request:
     paths:
       - .github/workflows/integration.yml
-      - config/services/**
       - proxmox/**
-      - backups/**
-      - deploy/**
-      - guests/**
+      - deploy/node.sh
+      - deploy/progress.sh
+      - deploy/requirements.txt
+      - deploy/validate-plan.jq
+      - deploy/capacity.py
+      - deploy/devices.py
       - images/**
-      - tests/**
+      - tests/host-reports.py
+      - tests/proxmox/**
       - terraform/**
-      - "!backups/compose.sh"
-      - "!backups/vm/**"
-      - "!deploy/commission.py"
-      - "!deploy/dashboards.py"
-      - "!deploy/dashboard-dns.sh"
-      - "!deploy/dns.sh"
-      - "!deploy/recovery.py"
-      - "!tests/commission.py"
-      - "!tests/dashboards.py"
-      - "!tests/recovery.py"
       - "!tests/proxmox/commission.sh"
       - "!tests/proxmox/gateway.py"
       - "!tests/proxmox/writer.sh"
       - "!tests/proxmox/platform.sh"
       - "!terraform/platform.tf"
-      - "!deploy/hosts.sh"
-      - "!deploy/order-hosts.jq"
-      - "!deploy/wait-dns.sh"
-      - "!tests/deploy-hosts.sh"
-      - "!tests/validate-plan.sh"
-      - "!tests/capacity.py"
       - "!proxmox/**/*.md"
       - "!tests/**/*.md"
-      - "!tests/installer/**"
-      - "!tests/backup/**"
   workflow_dispatch:
-    inputs:
-      move:
-        description: Run the two-host move instead of the Compose test
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -58,19 +38,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-
-      - name: Check independent host deployment results
-        run: bash tests/deploy-hosts.sh
-
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: 1.14.0
           terraform_wrapper: false
 
-      - name: Install Ansible and Restic
+      - name: Install Ansible
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y restic
           python3 -m venv "$RUNNER_TEMP/ansible"
           "$RUNNER_TEMP/ansible/bin/pip" install -r deploy/requirements.txt
           echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
@@ -83,6 +57,7 @@ jobs:
           ansible-playbook --syntax-check -i 'proxmox,' proxmox/health/configure.yml
           terraform -chdir=terraform init -backend=false -lockfile=readonly
           terraform -chdir=terraform validate
+          terraform fmt -check -recursive terraform
           terraform fmt -check tests/proxmox
           for host in terraform/hosts/*.tf; do
             [[ -f $host ]] || continue
@@ -92,7 +67,7 @@ jobs:
             terraform -chdir="$root" init -backend=false -lockfile=readonly
             terraform -chdir="$root" validate
           done
-          ansible-playbook --syntax-check -i 'proxmox,app,platform,' proxmox/playbooks/*.yml images/prepare.yml platform/base.yml guests/compose.yml config/services/*/app.yml tests/services/*/app.yml
+          ansible-playbook --syntax-check -i 'proxmox,platform,' proxmox/playbooks/*.yml images/prepare.yml platform/base.yml
 
       - name: Cache Proxmox installation images
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -110,30 +85,8 @@ jobs:
           pve-version: "9.2-1"
           cache: false
 
-      - name: Deploy with verified identities and a per-run API token
+      - name: Move Delphi, add and grow one VM, verify isolation and reboot
         run: bash tests/proxmox/connected.sh deploy
-
-      - name: Redeploy without changes and update the application with its data
-        run: bash tests/proxmox/connected.sh update
-
-      - name: Back up the application, replace its guest, and restore the data
-        run: bash tests/proxmox/connected.sh restore
-
-      - name: Verify native Pi and recover its workspace on a replacement VM
-        if: ${{ !inputs.move }}
-        timeout-minutes: 60
-        run: bash tests/proxmox/connected.sh native
-
-      - name: Restore Compose files and verify guest access after restart
-        if: ${{ !inputs.move }}
-        run: bash tests/proxmox/connected.sh workloads
-
-      - name: Rehearse rollback and transfer to an independent host
-        if: inputs.move
-        run: bash tests/proxmox/connected.sh move
-
-      - name: Destroy the application VMs with Terraform
-        run: bash tests/proxmox/connected.sh destroy
 
       - name: Verify an Ubuntu clone with a separate owner login
         run: |
@@ -149,20 +102,6 @@ jobs:
           lscpu | grep -E 'Model name|Hypervisor|Virtualization|Vendor ID' || true
           sudo journalctl -k -b -p warning --no-pager | grep -Ei 'kvm|vmx|I/O error|oom|disk full' | tail -20 || true
           command -v proxbase >/dev/null || exit 0
-          for dir in "$RUNNER_TEMP"/homelab-*; do
-            [[ -s "$dir/guests.tsv" ]] || continue
-            while read -r name _; do
-              echo "Checking SSH to $name in $dir"
-              ssh -n -F "$dir/guest-ssh-config" -o BatchMode=yes "$name" \
-                'sudo journalctl -b -u ssh -n 12 --no-pager' || true
-            done < "$dir/guests.tsv"
-          done
-          if [[ -f "$RUNNER_TEMP/homelab-trial/guest-console.log" ]]; then
-            cat "$RUNNER_TEMP/homelab-trial/guest-console.log"
-          fi
-          if [[ -d "$RUNNER_TEMP/homelab-target" ]]; then
-            proxbase ssh target pve1 -- bash -s < tests/proxmox/diagnose.sh || true
-          fi
           proxbase cp tests/proxmox/diagnose.sh trial:pve1:/tmp/diagnose.sh
           proxbase ssh trial pve1 -- bash /tmp/diagnose.sh
 
@@ -171,5 +110,4 @@ jobs:
         run: |
           if command -v proxbase >/dev/null; then
             proxbase destroy trial --yes
-            if [[ -f "$RUNNER_TEMP/homelab-trial/target.yml" ]]; then proxbase destroy target --yes; fi
           fi

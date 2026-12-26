@@ -9,7 +9,6 @@ on:
       - images/prepare*
       - images/required.jq
       - images/trixie/**
-      - guests/ssh.sh
       - deploy/node.sh
       - deploy/hosts.sh
       - deploy/commission.py

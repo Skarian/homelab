@@ -33,5 +33,5 @@ while read -r name id; do
   echo "$name" >> "$work/hosts.ini"
 done < "$work/ids"
 [[ -s $work/guests.tsv ]] || exit 0
-HOMELAB_WORKDIR=$work bash "$repo/guests/ssh.sh"
+HOMELAB_WORKDIR=$work bash "$repo/platform/ssh.sh"
 ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" ansible-playbook -i "$work/hosts.ini" "$repo/platform/base.yml"

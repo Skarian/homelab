@@ -76,7 +76,7 @@ check_access() {
 deploy_node() (
   set -e
   umask 077
-  node=$1 address=$2 role=$3 records=$work/records.json
+  node=$1 address=$2 records=$work/records.json
   unset WORKLOAD_ONLY
   if grep -Fxq "$node" "$work/scoped"; then export WORKLOAD_ONLY=1; fi
   if [[ -z ${TEST_HOST:-} ]]; then
@@ -87,13 +87,7 @@ deploy_node() (
   export ROLLOUT
   trap 'if (( $? )); then progress "$node failed at $(cat "$work/stage")"; fi' EXIT
   progress "Checking guest declarations for $node"
-  TF_VAR_guests=$(jq -c --arg node "$node" '.[$node].guests // {}' "$desired")
-  export TF_VAR_guests
   if [[ -z ${TEST_HOST:-} && -f $tf/hosts/$node.tf ]]; then
-    if [[ $TF_VAR_guests != '{}' ]]; then
-      log_event "$node has both Terraform and inventory guest declarations"
-      exit 1
-    fi
     TF_DIR=$(mktemp -d "$work/root.XXXXXX")
     export TF_DIR
     cp "$tf"/*.tf "$tf/.terraform.lock.hcl" "$TF_DIR/"
@@ -108,21 +102,8 @@ deploy_node() (
   fi
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
-  args=()
-  if [[ $role == probe ]]; then
-    generation=$(jq -r --arg h "$node" '.hosts[$h].generation' "$records")
-    token=$(printf '%s' "$DEPLOY_TOKEN:backup:$node:$generation" | sha256sum | cut -d' ' -f1)
-    jq --arg token "$token" --arg path "${TEST_HOST:-homelab}/probe" --arg node "$node" --slurpfile desired "$desired" '
-      .hosts[$node] | {
-        backup_url: (env.ENROLL_URL + "/backup/" + $node), backup_token: $token,
-        initialize_backup: ($desired[0][$node].initialize_backup == true and .generation == 1 and .state == "joined"),
-        backup_repository: ("rclone:gdrive:" + $path), backup_password: env.RESTIC_PASSWORD, rclone_config: env.RCLONE_DRIVE_CONFIG
-      }' "$records" > "$work/backup.json"
-    args=(-e "@$work/backup.json")
-  fi
-  unset RESTIC_PASSWORD RCLONE_DRIVE_CONFIG
   status=0
-  "$repo/deploy/node.sh" "${args[@]}" || status=$?
+  "$repo/deploy/node.sh" || status=$?
   failed_stage=$(cat "$work/stage")
   if (( status )); then
     log_event "Deployment failed at $failed_stage (exit $status)"
@@ -165,11 +146,6 @@ deploy_node() (
           select(.vmid as $id | ($reserved | index($id)) == null)] | length')
     if (( workload_count )); then backups='"vm"'; fi
   fi
-  if [[ $role == probe ]]; then
-    progress "Routing app.${TEST_HOST:-probe}.$domain to $node"
-    publish_address "app.${TEST_HOST:-probe}.$domain" "$address"
-    backups=true
-  fi
   progress "Recording verified deployment on $node"
   enroll "verified/$node" -X POST --data "{\"commit\":\"$commit\",\"backups\":$backups}" > /dev/null
   if [[ -z ${TEST_HOST:-} ]]; then
@@ -191,30 +167,24 @@ if [[ ${LAB_PLATFORM:-} == true || ${LAB_VM_BACKUP:-} == true || ${LAB_DASHBOARD
     any(.hosts | to_entries[]; .value.state == "joined" and .value.address and
       .value.generation == $declared[0][.key].generation)' "$work/records.json")
 fi
-if [[ ${LAB_VM_BACKUP:-} == true ]]; then
-  jq -e 'all(.[]; .guests.probe.app == null)' "$desired" >/dev/null ||
-    { echo 'Retire the sample probe before switching to VM-only backups' >&2; exit 1; }
-fi
 unaffected() {
   local previous targets
-  [[ ${GITHUB_EVENT_NAME:-} == push && $role == - && $register == false ]] || return 1
+  [[ ${GITHUB_EVENT_NAME:-} == push && $register == false ]] || return 1
   previous=$(jq -er --arg name "$name" --slurpfile desired "$desired" '.hosts[$name] |
     select(.name == $name and .address and .generation == $desired[0][$name].generation and
       .state == "verified" and .deployment.stage == "Verified" and .deployment.commit == .verified_commit) |
     .verified_commit' "$work/records.json") || return 1
   targets=$(bash "$repo/deploy/changed-targets.sh" "$previous") || return 1
   echo "$name" >> "$work/scoped"
-  jq -e --arg name "$name" --slurpfile desired "$desired" '
-      [$desired[0][$name].guests[]?.app] as $apps |
-      (.hosts | index($name)) == null and all(.services[]; . as $app | ($apps | index($app)) == null)' <<<"$targets" >/dev/null
+  jq -e --arg name "$name" 'index($name) == null' <<<"$targets" >/dev/null
 }
 
 > "$work/skipped"
 > "$work/scoped"
-jq -r 'to_entries[] | [.key, .value.guests.probe.app // "-"] | @tsv' "$desired" > "$work/desired.tsv"
-while read -r name role <&3; do
+jq -r 'keys[]' "$desired" > "$work/desired.tsv"
+while read -r name <&3; do
   if unaffected; then
-    log_event "Skipping $name because only other hosts or services changed"
+    log_event "Skipping $name because only other hosts changed"
     echo "$name" >> "$work/skipped"
   fi
 done 3< "$work/desired.tsv"
@@ -229,7 +199,7 @@ if (( multiple )); then
 fi
 (
   trap 'if (( $? )); then log_event "Access check failed for $name. All selected hosts remain untouched."; fi' EXIT
-  while read -r name address role <&3; do
+  while read -r name address <&3; do
     dir=$work/nodes/$name
     if [[ -n ${TEST_HOST:-} ]]; then dir=$work; fi
     prepare_access "$name" "$address" "$dir"
@@ -246,13 +216,13 @@ fi
 )
 
 failed=0
-while read -r name address role <&3; do
+while read -r name address <&3; do
   if (( failed )); then
     log_event "Skipping $name after a failed deployment. No changes attempted."
     continue
   fi
   set +e
-  deploy_node "$name" "$address" "$role"
+  deploy_node "$name" "$address"
   status=$?
   set -e
   if (( status )); then
