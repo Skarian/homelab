@@ -98,11 +98,22 @@ token = {"access_token":"old","refresh_token":"constant"}
             self.assertEqual(path.read_text(), "current")
 
     def test_writer_cannot_replace_an_unrecognized_token(self):
+        owned = "homelab-" + "a" * 26
+        previous = "homelab-" + "b" * 26
+        request = {"node": "first", "action": "issue", "reservation": owned,
+                   "generation": 2, "previous": previous + ":g1"}
+
         def api(path):
             self.assertEqual(path, "access/users/root@pam/token")
-            return [{"tokenid": "root@pam!first", "comment": "other"}]
-        with self.assertRaisesRegex(ValueError, "Unaccounted"):
-            gateway.writer(api, {"node": "first", "action": "issue", "reservation": "homelab-" + "a" * 26})
+            return [{"tokenid": "root@pam!first", "comment": current}]
+
+        for current in ("other", previous + ":g2", previous + ":g3"):
+            with self.assertRaisesRegex(ValueError, "Unaccounted"):
+                gateway.writer(api, request)
+            with self.assertRaisesRegex(ValueError, "Unexpected backup generation"):
+                gateway.writer(api, {**request, "previous": current})
+            with self.assertRaisesRegex(ValueError, "retired"):
+                gateway.writer(api, {**request, "action": "grant"})
 
 
 if __name__ == "__main__":
