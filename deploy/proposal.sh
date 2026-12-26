@@ -39,7 +39,7 @@ for name in $(jq -r 'keys[]' "$manifest"); do
         network_device:[.network_device[]? | {bridge}],
         cpu:[.cpu[]? | {cores,sockets}], memory:[.memory[]? | {dedicated}],
         clone:[.clone[]? | {node_name,vm_id}],
-        disk:[.disk[]? | {interface,datastore_id,size}],
+        disk:[.disk[]? | {interface,datastore_id,size,aio}],
         initialization:[.initialization[]? | {datastore_id}],
         efi_disk:[.efi_disk[]? | {datastore_id}], tpm_state:[.tpm_state[]? | {datastore_id}]})}
     ]} end' "$root/plan.json" >> "$work/proposals"

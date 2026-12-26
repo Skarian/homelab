@@ -28,6 +28,9 @@ for change in 'del(.after.disk[1])' '.after.disk[0].size = 19' '.after.disk[1].s
   if message=$(validate "$change" 2>&1); then exit 1; fi
   grep -Fq "Only disk growth" <<< "$message"
 done
+validate '.after.disk[0].cache = "none"'
+if message=$(validate '.after.disk[1].size = 3 | .after.disk[0].cache = "none"' 2>&1); then exit 1; fi
+grep -Fq 'Separate disk growth' <<< "$message"
 replace='.actions = ["delete","create"]'
 if message=$(validate "$replace" vm.other 2>&1); then exit 1; fi
 grep -Fq 'plan deletes ["vm.web"]' <<< "$message"

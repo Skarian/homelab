@@ -10,7 +10,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
-from capacity import GiB, MiB, validate
+from capacity import GiB, MiB, validate, verify_growth
 from review import assess, proposal, read_host
 import devices
 
@@ -151,12 +151,51 @@ class Capacity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bytes of RAM"):
             self.check()
 
-    def test_disk_growth_does_not_need_spare_cpu(self):
+    def grow(self):
         edit = self.plan["resource_changes"][0]["change"]
         edit["actions"] = ["update"]
         edit["before"] = dict(create(10)["change"]["after"], vm_id=201, name="existing")
+        self.after["disk"][0]["aio"] = "io_uring"
+
+    def test_disk_growth_does_not_need_spare_cpu(self):
+        self.grow()
         self.guest["cpus"] = 5
         self.check()
+
+    def test_online_growth_needs_explicit_unchanged_io_mode(self):
+        self.grow()
+        self.guest["status"] = "running"
+        path = "nodes/trial/qemu/201/config"
+        self.api[path + "?current=1"] = deepcopy(self.api[path])
+        with self.assertRaisesRegex(ValueError, "Stop VM 201"):
+            self.check()
+        self.api[path]["scsi0"] += ",aio=io_uring"
+        with self.assertRaisesRegex(ValueError, "pending changes"):
+            self.check()
+        self.api[path + "?current=1"] = deepcopy(self.api[path])
+        self.check()
+        self.after["disk"][0]["aio"] = "native"
+        with self.assertRaisesRegex(ValueError, "Stop VM 201"):
+            self.check()
+        self.after["disk"][0]["size"] = 10
+        self.check()
+
+    def test_growth_requires_config_running_disk_and_allocated_volume_to_agree(self):
+        verify_growth(self.plan, None)  # a create does not require another API pass
+        self.grow()
+        path = "nodes/trial/qemu/201/config"
+        self.api[path + "?current=1"] = deepcopy(self.api[path])
+        self.volume["size"] = 26 * GiB
+        with self.assertRaisesRegex(ValueError, "Check VM 201 scsi0"):
+            verify_growth(self.plan, self.api.__getitem__)
+        self.api[path]["scsi0"] = "pool:vm-201-disk-0,size=26G,aio=io_uring"
+        with self.assertRaisesRegex(ValueError, "Check VM 201 scsi0"):
+            verify_growth(self.plan, self.api.__getitem__)
+        self.api[path + "?current=1"] = deepcopy(self.api[path])
+        verify_growth(self.plan, self.api.__getitem__)
+        self.volume["size"] -= 1
+        with self.assertRaisesRegex(ValueError, "Check VM 201 scsi0"):
+            verify_growth(self.plan, self.api.__getitem__)
 
     def test_unaccounted_container_creation(self):
         self.plan["resource_changes"][0]["type"] = "proxmox_virtual_environment_container"

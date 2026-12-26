@@ -51,7 +51,7 @@ jq -e '
   (.hosts[0].resources | map(.after) | any(.map == [{id:"0403:6001",path:"1-2",node:"first",iommu_group:null,subsystem_id:null}])) and
   (.hosts[0].resources[] | select(.type=="proxmox_virtual_environment_vm") | .after |
     .usb[0].mapping == "board" and .network_device[0].bridge=="vmbr0" and
-    .name == "sample" and .disk[0].size == 36 and .initialization == [{datastore_id:"local-lvm"}]) and
+    .name == "sample" and .disk[0].size == 36 and .disk[0].aio == "io_uring" and .initialization == [{datastore_id:"local-lvm"}]) and
   (tostring | contains("secret-field") | not)' proposal >/dev/null
 echo 'Checked an offline proposal for a single changed host with a real provider plan'
 cat > terraform/hosts/second.tf <<'TF'

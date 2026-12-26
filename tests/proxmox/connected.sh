@@ -125,6 +125,7 @@ TF
     test "$(lsblk -dn -o TYPE | grep -cx disk)" = 1 &&
     test "$(findmnt -n -o TARGET -T project)" = /'
   echo 'Growing the one disk past the capacity of any member'
+  owner experiments 'cat /proc/sys/kernel/random/boot_id' > "$workdir/experiments-boot"
   export TF_VAR_disk_size=24
   "$repo/deploy/node.sh"
   jq -e '[.resource_changes[] | select(.change.actions != ["no-op"]) |
@@ -139,6 +140,7 @@ resize2fs "$root"
 test "$(df --output=size -B1 / | tail -1)" -gt $((20*1024*1024*1024))
 GUEST
   owner experiments 'grep -Fx workload project/marker'
+  owner experiments 'cat /proc/sys/kernel/random/boot_id' | cmp "$workdir/experiments-boot" -
   echo 'Refusing an in-place shrink on the actual provider plan'
   if TF_VAR_disk_size=20 "$repo/deploy/node.sh" > "$workdir/shrink.log" 2>&1; then
     echo 'Unexpectedly accepted a disk shrink' >&2
@@ -160,6 +162,21 @@ GUEST
   jq -e 'all(.resource_changes[]; .change.actions == ["no-op"])' "$workdir/plan.json"
   node qm status "$second" | grep -Fx 'status: stopped'
   bash "$repo/deploy/verify-vms.sh" "$TF_DIR" pve1
+  echo 'Refusing an online resize when the raw disk has an implicit I/O mode'
+  node bash -se -- "$second" <<'NODE'
+disk=$(qm config "$1" | sed -n 's/^scsi0: //p')
+[[ "$disk" == homelab:*,aio=io_uring,* ]]
+qm set "$1" --scsi0 "${disk/,aio=io_uring/}"
+qm start "$1"
+NODE
+  export TF_VAR_disk_size=25
+  if "$repo/deploy/node.sh" > "$workdir/implicit.log" 2>&1; then exit 1; fi
+  grep -F "Stop VM $second before resizing" "$workdir/implicit.log" ||
+    { tail -30 "$workdir/implicit.log"; exit 1; }
+  node qm shutdown "$second" --timeout 120
+  "$repo/deploy/node.sh"
+  node qm status "$second" | grep -Fx 'status: stopped'
+  node qm config "$second" | grep -E '^scsi0: .*aio=io_uring,.*size=25G(,|$)'
   identity | cmp "$workdir/before" -
   isolate_and_restart
   tokens_gone
@@ -252,7 +269,8 @@ NODE
     done
   done
   owner delphi 'grep -Fx owner-data marker'
-  owner experiments 'grep -Fx workload project/marker && test "$(df --output=size -B1 / | tail -1)" -gt 21474836480'
+  owner experiments 'grep -Fx workload project/marker && test "$(df --output=size -B1 / | tail -1)" -gt 21474836480 &&
+    test "$(sudo blockdev --getsize64 /dev/sda)" = $((25*1024*1024*1024))'
   connections filtered || { node pve-firewall status; return 1; }
   echo 'Host reboot preserved data and pinned SSH. The guest firewall blocked management and peer SSH.'
 }

@@ -37,6 +37,7 @@ progress "Checking current capacity for the saved plan on $HOMELAB_NODE"
 python3 "$repo/deploy/capacity.py" "$work/plan.json"
 progress "Applying guest changes on $HOMELAB_NODE"
 terraform apply -input=false -no-color "$work/plan"
+python3 "$repo/deploy/capacity.py" "$work/plan.json" --verify-growth
 if [[ ${TRIAL_PASS:-} == interrupt ]]; then
   progress "Simulating interruption after Terraform apply"
   exit 75
