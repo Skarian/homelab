@@ -68,7 +68,7 @@ test('six months without pushes still check dispatch, backup age, alerts and rec
     const sent = []
     let checks = 0, backups = 0, now
     store.dispatchDeploy = async (reason, check) => {
-      expect(reason).toBeNull()
+      expect(reason).toBe('dispatch check')
       expect(check).toBe(true)
       checks++
       if (now === start + 70 * day) throw Error('lost response')
@@ -101,6 +101,29 @@ test('six months without pushes still check dispatch, backup age, alerts and rec
       delete store.dispatchDeploy
     }
   })
+})
+
+test('rotating the credential bypasses the interval without exposing a verifier', async () => {
+  const stamp = Date.now()
+  await session(async store => {
+    let calls = 0
+    store.dispatchDeploy = async () => ({ run: ++calls })
+    try {
+      store.env.GITHUB_TOKEN = 'short-lived'
+      await checkDispatch(store, stamp)
+      await checkDispatch(store, stamp + 1)
+      expect(calls).toBe(1)
+      store.env.GITHUB_TOKEN = 'renewed'
+      await checkDispatch(store, stamp + 2)
+      expect(calls).toBe(2)
+    } finally {
+      delete store.env.GITHUB_TOKEN
+      delete store.dispatchDeploy
+    }
+  })
+  expect((await status()).jobs.dispatch.run).toBe('2')
+  expect(await status()).not.toHaveProperty('dispatchIdentity')
+  expect(await (await call('GET', 'export', admin)).json()).not.toHaveProperty('monitor')
 })
 
 test('muting keeps history, current incidents survive imports, retries do not duplicate mail', async () => {

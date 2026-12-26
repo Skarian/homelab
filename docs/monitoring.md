@@ -58,7 +58,10 @@ Email contains incident names and links, never VM settings, tokens or logs.
 The Worker checks its own GitHub dispatch credential every seven days,
 independently of Git activity. GitHub records an `Enrollment dispatch check`
 with all Deploy jobs skipped. A failed check raises `dispatch/failed` and
-retries every six hours. When GitHub returns a
+retries every six hours. Publishing a replacement credential forces a new
+check at the next monitor tick. This checks dispatch access independently
+of GitHub's maintenance schedule. A missed monthly review still alerts.
+When GitHub returns a
 [token expiration date](https://github.blog/changelog/2021-07-26-expiration-options-for-personal-access-tokens/),
 the monitor warns within 14 days of that date. Missing dates remain unknown.
 Look at `jobs.dispatch` in `/alerts` for the last check and last success.

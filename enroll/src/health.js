@@ -18,18 +18,22 @@ const jobId = id => ['maintenance/overdue', 'maintenance/failed', 'deployment/fa
 // Check the exact workflow, with every job disabled, even during long quiet periods.
 export async function checkDispatch(store, now, force = false) {
   const monitoring = store.env.MONITORING === 'true'
-  const previous = read(store).jobs.dispatch
-  if (!force && (!monitoring || (previous && now - previous.at < (previous.ok ? 7 * day : 360 * minute))))
+  if (!force && !monitoring) return
+  const state = read(store)
+  const previous = state.jobs.dispatch
+  const identity = await store.dispatchIdentity()
+  if (!force && previous && identity === state.dispatchIdentity && now - previous.at < (previous.ok ? 7 * day : 360 * minute))
     return previous?.ok
   let result
   try {
-    result = await store.dispatchDeploy(null, true)
+    result = await store.dispatchDeploy('dispatch check', true)
   } catch {
     console.error('dispatch check unconfirmed')
   }
   const ok = Number.isSafeInteger(result?.run) && result.run > 0
   if (monitoring) {
-    const state = read(store)
+    // This value is private to the monitor and never part of an alert or export.
+    state.dispatchIdentity = identity
     state.jobs.dispatch = {
       at: now, ok, run: ok ? String(result.run) : undefined,
       lastSuccess: ok ? now : previous?.lastSuccess,

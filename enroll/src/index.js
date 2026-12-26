@@ -137,7 +137,7 @@ export class Store extends DurableObject {
       if (failure) return failure
       return this.ctx.blockConcurrencyWhile(async () => {
         this.kv.delete('grant')
-        if (!await checkDispatch(this, Date.now(), true)) return text('dispatch unavailable', 503)
+        if (!await checkDispatch(this, Date.now(), true)) return text('dispatch unavailable', 424)
         const preview = { name, generation: host.generation, os_partition, retry_disk }
         this.kv.put('grant', { ...preview, hash: nonceHash, macs, until: Date.now() + 10 * 60_000 })
         return Response.json({ ...preview, token: nonce }, { headers: { 'Cache-Control': 'no-store' } })
@@ -295,10 +295,16 @@ ordering = "network-online"
     return this.tailscale(`/device/${encodeURIComponent(id)}`)
   }
 
+  dispatchIdentity() {
+    return sha256(this.env.GITHUB_TOKEN ?? '')
+  }
+
   async dispatchDeploy(reason, check = false) {
-    if (this.env.FAKE_GITHUB === '1') return check ? { run: 1 } : undefined
+    if (this.env.FAKE_GITHUB === '1' && this.env.DOMAIN === 'lab.test' && !this.env.GITHUB_TOKEN)
+      return check ? { run: 1 } : undefined
     if (!this.env.GITHUB_TOKEN || !this.env.GITHUB_REPO) return { dispatch_failed: true }
-    const inputs = check ? { check_dispatch: 'true' } : { reason, trial: this.env.TRIAL || '' }
+    const inputs = { reason, trial: this.env.TRIAL || '' }
+    if (check) inputs.check_dispatch = 'true'
     const response = await fetch(`https://api.github.com/repos/${this.env.GITHUB_REPO}/actions/workflows/deploy.yml/dispatches`, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
       headers: { Authorization: `Bearer ${this.env.GITHUB_TOKEN}`, 'User-Agent': 'homelab-enroll', 'X-GitHub-Api-Version': '2026-03-10' },
@@ -310,7 +316,9 @@ ordering = "network-online"
     }
     const run = (await response.json()).workflow_run_id
     if (!Number.isSafeInteger(run) || run <= 0) throw new Error('missing workflow run')
-    const expires = Date.parse(response.headers.get('GitHub-Authentication-Token-Expiration'))
+    const header = response.headers.get('GitHub-Authentication-Token-Expiration')
+    const expires = Date.parse(header)
+    if (header && !Number.isFinite(expires)) console.warn('Unrecognized dispatch token expiration')
     return check && Number.isFinite(expires) ? { run, expires } : { run }
   }
 

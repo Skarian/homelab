@@ -49,7 +49,9 @@ test('only a correct code can check GitHub and the check cannot request a deploy
   const requests = []
   const fake = vi.fn(async (url, init) => {
     requests.push([url, JSON.parse(init.body)])
-    return Response.json({ workflow_run_id: 123 })
+    return Response.json({ workflow_run_id: 123 }, {
+      headers: { 'GitHub-Authentication-Token-Expiration': '2027-01-01 06:00:00 UTC' },
+    })
   })
   vi.stubGlobal('fetch', fake)
   try {
@@ -64,9 +66,12 @@ test('only a correct code can check GitHub and the check cannot request a deploy
     const grant = await (await authorize(new TOTP({ secret: seed }).generate())).json()
     expect((await answer(a, grant.token)).status).toBe(200)
     expect(requests).toEqual([['https://api.github.com/repos/example/homelab/actions/workflows/deploy.yml/dispatches',
-      { ref: 'main', inputs: { check_dispatch: 'true' } }]])
+      { ref: 'main', inputs: { reason: 'dispatch check', trial: '57-1', check_dispatch: 'true' } }]])
+    expect(fake.mock.calls[0][1]).toMatchObject({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal) })
     await runInDurableObject(stub, store => store.dispatchDeploy('enrolled example'))
     expect(requests[1][1]).toEqual({ ref: 'main', inputs: { reason: 'enrolled example', trial: '57-1' } })
+    const probe = await runInDurableObject(stub, store => store.dispatchDeploy('dispatch check', true))
+    expect(probe.expires).toBe(Date.UTC(2027, 0, 1, 6))
   } finally {
     vi.unstubAllGlobals()
   }
@@ -87,7 +92,7 @@ test.each(['absent', 'denied', 'lost', 'malformed'])('a %s dispatch result canno
       store.env.GITHUB_TOKEN = failure === 'absent' ? '' : 'test-token'
       store.kv.put('grant', { until: Date.now() + 60_000 })
     })
-    expect((await authorize(code)).status).toBe(503)
+    expect((await authorize(code)).status).toBe(424)
     expect((await authorize(code)).status).toBe(401)
     expect(fake).toHaveBeenCalledTimes(failure === 'absent' ? 0 : 1)
     await runInDurableObject(stub, store => {
@@ -97,6 +102,15 @@ test.each(['absent', 'denied', 'lost', 'malformed'])('a %s dispatch result canno
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+test('enrollment closing between ready and the code is distinct from a failed dispatch', async () => {
+  expect((await ready()).status).toBe(200)
+  await deploy('POST', '/import', {})
+  const code = new TOTP({ secret: seed }).generate()
+  expect((await authorize(code)).status).toBe(503)
+  await deploy('POST', '/open')
+  expect((await authorize(code)).status).toBe(200)
 })
 
 test('misconfigured installer codes refuse readiness and legacy USB access', async () => {
