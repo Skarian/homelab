@@ -9,7 +9,7 @@ import shlex
 import subprocess
 import sys
 
-from recovery import login
+from recovery import find, login
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "platform"
@@ -110,6 +110,30 @@ def manage(machine, hosts, domain, vault):
     print(f"Verified fresh inventory for {len(counts)} hosts. Updated {len(result['updated'])} remotes.")
 
 
+def backup_writer(gateway, vault, machine_id, name, generation):
+    # Keep the PBS group owner stable. Only its secret changes on reinstall.
+    authid = "root@pam!" + name
+    require(type(generation) is int and generation > 0, "Invalid backup generation")
+
+    def title(number):
+        return f"Proxmox backup writer {name} {machine_id} g{number}"
+
+    def issue(reservation):
+        current = gateway("inspect", node=name)["marker"]
+        if current is not None and current != f"{reservation}:g{generation}":
+            prior = re.fullmatch(r"homelab-([a-z0-9]{26}):g([1-9][0-9]*)", current)
+            require(prior and int(prior[2]) < generation and find(vault, title(prior[2])) == prior[1],
+                    "Cannot verify the previous writer generation")
+        created = gateway("issue", reservation=reservation, node=name, generation=generation, previous=current)
+        require(created["tokenid"] == authid, "Unexpected PBS writer")
+        return created["value"]
+
+    item, token = login(vault, title(generation), authid, issue, TOKEN)
+    grant = gateway("grant", node=name, generation=generation, reservation="homelab-" + item)
+    require(grant["namespace"] == name, "Unexpected namespace")
+    return token, grant
+
+
 def backups(work, machine, hosts, domain, vault, *, fingerprint=None):
     """Keep the Drive grant inside PBS and give each node its own writer and recovery key."""
     require(re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", domain), "Invalid backup domain")
@@ -125,16 +149,7 @@ def backups(work, machine, hosts, domain, vault, *, fingerprint=None):
     require(ready["ready"], "Backup storage unavailable")
     for name, (host, generation) in hosts.items():
         print(f"Verifying encrypted backup access on {name}", flush=True)
-        authid = "root@pam!" + name
-
-        def issue(reservation):
-            created = gateway("issue", reservation=reservation, node=name)
-            require(created["tokenid"] == authid, "Unexpected PBS writer")
-            return created["value"]
-
-        _, token = login(vault, f"Proxmox backup writer {name} {machine_id}", authid, issue, TOKEN)
-        grant = gateway("grant", node=name)
-        require(grant["namespace"] == name, "Unexpected namespace")
+        token, grant = backup_writer(gateway, vault, machine_id, name, generation)
 
         def create_key(_):
             require(grant["empty"], "Recover the encryption key before using an existing namespace")

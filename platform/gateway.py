@@ -186,14 +186,22 @@ def writer(api, request):
     token = "root@pam!" + node
     endpoint = "access/users/root@pam/token"
     current = {x["tokenid"]: x for x in api(endpoint)}.get(token)
+    if request["action"] == "inspect":
+        return {"marker": current.get("comment", "") if current else None}
+    reservation, generation = request["reservation"], request["generation"]
+    require(re.fullmatch("homelab-[a-z0-9]{26}", reservation) and type(generation) is int and generation > 0,
+            "Missing backup login reservation")
+    marker = f"{reservation}:g{generation}"
     if request["action"] == "issue":
-        reservation = request["reservation"]
-        require(re.fullmatch("homelab-[a-z0-9]{26}", reservation), "Missing backup login reservation")
         if current:
-            require(current.get("comment") == reservation, "Unaccounted backup token")
+            previous = request["previous"]
+            require(previous and current.get("comment") == previous, "Unaccounted backup token")
+            prior = re.fullmatch("homelab-[a-z0-9]{26}:g([1-9][0-9]*)", previous)
+            require(prior and (previous == marker or int(prior[1]) < generation), "Unexpected backup generation")
             api(endpoint + "/" + node, "DELETE")
-        return api(endpoint + "/" + node, "POST", {"comment": reservation})
-    require(request["action"] == "grant" and current, "Missing backup token")
+        return api(endpoint + "/" + node, "POST", {"comment": marker})
+    require(request["action"] == "grant" and current and current.get("comment") == marker,
+            "Missing or retired backup token")
     if node not in {item["ns"] for item in api(namespace)}:
         api(namespace, "POST", {"name": node})
     path = "/datastore/homelab/" + node
