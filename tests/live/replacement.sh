@@ -2,6 +2,25 @@
 work=${HOMELAB_WORKDIR:?}
 source tests/installer/qemu.sh
 trial_api() { curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
+wait_for_guest() {
+  local generation=$1 status deadline=$((SECONDS+3600))
+  local endpoint="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/homelab-recovery/objects"
+  while true; do
+    # Stop if this callback lost its parent, its generation or its Worker.
+    trial_api hosts --max-time 20 --retry 2 |
+      jq -e --arg host "$TEST_HOST" --argjson g "$generation" --arg run "$GITHUB_RUN_ID" '
+        .hosts[$host] | .generation==$g and (.run|tostring)==$run' >/dev/null ||
+      { echo 'Trial callback is no longer current or its parent was removed' >&2; return 1; }
+    status=$(curl -sS --max-time 20 --retry 2 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+      -o "$work/ready.json" -w '%{http_code}' "$endpoint/$TEST_HOST/ready-$generation.json") || return 1
+    case "$status" in
+      200) return 0 ;;
+      404) (( SECONDS < deadline )) || { echo 'Timed out waiting for recovery' >&2; return 1; } ;;
+      *) echo "Could not check trial readiness in R2 (HTTP $status)" >&2; return 1 ;;
+    esac
+    sleep 15
+  done
+}
 expect_old_nic_refused() {
   local code
   code=$(curl -sS -o "$work/refusal" -w '%{http_code}' --data-binary "@$work/replay.json" "$ENROLL_URL/ready")

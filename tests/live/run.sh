@@ -42,12 +42,7 @@ if [[ -z ${LIVE_TEST:-} ]]; then
   cp tests/live/delphi.tf "$TF_DIR/"
   # Wait for the private bridge and, on replacement, the encrypted restore.
   # A failed restore must not fall through to creating a fresh VM.
-  ready="homelab-recovery/$TEST_HOST/ready-$generation.json"
-  deadline=$((SECONDS+3600))
-  until wrangler r2 object get "$ready" --file "$work/ready.json" --remote >/dev/null 2>&1; do
-    (( SECONDS < deadline )) || { echo 'Timed out waiting for recovery' >&2; exit 1; }
-    sleep 15
-  done
+  wait_for_guest "$generation"
   export TF_VAR_owner_key TF_VAR_node_name=$TEST_HOST
   TF_VAR_owner_key=$(jq -er --arg host "$TEST_HOST" --argjson g "$generation" '
     select(.host==$host and .generation==$g) | .key | select(startswith("ssh-ed25519 "))' "$work/ready.json")

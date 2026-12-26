@@ -135,6 +135,16 @@ resize2fs "$root"
 test "$(df --output=size -B1 / | tail -1)" -gt $((20*1024*1024*1024))
 GUEST
   owner experiments 'grep -Fx workload project/marker'
+  echo 'Refusing an in-place shrink on the actual provider plan'
+  if TF_VAR_disk_size=20 "$repo/deploy/node.sh" > "$workdir/shrink.log" 2>&1; then
+    echo 'Unexpectedly accepted a disk shrink' >&2
+    exit 1
+  fi
+  grep -F 'Only disk growth' "$workdir/shrink.log" || { tail -40 "$workdir/shrink.log"; exit 1; }
+  jq -e 'any(.resource_changes[]; .index == "experiments" and .change.before.disk[0].size == 24 and
+    .change.after.disk[0].size == 20)' "$workdir/plan.json"
+  tokens_gone
+  owner experiments 'test "$(sudo blockdev --getsize64 /dev/sda)" = $((24*1024*1024*1024)) && grep -Fx workload project/marker'
   identity | cmp "$workdir/before" -
   connections open
   echo 'Preserving a deliberate stop across a routine deployment'

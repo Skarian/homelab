@@ -122,7 +122,8 @@ test ! -s plans
   if success=true bash deploy/hosts.sh 2>refusal; then exit 1; fi
   grep -F 'Hand off managed applications' refusal
   test ! -s plans
-  jq '.second.backup={kind:"vm"}' saved.json > records.json.in
+  # A retired key may remain in the ledger to prevent NIC reuse.
+  jq '.second.backup={kind:"vm"} | .retired={name:"retired",generation:1,backup:{lastSuccess:"legacy"}}' saved.json > records.json.in
   success=true LAB_VM_BACKUP=true bash deploy/hosts.sh
   grep -F '/verified/first' verified | grep -F '"backups":false'
   grep -F '/verified/second' verified | grep -F '"backups":"vm"'

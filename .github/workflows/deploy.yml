@@ -347,3 +347,22 @@ jobs:
             bash tests/live/cleanup.sh "$GITHUB_RUN_ID-$attempt" || status=1
           done
           exit "$status"
+      - name: Load the state credential for the final trial check
+        if: always()
+        id: trial_state
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          ACCESS: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/terraform/access-key-id
+          SECRET: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/terraform/secret-access-key
+      - name: Verify trial state removal after the parent runner has stopped
+        if: always() && steps.trial_state.outcome == 'success'
+        env:
+          LIVE_TEST: '1'
+          PARENT_RESULT: ${{ needs.deploy.result }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ steps.trial_state.outputs.ACCESS }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.trial_state.outputs.SECRET }}
+        run: bash tests/live/state.sh
