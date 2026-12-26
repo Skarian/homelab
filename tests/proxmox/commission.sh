@@ -50,6 +50,17 @@
   ssh -F "$guest" backup sudo bash -se < "$repo/tests/proxmox/writer.sh"
   MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
   cmp issued db.json
+  # Reinstalling a host rotates its secret, not the PBS group owner or key.
+  jq '.hosts.pve1.generation = 2' records.json > next.json
+  mv next.json records.json
+  python3 -B "$repo/tests/proxmox/gateway.py"
+  jq -e --slurpfile first issued '
+    length == 8 and .[:7] == $first[0] and (.[7].title | endswith(" g2")) and
+    .[7].fields[1].value != .[5].fields[1].value' db.json
+  MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
+  jq '.hosts.pve1.generation = 1' records.json > stale.json
+  mv stale.json records.json
+  if MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"; then exit 1; fi
   node 'systemctl disable --now homelab-vm-backup.timer && pvesm remove homelab-pbs'
-  echo 'Verified private S3, encrypted storage, persistent keys and platform exclusions'
+  echo 'Verified private S3, encrypted storage, writer retirement, persistent keys and platform exclusions'
 )

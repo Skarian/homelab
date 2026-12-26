@@ -126,8 +126,13 @@ machine ID. Fence the old VM first and disable autostart on the old host.
 A fresh PBS issues new token values with the same per-host identities.
 Verify the old snapshots and boot a disconnected restore before retiring
 the previous VM. A missing or mismatched recovery key stops attachment.
-Review stale tokens when a PVE host is retired or reinstalled. A token
-belonging to the retired installation must be revoked before reuse.
+Each PVE generation has its own `Proxmox backup writer <host> <PBS machine ID> g<N>`
+login. On reinstallation Deploy verifies the prior writer against its vault
+item before replacing the token. PBS sees the same group owner, so old
+restore points stay accessible with the original encryption key. A stale
+generation, missing prior item or foreign token stops the change. For a
+permanent retirement, revoke the host token and its ACL after fencing the
+host. Keep its namespace and key until its restore points can expire.
 
 The private platform CI fixture uses a completely local object directory,
 temporary vault entries and a pinned test certificate over an SSH tunnel.

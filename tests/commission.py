@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from recovery import CLI, VAULT
 
@@ -19,12 +19,13 @@ spec.loader.exec_module(dashboard)
 
 
 class NativeAPI(unittest.TestCase):
+    @patch("http.client.HTTPSConnection")
+    @patch("ssl.SSLContext")
     @patch.object(dashboard.socket, "gethostname", return_value="backup")
-    def test_native_get_queries_do_not_select_the_json_parser(self, _):
+    def test_native_get_queries_do_not_select_the_json_parser(self, _hostname, _context, connect):
         client = dashboard.Dashboard("backup")
         client.headers = {"Cookie": "test"}
-        conn = Mock()
-        client.connect = lambda: conn
+        conn = connect.return_value
         conn.getresponse.return_value.status = 200
         conn.getresponse.return_value.read.return_value = b'{"data":[]}'
         path = "admin/datastore/homelab/snapshots?ns=second"
