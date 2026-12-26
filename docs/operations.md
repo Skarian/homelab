@@ -131,6 +131,10 @@ A new or restored store stays closed until you reconcile its records.
 curl -fsS -X POST -H "Authorization: Bearer $(op read op://skaria.cloud/deploy-token/password)" https://enroll.skaria.cloud/open
 ```
 
+For interactive inspection of a restored backup on disposable infrastructure,
+see [Interactive backup rehearsal](staging.md). It has a separate environment,
+tailnet identity and Google account.
+
 ## USB image
 
 In the dedicated vault, use a Login named `installer` with a one-time password

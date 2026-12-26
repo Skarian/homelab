@@ -34,11 +34,22 @@ server=
 tunnel=
 options=()
 phase() {
+  local extra=()
+  if [[ ${STAGING_DIR:-} ]]; then
+    [[ $mode == local && ${STAGING_LOCAL:-} == true || $mode == drive || $mode == clean ]]
+    if [[ $mode != local ]]; then
+      [[ -n ${STAGING_ACCOUNT:?} && -n ${DENIED_FILE:?} ]]
+      extra+=(--env STAGING_CHECK=true --env STAGING_ACCOUNT --env DENIED_FILE)
+    fi
+    if [[ $1 == recover && ${2:-} == vm ]]; then
+      extra+=(--mount "type=bind,source=$STAGING_DIR,target=/run/staging,readonly")
+    fi
+  fi
   if [[ $mode == drive && $1 == seed ]]; then
     echo "PBS_TRIAL=$prefix" >> "$GITHUB_ENV"
     echo "Disposable path $prefix"
   fi
-  printf %s "$config" | docker run --rm --init -i --network "$network" "${options[@]}" \
+  printf %s "$config" | docker run --rm --init -i --network "$network" "${options[@]}" "${extra[@]}" \
     --label "homelab.pbs=$prefix" \
     --mount "type=volume,source=$volume,target=/fixture" --mount "type=bind,source=$PWD,target=/test,readonly" \
     --tmpfs /srv/cache:size=256m "$image" "$1" "$prefix" "${2:-}"
