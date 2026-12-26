@@ -20,14 +20,39 @@ def require(ok):
         raise ValueError("Unexpected PVE account or privileges")
 
 
+MANAGER = "homelab-pdm@pve"
+CONSOLE_POOL = "homelab-console"
+CONSOLE_PATH = "/pool/" + CONSOLE_POOL
+
+
+def console_paths():
+    pool = json.loads(subprocess.check_output(
+        ["pvesh", "get", "/pools/" + CONSOLE_POOL, "--output-format", "json"], timeout=45))
+    require(pool.get("comment") == "homelab-platform")
+    paths = {CONSOLE_PATH}
+    for member in pool["members"]:
+        require(member["type"] == "qemu" and member["vmid"] not in (9101, 9102))
+        paths.add(f"/vms/{member['vmid']}")
+    return paths
+
+
 def reconcile(identities):
-    powers = {"VM.PowerMgmt", "Sys.PowerMgmt"}
-    roles = {r["roleid"]: r for r in pve("role", "list")}
-    if "HomelabPower" not in roles:
-        subprocess.run(["pveum", "role", "add", "HomelabPower", "--privs", " ".join(sorted(powers))],
+    # The owner opts a VM in through pool_id. Never grant a console at /.
+    pools = {pool["poolid"]: pool for pool in pve("pool", "list")}
+    if CONSOLE_POOL not in pools:
+        subprocess.run(["pveum", "pool", "add", CONSOLE_POOL, "--comment", "homelab-platform"],
                        check=True, timeout=45)
     else:
-        require(set(roles["HomelabPower"]["privs"].split(",")) == powers)
+        require(pools[CONSOLE_POOL].get("comment") == "homelab-platform")
+        console_paths()
+    roles = {r["roleid"]: r for r in pve("role", "list")}
+    for name, rights in {"HomelabPower": {"VM.PowerMgmt", "Sys.PowerMgmt"},
+                         "HomelabConsole": {"VM.Console"}}.items():
+        if name not in roles:
+            subprocess.run(["pveum", "role", "add", name, "--privs", " ".join(sorted(rights))],
+                           check=True, timeout=45)
+        else:
+            require(set(roles[name]["privs"].split(",")) == rights)
     users = {u["userid"]: u for u in pve("user", "list", "--full", "1")}
     acl = pve("acl", "list")
     for user, wanted in identities.items():
@@ -41,11 +66,12 @@ def reconcile(identities):
         existing = {(row["path"], row["roleid"], bool(row["propagate"])) for row in acl
                     if row["ugid"] == user}
         desired = {("/", role, True) for role in wanted}
+        if user == MANAGER:
+            desired.add((CONSOLE_PATH, "HomelabConsole", True))
         require(existing <= desired)
-        if existing != desired:
-            subprocess.run(["pveum", "acl", "modify", "/", "--users", user,
-                            "--roles", ",".join(sorted(wanted)), "--propagate", "1"],
-                           check=True, timeout=45)
+        for path, role, _ in sorted(desired - existing):
+            subprocess.run(["pveum", "acl", "modify", path, "--users", user, "--roles", role,
+                            "--propagate", "1"], check=True, timeout=45)
 
 
 def verify(token, value, pem):
@@ -59,17 +85,21 @@ def verify(token, value, pem):
     response = conn.getresponse()
     require(response.status == 200)
     perms = json.load(response)["data"]
-    expected = {"VM.PowerMgmt", "Sys.PowerMgmt"} if token.startswith("homelab-pdm@") else set()
+    manager = token.split("!")[0] == MANAGER
+    expected = {"VM.PowerMgmt", "Sys.PowerMgmt"} if manager else set()
     require("Sys.Audit" in perms["/"] and "VM.Audit" in perms["/"])
+    require({path for path, privs in perms.items() if "VM.Console" in privs} ==
+            (console_paths() if manager else set()))
     for privileges in perms.values():
         require({key for key in privileges if key.endswith("PowerMgmt")} <= expected)
+        require("Sys.Console" not in privileges)
         require(not ({"Sys.Modify", "VM.Allocate", "VM.Config.Disk", "Permissions.Modify"} & privileges.keys()))
     require(expected <= perms["/"].keys())
 
 
 def main(request):
     require(socket.gethostname().split(".")[0] == request["node"])
-    roles = {"homelab-pdm@pve": {"PVEAuditor", "HomelabPower"}, "homelab-agent@pve": {"PVEAuditor"}}
+    roles = {MANAGER: {"PVEAuditor", "HomelabPower"}, "homelab-agent@pve": {"PVEAuditor"}}
     if request["action"] == "prepare":
         reconcile(roles)
         return {}

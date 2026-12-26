@@ -30,6 +30,14 @@
   if MODE=different python3 -B "$repo/deploy/commission.py" "$PWD"; then exit 1; fi
   echo "Verified native fleet access, credential reuse and mismatched login refusal"
 
+  # A diskless VM is enough for the full noVNC handshake. Never open a
+  # platform VM's console or expose the test ticket outside management.
+  node qm create 9199 --name console-test --pool homelab-console --memory 128 --onboot 0 --vga std
+  node qm start 9199
+  PYTHONPATH="$repo/deploy" python3 -B "$repo/tests/proxmox/console.py"
+  node qm stop 9199
+  node qm destroy 9199
+
   # Forward the private listener over the same pinned test connections.
   # The nested machines have no public certificates or Tailscale grants.
   guest=$workdir/platform/guest-ssh-config

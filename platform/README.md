@@ -142,7 +142,7 @@ The agent uses native APIs. It never needs to invoke commissioning itself.
 | --- | --- | --- |
 | `operations@pdm!agent` | Agent reads the fleet | `ResourceAuditor` at `/resource` |
 | `homelab-agent@pve!gN` | Agent reads a node directly | `PVEAuditor` |
-| `homelab-pdm@pve!gN` | PDM connects to an enrolled host | `PVEAuditor`, `VM.PowerMgmt` and `Sys.PowerMgmt` |
+| `homelab-pdm@pve!gN` | PDM connects to an enrolled host | `PVEAuditor`, `VM.PowerMgmt` and `Sys.PowerMgmt`, plus `VM.Console` in `homelab-console` only |
 | `Proxmox management console` | Owner recovery in the VM console or dashboard | `root@pam` with SSH password login disabled |
 
 Grant the agent access only to the reader credentials. Never share the vault
@@ -150,6 +150,21 @@ writer, management console login, backing PDM tokens or deployment credentials.
 No agent power privileges or `Sys.Modify` are granted. USB enumeration may
 require `Sys.Modify` on PVE. Even without propagation it permits datacenter
 writes. Leave that decision to the owner.
+
+### Open a workload console
+
+The first full PDM registration creates an empty Proxmox resource pool
+named `homelab-console` on each host. After registration, add
+`pool_id = "homelab-console"` to a workload's Terraform VM resource and
+review the plan. In PDM, select that VM and open **Console**. The guest
+still controls its own login. Leave the pool unset for SSH-only access.
+
+Pool membership gives the PDM connection interactive access, including
+the guest's boot screen. Keep management and backup out of this pool.
+One VM can belong to one resource pool. If it already belongs to another
+pool, use SSH or the host's own interface. Remove the setting and apply
+to withdraw access for new console sessions. Neither agent reader gets
+a console. No Proxmox host shell is granted.
 
 Use `GET /api2/json/resources/list?max-age=0` to find a VM. A cached result
 can survive a disconnect. Confirm the chosen host through

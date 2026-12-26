@@ -12,6 +12,9 @@ if any($vms[]; (.address | startswith("proxmox_virtual_environment_vm.platform["
         (.change.after | .name == "management" or .name == "backup" or .vm_id == 9101 or .vm_id == 9102 or
           any(.tags[]?; . == "homelab-platform" or . == "guest-management" or . == "guest-backup")))
 then error("Platform VM identities are reserved")
+elif any($vms[]; (.address | startswith("proxmox_virtual_environment_vm.platform[")) and
+       .change.after.pool_id == "homelab-console")
+then error("Keep platform VMs out of the guest console pool")
 elif any($vms[]; .previous_address != null) and any($vms[]; .change.actions != ["no-op"])
 then error("Move VM addresses separately from VM changes")
 elif any(.output_changes.guests.before[]?, .prior_state.values.outputs.guests.value[]?; .app)

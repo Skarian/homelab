@@ -20,6 +20,11 @@ validate() {
 }
 validate '.after.disk |= reverse'
 validate '.after.disk[1].size = 3'
+validate '.after.pool_id = "homelab-console"'
+if message=$(jq '.resource_changes[0] |= (.address = "proxmox_virtual_environment_vm.platform[\"backup\"]" |
+    .change.after.pool_id = "homelab-console")' <<< "$plan" |
+    jq -e --arg allowed '' -f deploy/validate-plan.jq 2>&1); then exit 1; fi
+grep -Fq "Keep platform VMs out of the guest console pool" <<< "$message"
 for field in '.after.name="management"' '.after.vm_id=9102' '.after.tags=["homelab-platform"]' '.after.tags=["guest-management"]'; do
   if message=$(validate "$field" 2>&1); then exit 1; fi
   grep -Fq "Platform VM identities are reserved" <<< "$message"

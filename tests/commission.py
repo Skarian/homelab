@@ -105,6 +105,48 @@ assert value == 'x'*36
         self.assertEqual([c.args[1] for c in server.api.call_args_list if len(c.args) > 1],
                          ["PUT", "DELETE", "POST"])
 
+    def test_console_grant_is_limited_to_the_managed_pool(self):
+        spec = importlib.util.spec_from_file_location("access", ROOT / "platform/pve-access.py")
+        access = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(access)
+        request = {"node": access.socket.gethostname().split(".")[0], "action": "prepare"}
+        users = ["homelab-pdm@pve", "homelab-agent@pve"]
+        roles = [{"roleid": "HomelabPower", "privs": "Sys.PowerMgmt,VM.PowerMgmt"},
+                 {"roleid": "HomelabConsole", "privs": "VM.Console"}]
+        pool = {"poolid": "homelab-console", "comment": "homelab-platform"}
+        accounts = [{"userid": user, "enable": 1, "comment": "homelab-platform"} for user in users]
+        acl = [{"ugid": user, "roleid": "PVEAuditor", "path": "/", "propagate": 1} for user in users]
+        acl.append({"ugid": users[0], "roleid": "HomelabPower", "path": "/", "propagate": 1})
+        with (patch.object(access, "pve") as pve, patch.object(access.subprocess, "run") as run,
+              patch.object(access.subprocess, "check_output") as inspect):
+            member = {"type": "qemu", "vmid": 300}
+            inspect.return_value = json.dumps(dict(pool, members=[member]))
+            self.assertEqual(access.console_paths(), {"/pool/homelab-console", "/vms/300"})
+            pve.side_effect = [[pool], roles, accounts, acl]
+            access.main(request)
+            run.assert_called_once_with(["pveum", "acl", "modify", "/pool/homelab-console", "--users",
+                                         users[0], "--roles", "HomelabConsole", "--propagate", "1"],
+                                        check=True, timeout=45)
+            run.reset_mock()
+            grant = {"ugid": users[0], "roleid": "HomelabConsole", "path": "/pool/homelab-console", "propagate": 1}
+            pve.side_effect = [[pool], roles, accounts, acl + [grant]]
+            access.main(request)
+            for responses in (
+                [[dict(pool, comment="foreign")]],
+                [[pool], [roles[0], dict(roles[1], privs="VM.Console,Sys.Console")]],
+                [[pool], roles, accounts, acl + [dict(grant, path="/")]],
+                [[pool], roles, accounts, acl + [grant, dict(grant, ugid=users[1])]],
+            ):
+                pve.side_effect = responses
+                with self.assertRaises(ValueError):
+                    access.main(request)
+            for vmid in (9101, 9102):
+                inspect.return_value = json.dumps(dict(pool, members=[dict(member, vmid=vmid)]))
+                pve.side_effect = [[pool]]
+                with self.assertRaises(ValueError):
+                    access.main(request)
+            run.assert_not_called()
+
     def test_pve_orphan_must_match_the_generation_and_vault_login(self):
         spec = importlib.util.spec_from_file_location("access", ROOT / "platform/pve-access.py")
         access = importlib.util.module_from_spec(spec)
