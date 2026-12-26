@@ -8,6 +8,7 @@ on:
       - terraform/hosts/**
       - config/domain
       - config/validate-hosts.jq
+      - images/required.jq
       - backups/**
       - deploy/**
       - guests/**

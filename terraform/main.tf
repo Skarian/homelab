@@ -140,11 +140,15 @@ resource "proxmox_virtual_environment_vm" "debian" {
 }
 
 output "guests" {
+  precondition {
+    condition     = alltrue([for vm in proxmox_virtual_environment_vm.debian : anytrue([for ip in flatten(vm.ipv4_addresses) : ip != "127.0.0.1"])])
+    error_message = "Guest agent did not report an IPv4 address. Check boot, DHCP and qemu-guest-agent before retrying."
+  }
   value = { for name, vm in proxmox_virtual_environment_vm.debian : name => {
     id           = vm.vm_id
     name         = vm.name
     app          = var.guests[name].app
     data_disk_gb = try(var.guests[name].data_disk.size_gb, 0)
-    ip           = [for ip in flatten(vm.ipv4_addresses) : ip if ip != "127.0.0.1"][0]
+    ip           = try([for ip in flatten(vm.ipv4_addresses) : ip if ip != "127.0.0.1"][0], null)
   } }
 }

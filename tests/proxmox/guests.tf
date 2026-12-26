@@ -12,12 +12,12 @@ resource "proxmox_virtual_environment_vm" "workload" {
   name        = each.key
   node_name   = var.node_name
   description = "Managed by Terraform"
-  tags        = ["terraform", "debian", "guest-${each.key}"]
+  tags        = ["terraform", each.key == "ubuntu" ? "ubuntu" : "debian", "guest-${each.key}"]
   started     = true
   on_boot     = true
 
   clone {
-    node_name = var.node_name
+    node_name = each.key == "ubuntu" ? null : var.node_name
     vm_id     = var.template_vm_id
   }
 
@@ -31,7 +31,7 @@ resource "proxmox_virtual_environment_vm" "workload" {
 
   cpu {
     cores = 1
-    type  = "host"
+    type  = "x86-64-v2-AES"
   }
 
   memory {
@@ -75,9 +75,13 @@ resource "proxmox_virtual_environment_vm" "workload" {
         address = "dhcp"
       }
     }
-    user_account {
-      username = "debian"
-      keys     = each.key == "delphi" ? null : [var.owner_key]
+    user_data_file_id = each.key == "ubuntu" ? "local:snippets/ubuntu-owner.yaml" : null
+    dynamic "user_account" {
+      for_each = each.key == "ubuntu" ? [] : [each.key]
+      content {
+        username = "debian"
+        keys     = each.key == "delphi" ? null : [var.owner_key]
+      }
     }
   }
 }
