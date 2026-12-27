@@ -42,7 +42,14 @@ def deliver(ssh, job, access):
     payload = json.dumps({"modules": modules, "job": job, "access": access}).encode()
     command = "systemd-run --quiet --pipe --wait --collect python3 -IB -c " + shlex.quote(LAUNCHER)
     env = {k: os.environ[k] for k in ("PATH", "HOME", "SSH_AUTH_SOCK") if k in os.environ}
-    result = subprocess.run([*ssh, command], input=payload, env=env, capture_output=True, check=True)
+    try:
+        result = subprocess.run([*ssh, command], input=payload, env=env, capture_output=True, check=True)
+    except subprocess.CalledProcessError as exc:
+        # Paths, request data, backup details and the provider's error stay private.
+        frames = re.findall(rb'/(restore_guest|capacity|backup)\.py", line ([0-9]+)', exc.stderr or b"")
+        for source, line in frames[-4:]:
+            print(f"Restore stopped in {source.decode()}.py at line {line.decode()}", file=sys.stderr)
+        raise
     require(json.loads(result.stdout) == {"isolated": True, "target": job["target"]})
 
 

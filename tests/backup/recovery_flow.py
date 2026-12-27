@@ -101,6 +101,11 @@ class Flow(unittest.TestCase):
                 self.assertNotIn(secret, argv)
             self.assertNotIn("OP_SERVICE_ACCOUNT_TOKEN", run.call_args.kwargs["env"])
             self.assertEqual(json.loads(run.call_args.kwargs["input"])["access"], ACCESS)
+            run.side_effect = subprocess.CalledProcessError(1, "private", stderr=(
+                b'  File "/run/secret/restore_guest.py", line 72, in operation\nValueError: secret\n'))
+            with patch.object(sys, "stderr", new_callable=StringIO) as error, self.assertRaises(subprocess.CalledProcessError):
+                restore.deliver(["ssh", "destination"], JOB, ACCESS)
+            self.assertEqual(error.getvalue(), "Restore stopped in restore_guest.py at line 72\n")
 
     @patch("restore_guest.socket.gethostname", return_value="second.lab.test")
     def test_identical_reserved_and_invalid_ids(self, hostname):
@@ -162,6 +167,7 @@ class Flow(unittest.TestCase):
         import tempfile
         import base64
         with (tempfile.TemporaryDirectory() as tmp, patch.object(guest, "PRIVATE", Path(tmp)),
+              patch.object(guest, "TemporaryDirectory", lambda **_: tempfile.TemporaryDirectory(dir=tmp)),
               patch.object(guest.backup, "get", return_value=[]),
               patch.object(guest.backup, "repository", return_value=({}, "fingerprint"))):
             commands = []
