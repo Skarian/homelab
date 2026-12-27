@@ -44,6 +44,28 @@ beforeEach(async () => {
   })
 })
 
+test('operations sees only current, verified connection details and never the enrollment record', async () => {
+  await session(store => {
+    store.env.DOMAIN = 'lab.test'
+    store.env.HOSTS = JSON.stringify({ first: { generation: 1 }, second: { generation: 2 }, third: { generation: 1 } })
+    for (const name of ['first', 'second', 'third', 'retired']) {
+      store.kv.put('host:' + name, { name, generation: 1, state: name === 'third' ? 'joined' : 'verified',
+        address: '100.64.0.1', ca: 'public CA', macs: ['private'], host_keys: 'private', secret: 'private' })
+    }
+  })
+  for (const token of ['', 'wrong', admin]) expect((await call('GET', 'inventory', token)).status).toBe(401)
+  const response = await call('GET', 'inventory', ops)
+  expect(response.headers.get('Cache-Control')).toBe('no-store')
+  expect(await response.json()).toEqual({ domain: 'lab.test', hosts: [
+    { name: 'first', generation: 1, state: 'verified', address: '100.64.0.1', ca: 'public CA' },
+    { name: 'second', generation: 2, state: 'pending' },
+    { name: 'third', generation: 1, state: 'joined' },
+  ] })
+  expect((await call('GET', 'hosts', ops)).status).toBe(401)
+  await session(store => { store.env.MONITORING = 'false' })
+  expect((await call('GET', 'inventory', ops)).status).toBe(401)
+})
+
 test('background storage failures survive retry until a successful pass', async () => {
   expect((await report({ ...normal, spareScan: 'private' })).status).toBe(400)
   for (const [spareScan, open] of [['pending', false], ['failed', true], ['pending', true],

@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { TOTP } from 'otpauth'
 import firstBoot from './first-boot.sh'
-import { alerts, checkDispatch, event, overdue, report, tick } from './health.js'
+import { alerts, checkDispatch, event, inventory, overdue, report, tick } from './health.js'
 import { history, recordBackup, restore, retire, writer } from './history.js'
 
 const text = (body, status = 200) => new Response(body, { status })
@@ -44,7 +44,7 @@ export class Store extends DurableObject {
       'GET history': history, 'POST request-restore': history,
       'POST restore': this.deployer(restore), 'POST writer': this.deployer(writer),
       'POST retire': this.deployer(retire),
-      'GET alerts': alerts, 'PUT alerts': alerts,
+      'GET alerts': alerts, 'PUT alerts': alerts, 'GET inventory': inventory,
       'POST report': report, 'POST event': this.deployer(event),
       'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
       'POST open': this.deployer(this.open),

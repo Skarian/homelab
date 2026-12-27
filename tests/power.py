@@ -23,6 +23,10 @@ def confirm(request, *guests):
 
 
 class Power(unittest.TestCase):
+    def test_cli_confirmation_format(self):
+        self.assertEqual(power.confirmation(["first", "2", "202", "shutdown"], ["202:delphi:running"], 1700000000),
+                         "1700000000-1252637b2da06575eede545c259eece2a162833cbe5be007f28a5963ccf2d590")
+
     @patch("power.time.sleep")
     def test_wait_for_new_process_after_reboot(self, sleep):
         request = ["first", "2", "202", "reboot"]

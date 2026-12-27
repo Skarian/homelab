@@ -1,0 +1,150 @@
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { versions } from './commands.mts'
+import { check, childEnv, decode, IO, sha256, Stop, type Data } from './io.mts'
+import type { Result } from './output.mts'
+
+// A lab fork controls its own infrastructure. It is never the update channel
+// of a CLI installed from the upstream project.
+const source = 'Skarian/homelab'
+const origin = 'https://github.com/' + source
+const asset = 'homelab.tgz'
+const root = fileURLToPath(new URL('..', import.meta.url))
+const parts = versions.name.split('/')
+const installed = (prefix: string) => join(prefix, process.platform === 'win32' ? '' : 'lib', 'node_modules', ...parts)
+const maximum = 5 * 1024 * 1024
+
+function semver(version: string) {
+  check(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) &&
+    version.split('.').every(v => Number.isSafeInteger(Number(v))), 'Expected a stable CLI version.')
+  return version.split('.').map(Number)
+}
+
+export function releaseInfo(result: Data, current: string) {
+  const tag = result.tag_name
+  check(!result.draft && !result.prerelease && typeof tag === 'string' && tag.startsWith('homelab-v'),
+    'No stable homelab CLI release found.')
+  const latest = tag.slice('homelab-v'.length)
+  const next = semver(latest), prior = semver(current)
+  const difference = next.findIndex((v, i) => v !== prior[i])
+  const available = difference >= 0 && next[difference] > prior[difference]
+  const matches = result.assets.filter((row: Data) => row.name === asset)
+  const url = `${origin}/releases/download/${tag}/${asset}`
+  check(matches.length === 1 && matches[0].browser_download_url === url && matches[0].state === 'uploaded' &&
+    Number.isSafeInteger(matches[0].size) && matches[0].size > 0 && matches[0].size <= maximum &&
+    /^sha256:[a-f0-9]{64}$/.test(matches[0].digest), 'Missing or invalid release asset or SHA-256 digest.')
+  return { current, latest, available, url, size: matches[0].size as number, digest: matches[0].digest as string }
+}
+
+type Release = ReturnType<typeof releaseInfo>
+
+export async function download(release: Release): Promise<Buffer> {
+  const error = 'The GitHub release download failed. Your installation is unchanged.'
+  const signal = AbortSignal.timeout(90_000)
+  let url = release.url
+  for (let count = 0; count < 4; count++) {
+    const response = await fetch(url, { signal, redirect: 'manual', credentials: 'omit' })
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      await response.body?.cancel()
+      const dest = new URL(response.headers.get('location') ?? '', url)
+      check(['https://release-assets.githubusercontent.com', 'https://objects.githubusercontent.com'].includes(dest.origin) &&
+        !dest.username && !dest.password, 'Refusing an unexpected release redirect.')
+      url = dest.href
+      continue
+    }
+    check(response.status === 200 && response.body, error)
+    const chunks = []
+    let size = 0
+    for await (const chunk of response.body) {
+      size += chunk.length
+      check(size <= release.size, error)
+      chunks.push(chunk)
+    }
+    return Buffer.concat(chunks)
+  }
+  throw new Stop(error)
+}
+
+function probe(prefix: string, version: string, cwd: string) {
+  const path = installed(prefix)
+  const manifest = decode(readFileSync(join(path, 'package.json'), 'utf8'))
+  const message = 'The installed CLI failed its version check.'
+  check(manifest.name === versions.name && manifest.version === version && manifest.bin.homelab === 'dist/main.mjs' &&
+    !Object.keys(manifest.dependencies ?? {}).length, message)
+  const result = spawnSync(process.execPath, [join(path, 'dist/main.mjs'), 'version', '--json'], {
+    cwd, timeout: 20_000, windowsHide: true, env: childEnv('node'), encoding: 'utf8',
+  })
+  check(result.status === 0 && decode(result.stdout, message).data?.version === version, message)
+}
+
+export function installRelease(io: IO, release: Release, bytes: Buffer) {
+  check(bytes.length === release.size && 'sha256:' + sha256(bytes) === release.digest,
+    'Release digest mismatch. Your installation is unchanged.')
+  const prefix = resolve(root, process.platform === 'win32' ? '../../..' : '../../../..')
+  check(existsSync(installed(prefix)) && realpathSync(installed(prefix)) === realpathSync(root) &&
+    resolve(root) === installed(prefix), 'Updates require a global installation. Install the GitHub bundle with npm install -g first.')
+
+  const dir = mkdtempSync(join(tmpdir(), 'homelab-update-'))
+  const next = join(dir, 'candidate.tgz')
+  const lock = join(prefix, '.homelab-update.lock')
+  const stage = join(dir, 'stage')
+  let locked = false, retain = false
+  const npm = (args: string[]) => io.run('npm', [...args, '--offline', '--ignore-scripts', '--no-audit', '--no-fund'],
+    { cwd: dir, reason: 'npm could not install the CLI. Check your global prefix and user permissions.' })
+  const install = (file: string, to: string) => npm(['install', '--global', '--prefix', to, file])
+  try {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 })
+      locked = true
+    } catch { throw new Stop('The install prefix is locked or not writable. Check permissions and other updates.') }
+    writeFileSync(next, bytes, { flag: 'wx', mode: 0o600 })
+    install(next, stage)
+    probe(stage, release.latest, dir)
+    // Pack the exact working copy before replacing it. Keep npm in charge
+    // of its platform-specific shims and permissions, including on Windows.
+    probe(prefix, release.current, dir)
+    const prior = decode(npm(['pack', root, '--json']))[0]
+    check(prior.version === release.current && prior.name === versions.name && /^[\w.-]+\.tgz$/.test(prior.filename),
+      'Cannot save the installed version for rollback.')
+    const backup = join(dir, prior.filename)
+    try {
+      install(next, prefix)
+      probe(prefix, release.latest, dir)
+    } catch {
+      try {
+        install(backup, prefix)
+        probe(prefix, release.current, dir)
+      } catch {
+        retain = true
+        throw new Stop('Update and rollback failed. Reinstall the saved package from ' + backup, 'rollback_failed')
+      }
+      throw new Stop('Update failed. Restored the previous installation.', 'rolled_back')
+    }
+  } finally {
+    if (locked) rmSync(lock, { force: true })
+    if (!retain) rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+export async function update(io: IO, checkOnly: boolean): Promise<Result> {
+  const response = await io.request('api.github.com', '/repos/' + source + '/releases/latest', {
+    reason: 'Cannot read the latest public CLI release. Check connectivity and GitHub API limits.',
+  })
+  const release = releaseInfo(response, versions.version)
+  const { current, latest, available } = release
+  if (checkOnly || !available) return {
+    data: { current, latest, available, updated: false },
+    text: available ? `homelab ${latest} is available (installed ${current}). Run homelab update.` :
+      `homelab ${current} is up to date.`,
+  }
+  io.log(`Checking homelab ${latest} before replacing ${current}…`)
+  let bytes
+  try { bytes = await download(release) }
+  catch { throw new Stop('Could not download the GitHub asset securely. Your installation is unchanged.') }
+  installRelease(io, release, bytes)
+  return { data: { current: latest, previous: current, latest, available: false, updated: true },
+    text: `Updated homelab from ${current} to ${latest}.` }
+}

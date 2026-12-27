@@ -189,9 +189,27 @@ export async function event(request, name) {
   return new Response('ok')
 }
 
+function authorized(store, request) {
+  return store.env.MONITORING === 'true' && store.env.OPERATIONS_TOKEN &&
+    request.headers.get('Authorization') === 'Bearer ' + store.env.OPERATIONS_TOKEN
+}
+
+// Project only the public TLS anchor and tailnet address needed by the
+// read-only PVE client. Never send the enrollment record or an old binding.
+export function inventory(request) {
+  if (!authorized(this, request)) return refused()
+  const hosts = Object.entries(JSON.parse(this.env.HOSTS ?? '{}')).map(([name, { generation }]) => {
+    const host = this.kv.get('host:' + name)
+    if (host?.name !== name || host.generation !== generation)
+      return { name, generation, state: 'pending' }
+    const row = { name, generation, state: host.state }
+    return host.state === 'verified' ? { ...row, address: host.address, ca: host.ca } : row
+  })
+  return Response.json({ domain: this.env.DOMAIN, hosts }, { headers: { 'Cache-Control': 'no-store' } })
+}
+
 export async function alerts(request) {
-  if (this.env.MONITORING !== 'true' || !this.env.OPERATIONS_TOKEN ||
-      request.headers.get('Authorization') !== 'Bearer ' + this.env.OPERATIONS_TOKEN) return refused()
+  if (!authorized(this, request)) return refused()
   const body = request.method === 'PUT' ? await request.json().catch(() => null) : null
   const state = read(this)
   if (request.method === 'PUT') {

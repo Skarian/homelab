@@ -17,7 +17,7 @@ on:
         options: [start, shutdown, reboot]
         required: true
       confirm:
-        description: Fresh inventory confirmation from deploy/power.py
+        description: Fresh inventory confirmation from the homelab CLI
         required: true
 
 permissions:

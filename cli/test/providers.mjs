@@ -1,0 +1,356 @@
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { IO, Stop, hex } from '../dist/io.mjs'
+import { readField } from '../dist/vault.mjs'
+import { credentials, options } from '../dist/setup/wizard.mjs'
+import { verify } from '../dist/setup/proof.mjs'
+
+export const secret = 'NEVER_ECHO'
+export const domain = 'example.test'
+export const account = 'a'.repeat(32)
+export const zone = 'c'.repeat(32)
+export const id = i => i.toString(16).padStart(32, '0')
+const flag = (args, name) => args[args.indexOf(name) + 1]
+const json = JSON.stringify
+const listing = (key, rows) => ({ [key]: rows, total_count: rows.length })
+
+// Simulate the provider protocols, including the exact CLI arguments. No
+// external command is run except local generation of a disposable TLS pair.
+export class Providers extends IO {
+  repo = 'owner/homelab'
+  zones = [{ name: domain, id: zone, status: 'active', account: { id: account } }]
+  vaults = []
+  items = {}
+  writes = []
+  access = {}
+  envs = {}
+  repoVars = {}
+  tokens = {}
+  keys = {}
+  records = []
+  buckets = []
+  services = []
+  jobs = []
+  output = []
+  secrets = {}
+  worker = false
+  fleet = { first: { name: 'first', generation: 1, state: 'verified', address: '100.64.0.2' } }
+  prompts = []
+  consent = 0
+  marker = ''
+  get interactive() { return true }
+
+  constructor(t) {
+    super()
+    this.cwd = this.home = realpathSync(mkdtempSync(join(tmpdir(), 'homelab-provider-')))
+    t.after(() => {
+      rmSync(this.cwd, { force: true, recursive: true })
+      const log = this.output.join('\n')
+      assert.doesNotMatch(log, /NEVER_ECHO|otpauth:|ops_|tskey-api-|github_pat_/)
+      for (const items of Object.values(this.items)) for (const item of Object.values(items)) {
+        for (const f of item.fields)
+          if (['CONCEALED', 'OTP'].includes(f.type) && f.value.length > 12) assert.ok(!log.includes(f.value))
+      }
+    })
+    for (const d of ['config', 'docs', '.ssh']) mkdirSync(join(this.cwd, d))
+    for (const file of ['operations.md', 'staging.md']) writeFileSync(join(this.cwd, 'docs', file), '')
+    writeFileSync(join(this.cwd, '.ssh/key.pub'), 'ssh-ed25519 AAAA')
+    this.path = join(this.cwd, 'config/domain')
+    writeFileSync(this.path, domain + '\n')
+  }
+
+  checkout() { return this.repo.toLowerCase() }
+  log(line) { this.output.push(line) }
+  guide(url, message) { this.log(url + ' ' + message) }
+  async ask(text, hidden) {
+    this.prompts.push(text)
+    if (text.startsWith('Email for')) return ''
+    if (text.startsWith('Enter a number')) return '1'
+    if (text.startsWith('Choose a Cloudflare')) return this.choice ?? '1'
+    if (text.startsWith('Paste the new')) { assert.equal(hidden, true); return 'github_pat_' + hex(24) }
+    if (text.startsWith('Temporary Tailscale')) { assert.equal(hidden, true); return 'tskey-api-' + hex(24) }
+    if (text.startsWith('Type retired')) return 'retired'
+    if (text.startsWith('Enter to obtain')) return 'import'
+    if (this.decline && text.includes(this.decline)) return 'no'
+    assert.match(text, /Type yes/)
+    return 'yes'
+  }
+
+  async file(message) {
+    if (message.includes('Desktop client')) {
+      const file = join(this.cwd, 'app.json')
+      const project = this.sameProject ? 111 : [111, 222, 333][this.consent++]
+      writeFileSync(file, json({ installed: { client_id: project + '-abc.apps.googleusercontent.com', client_secret: secret } }))
+      return file
+    }
+    if (message.includes('full chain')) {
+      this.cert = pair(this.cwd, 'backup.staging.' + this.repoVars.LAB_DOMAIN)
+      return this.cert.chain
+    }
+    return this.cert.key
+  }
+
+  run(tool, args, opts = {}) {
+    const { data, env } = opts
+    assert.doesNotMatch(args.join(' '), /NEVER_ECHO|otpauth:|ops_|tskey-api-|github_pat_/)
+    if (tool === 'git') return this.dirty ? ' M config/domain' : ''
+    if (tool === 'ssh-keygen') return '256 SHA256:AAAA test key'
+    if (tool === 'tailscale') return json({ BackendState: 'Running', CurrentTailnet: { MagicDNSSuffix: 'lab.ts.net' },
+      Self: { ID: 'node', UserID: 123 }, User: { 123: { LoginName: 'owner@lab.test' } } })
+    if (tool === 'aws') {
+      assert.equal(opts.isolated, true)
+      assert.deepEqual(Object.keys(env).sort(), ['AWS_ACCESS_KEY_ID', 'AWS_DEFAULT_REGION', 'AWS_EC2_METADATA_DISABLED', 'AWS_SECRET_ACCESS_KEY', 'PATH'])
+      assert.equal(env.AWS_SECRET_ACCESS_KEY, readField(this.item(0, 'terraform'), 'secret-access-key'))
+      return '{}'
+    }
+    if (tool === 'op') return this.op(args, data, env)
+    if (tool === 'cf') return json(this.cf(args, env))
+    if (tool === 'gh') {
+      if (args[0] === 'secret') {
+        const target = flag(args, '--env'), key = args[2]
+        assert.equal(flag(args, '--repo'), this.repo)
+        assert.ok(data && !args.includes(data))
+        this.writes.push('secret ' + key)
+        this.envs[target].secrets[key] = String(this.writes.length)
+        this.secrets[key] = data
+        return ''
+      }
+      const method = flag(args, '--method')
+      const route = args[args.indexOf('--method') + 2]
+      return json(this.github(route.replace(/^repos\/[^/]+\/[^/]+\/?/, '').split('?')[0], method, data))
+    }
+    if (tool === 'rclone') {
+      assert.equal(env.RCLONE_CONFIG_GDRIVE_CLIENT_SECRET, secret)
+      const token = { refresh_token: this.forcedRefresh ?? secret + hex(8) }
+      this.writes.push('consent')
+      writeFileSync(flag(args, '--config'), '[gdrive]\ntoken = ' + json(token) + '\n')
+      return ''
+    }
+    if (tool === 'openssl' && args[0] === 'verify') return ''
+    assert.fail('Unexpected provider ' + tool)
+  }
+
+  op(args, data, env) {
+    const [kind, action, key] = args
+    if (kind === 'whoami') return json({ email: 'me@example.test', account_uuid: secret })
+    if (kind === 'service-account') {
+      const token = 'ops_' + hex(24)
+      const names = args.flatMap((v, i) => v === '--vault' ? [args[i + 1]] : [])
+      this.writes.push('service ' + key)
+      this.access[token] = names
+      return token
+    }
+    const permissions = env?.OP_SERVICE_ACCOUNT_TOKEN && this.access[env.OP_SERVICE_ACCOUNT_TOKEN]
+    if (kind === 'vault') {
+      if (action === 'get') return json(this.vaults.find(v => v.name === key))
+      if (action === 'list') return json(this.vaults.filter(v => !permissions || permissions.some(s => s.startsWith(v.name + ':'))))
+      assert.equal(action, 'create')
+      this.writes.push('vault ' + key)
+      const v = { name: key, id: String.fromCharCode(97 + this.vaults.length).repeat(26) }
+      this.vaults.push(v)
+      this.items[v.id] = {}
+      return json(v)
+    }
+    assert.equal(kind, 'item')
+    const vault = flag(args, '--vault'), rows = this.items[vault]
+    if (action === 'list') return json(Object.values(rows))
+    if (action === 'get') {
+      if (key === '-') return data.map(e => {
+        assert.equal(e.vault.id, vault)
+        return json(rows[e.id])
+      }).join('\n')
+      return json(Object.values(rows).find(row => [row.title, row.id].includes(key)))
+    }
+    assert.ok(['create', 'edit'].includes(action))
+    const entry = structuredClone(data)
+    if (action === 'create') {
+      assert.equal(key, '-')
+      Object.assign(entry, { id: String(Object.keys(rows).length).padStart(26, '0'), vault: { id: vault }, version: 0 })
+    } else assert.equal(entry.version, rows[key].version)
+    entry.version++
+    for (const f of entry.fields) f.id ??= f.label
+    rows[entry.id] = entry
+    this.writes.push(action + ' ' + entry.title)
+    if (this.lost === entry.title) {
+      this.lost = null
+      throw new Stop('Lost vault reply')
+    }
+    return json(entry)
+  }
+
+  github(path, method, data) {
+    const login = this.repo.split('/')[0]
+    if (method !== 'GET') this.writes.push(method + ' ' + path)
+    if (path === '/user') return { login }
+    if (!path) return { full_name: this.repo, owner: { login }, permissions: { admin: true }, default_branch: 'main' }
+    if (path === 'contents/hosts.json') return { type: 'file', encoding: 'base64', content: Buffer.from('{"first":{"generation":1}}').toString('base64') }
+    if (path === 'environments') return listing('environments', Object.keys(this.envs).map(name => ({ name })))
+    if (path.startsWith('actions/workflows/')) {
+      const file = path.split('/')[2]
+      if (path.endsWith('/dispatches')) {
+        assert.equal(data.ref, 'main')
+        const inputs = data.inputs
+        const label = file === 'credentials.yml' ? 'Credential check' : 'Credential rollout'
+        const id = this.addJob(file, label + ' ' + inputs.receipt, inputs)
+        if (this.lostDeploy && file === 'deploy.yml') {
+          this.lostDeploy = false
+          throw new Stop('Lost dispatch')
+        }
+        return { workflow_run_id: id }
+      }
+      if (path.endsWith('/runs')) return { workflow_runs: this.jobs.filter(j => j.path.endsWith(file)) }
+      return { state: 'active', path: '.github/workflows/' + file }
+    }
+    if (path.startsWith('actions/runs/')) {
+      const job = this.jobs[Number(path.split('/')[2]) - 1]
+      if (path.endsWith('/jobs')) return listing('jobs', [{ name: job.path.includes('deploy') ? 'deploy' : 'verify', conclusion: job.conclusion }])
+      return job
+    }
+    if (path === 'actions/variables') {
+      if (data) { assert.ok(!(data.name in this.repoVars)); this.repoVars[data.name] = data.value; return {} }
+      return listing('variables', Object.entries(this.repoVars).map(([name, value]) => ({ name, value })))
+    }
+    if (path === 'actions/variables/LAB_DOMAIN') return { value: this.repoVars.LAB_DOMAIN }
+    if (path === 'actions/secrets') return listing('secrets', this.shared || [])
+    const [, name, type, key] = path.split('/')
+    if (!type) {
+      if (method === 'PUT') this.envs[name] = { policy: data, variables: {}, secrets: {}, rules: [] }
+      return this.envs[name].policy
+    }
+    const env = this.envs[name]
+    if (type === 'deployment-branch-policies') {
+      if (data) env.rules.push(data)
+      return listing('branch_policies', env.rules)
+    }
+    const obj = env[type]
+    if (data) { obj[data.name] = data.value; return {} }
+    const valueKey = type === 'variables' ? 'value' : 'updated_at'
+    if (key) return { name: key, [valueKey]: obj[key] }
+    return listing(type, Object.entries(obj).map(([name, value]) => ({ name, [valueKey]: value })))
+  }
+
+  addJob(file, title, inputs, skipped = false) {
+    const id = this.jobs.length + 1
+    const failed = file === 'deploy.yml' ? this.failDeploy : this.failCheck
+    this.jobs.push({ id, inputs, event: 'workflow_dispatch', head_branch: 'main', path: '.github/workflows/' + file,
+      status: 'completed', run_attempt: 1, actor: { login: this.repo.split('/')[0] }, display_title: title,
+      conclusion: skipped ? 'skipped' : failed ? 'failure' : 'success' })
+    return id
+  }
+
+  cf(args, env) {
+    const [kind, , action] = args
+    if (kind === 'zones') {
+      if (args.includes('--name')) return this.zones.filter(row => row.name === args.at(-1))
+      const start = (Number(flag(args, '--page')) - 1) * 50
+      return this.zones.slice(start, start + 50)
+    }
+    if (kind === 'dns') {
+      if (action === 'create') { this.writes.push('dns'); this.records.push(JSON.parse(args.at(-1))) }
+      return this.records
+    }
+    assert.equal(env.CLOUDFLARE_ACCOUNT_ID, account)
+    if (kind === 'workers') return this.worker ? [{ script_name: 'homelab-enroll' }] : []
+    if (action === 'permission-groups') return ['Workers Scripts Write', 'DNS Write', 'Zone Read', 'Workers Routes Write',
+      'Workers R2 Storage Bucket Item Write', 'Cloudflare Tunnel Write', 'Workers R2 Storage Write'].map((name, i) => ({ name, id: id(i) }))
+    if (kind === 'r2') {
+      if (action === 'list') return { buckets: this.buckets.map(name => ({ name })) }
+      this.buckets.push(args.at(-1))
+      this.writes.push('bucket ' + args.at(-1))
+      return { name: args.at(-1) }
+    }
+    assert.equal(kind, 'accounts')
+    if (action === 'list') return Object.values(this.tokens)
+    if (action === 'create') {
+      this.writes.push('cf-token ' + args[4])
+      const key = id(this.writes.length)
+      this.tokens[key] = { id: key, name: args[4], status: 'active', policies: JSON.parse(args.at(-1)) }
+      if (this.lostIssue) { this.lostIssue = false; throw new Stop('Lost credential reply') }
+      return { ...this.tokens[key], value: secret + hex(16) }
+    }
+    if (action === 'get') return this.tokens[args[3]]
+    assert.equal(action, 'delete')
+    this.writes.push('revoke ' + args[3])
+    delete this.tokens[args[3]]
+    return {}
+  }
+
+  async request(host, path, opts) {
+    const { data, method, bearer } = opts
+    if (host === 'api.github.com') {
+      assert.equal(path, '/repos/' + this.repo + '/actions/workflows/deploy.yml/dispatches')
+      assert.equal(data.inputs.check_dispatch, 'true')
+      assert.match(bearer, /^github_pat_/)
+      return { workflow_run_id: this.addJob('deploy.yml', 'Enrollment dispatch check', data.inputs, true) }
+    }
+    if (host === 'acme-v02.api.letsencrypt.org') return { meta: { termsOfService: 'https://letsencrypt.org/documents/test.pdf' } }
+    if (host === 'api.cloudflare.com') { assert.ok(bearer.startsWith(secret)); return { success: true } }
+    if (host === 'enroll.' + this.repoVars.LAB_DOMAIN) {
+      assert.equal(path, '/hosts')
+      return { hosts: this.fleet }
+    }
+    if (host === 'api.tailscale.com') {
+      if (path.endsWith('/oauth/token')) return { access_token: secret }
+      assert.match(bearer, /^tskey-api-/)
+      if (path.endsWith('device/node')) return { nodeId: 'node', name: 'desktop.lab.ts.net' }
+      if (path.includes('vip-services')) {
+        if (method === 'PUT') { this.services.push(data); this.writes.push('service') }
+        if (path.endsWith('/vip-services')) return { vipServices: this.services }
+        return { ...this.services[0], addrs: ['100.64.2.1'] }
+      }
+      if (path.endsWith('keys?all=true')) return { keys: Object.values(this.keys) }
+      if (method === 'POST') {
+        this.writes.push('tailscale')
+        const key = 'ts' + this.writes.length
+        this.keys[key] = { ...data, id: key, audience: 'aud-' + key }
+        return { ...this.keys[key], key: secret + hex(12) }
+      }
+      const id = path.split('/').at(-1)
+      if (method === 'DELETE') { this.writes.push('revoke ' + id); delete this.keys[id]; return {} }
+      return this.keys[id]
+    }
+    if (host === 'oauth2.googleapis.com') {
+      if (path === '/token') return { access_token: new URLSearchParams(data).get('client_id') }
+      return { aud: bearer, scope: this.wrongScope ? 'drive' : 'https://www.googleapis.com/auth/drive.file' }
+    }
+    assert.equal(host, 'www.googleapis.com')
+    if (path.includes('about?')) return { user: { permissionId: 'same-google-owner' } }
+    if (method === 'POST') {
+      this.writes.push('sentinel')
+      this.marker = 'private-marker'
+      return { id: this.marker }
+    }
+    if (path.includes('files?')) return { files: this.marker ? [{ id: this.marker, ownedByMe: true }] : [] }
+    if (bearer.startsWith('333') && !this.readable) return null
+    return { id: this.marker, trashed: false }
+  }
+
+  item(vault, title) { return Object.values(this.items[this.vaults[vault].id]).find(e => e.title === title) }
+  state() { return JSON.parse(readField(this.item(0, 'homelab-setup'), 'receipts')) }
+  snapshot() {
+    return structuredClone([this.writes, this.repoVars, this.envs, this.vaults, this.items, this.jobs, this.access,
+      this.buckets, this.keys, this.tokens, this.services, this.records, readFileSync(this.path, 'utf8')])
+  }
+  active() { this.repoVars.LAB_ENABLED = 'true'; this.worker = true }
+  execute(command = 'init', args = {}, groups = []) {
+    return credentials(this, options(command, args, groups), () => ['synthetic'])
+  }
+  rotate(groups = [], args = {}) { return this.execute('credentials rotate', args, groups) }
+  proof(target = 'production', override = {}) {
+    const variables = this.envs[target].variables
+    const env = { ...this.repoVars, ...variables, GITHUB_REPOSITORY: this.repo, TARGET: target, VAULT: variables.OP_VAULT,
+      TICKET: this.state().checks[target].ticket, OP_SERVICE_ACCOUNT_TOKEN: this.secrets[
+        target === 'production' ? 'OP_SERVICE_ACCOUNT_TOKEN' : 'STAGING_VAULT_TOKEN'], ...override }
+    return verify(this, env)
+  }
+}
+
+export function pair(dir, host) {
+  const chain = join(dir, 'test.crt'), key = join(dir, 'test.key'), config = join(dir, 'req.cnf')
+  writeFileSync(config, `[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=${host}\n[ext]\nsubjectAltName=DNS:${host}\n`)
+  new IO().run('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-config', config,
+    '-keyout', key, '-out', chain], { cwd: dir })
+  return { key, chain }
+}

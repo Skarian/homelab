@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { GitHub } from '../dist/github.mjs'
+import { Lab } from '../dist/lab.mjs'
+import { childEnv, IO, readDomain } from '../dist/io.mjs'
+import { commands, completion, help, parse, versions } from '../dist/commands.mjs'
+import { saveDomain } from '../dist/setup/wizard.mjs'
+import { certificate, validate } from '../dist/setup/staging.mjs'
+import { pair } from './providers.mjs'
+
+const bin = fileURLToPath(new URL('../dist/main.mjs', import.meta.url))
+const host = 'backup.staging.example.test'
+const forbidden = 'secret-never-printed'
+const cli = (...args) => spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8', timeout: 10_000,
+  env: { ...childEnv('node'), HOMELAB_OPERATIONS_TOKEN: forbidden } })
+
+function temporary(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lab fixture ')))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 4 }))
+  return dir
+}
+
+test('version, contextual help and JSON work outside any configured lab', () => {
+  assert.equal(cli('-V').stdout.trim(), 'homelab ' + versions.version)
+  assert.match(cli().stdout, /homelab doctor/)
+  assert.match(cli('help', 'backup', 'restore').stdout, /--snapshot/)
+  assert.match(cli('credentials').stdout, /credentials rotate/)
+  assert.equal(parse(['host', 'capacity', '--json']).name, 'host capacity')
+  assert.throws(() => parse(['host', 'capacity', 'first', 'second']), { exit: 2 })
+  const result = cli('--json', 'version')
+  assert.equal(result.status, 0)
+  assert.equal(result.stderr, '')
+  assert.deepEqual(JSON.parse(result.stdout), { ok: true, command: 'version', data: { version: versions.version } })
+  const doctor = cli('doctor', '--tools-only', '--json')
+  assert.ok([0, 4].includes(doctor.status))
+  const { data } = JSON.parse(doctor.stdout)
+  assert.ok(data.tools.some(t => t.tool === 'op' && t.required))
+  assert.ok(!data.tools.some(t => t.tool === 'python'))
+  assert.ok(!data.repo)
+})
+
+test('every recognized command is discoverable, parses its own syntax and supports help', () => {
+  const all = help('').text
+  for (const cmd of commands) {
+    assert.ok(all.includes(cmd.name))
+    const words = cmd.name.split(' ')
+    const context = parse([...words, '-h'])
+    assert.equal(context.help, true)
+    assert.equal(context.name, cmd.name)
+    assert.equal(help(context.name).data.commands.length, 1)
+    if (cmd.positional && !cmd.positional.startsWith('[')) words.push('example')
+    assert.equal(parse(words).name, cmd.name)
+  }
+  for (const shell of ['bash', 'zsh', 'fish', 'powershell']) {
+    const { text } = completion(shell)
+    assert.match(text, /health/)
+    assert.match(text, /--snapshot/)
+    assert.match(text, /--check/)
+  }
+  assert.throws(() => completion('unsupported'), { exit: 2 })
+})
+
+test('errors use one JSON record and never reflect unknown arguments, credentials or stdin', () => {
+  for (const args of [['vm', 'stop', '202', '--yes'], ['vm', 'ssh', '202'], ['health', '--host', 'a', '--host=b'],
+    ['staging', 'start', '--minutes'], ['health', '--' + forbidden], ['backup', 'restore'], ['host', 'inspect', '../bad']]) {
+    const result = cli(...args, '--json')
+    assert.equal(result.status, 2)
+    assert.equal(result.stderr, '')
+    assert.equal(JSON.parse(result.stdout).error.code, 'usage')
+    assert.ok(!result.stdout.includes(forbidden))
+  }
+  const result = cli('health', '--json')
+  assert.equal(result.status, 1)
+  assert.match(JSON.parse(result.stdout).error.message, /HOMELAB_DOMAIN/)
+  assert.ok(!result.stdout.includes(forbidden))
+})
+
+test('external tools receive only the intended credentials', () => {
+  const keys = ['OP_SERVICE_ACCOUNT_TOKEN', 'OP_SESSION_OTHER', 'RCLONE_CONFIG', 'GITHUB_TOKEN', 'GH_TOKEN',
+    'CF_API_TOKEN', 'LEGO_DOMAINS', 'HOMELAB_PVE_READERS', 'OPERATIONS_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'NODE_OPTIONS']
+  const before = { ...process.env }
+  try {
+    for (const key of keys) process.env[key] = forbidden
+    const env = childEnv('cf')
+    for (const key of keys) assert.equal(env[key], undefined)
+    const op = childEnv('op', { OP_SERVICE_ACCOUNT_TOKEN: 'specific' })
+    assert.equal(op.OP_SESSION_OTHER, undefined)
+    assert.equal(op.OP_SERVICE_ACCOUNT_TOKEN, 'specific')
+    assert.equal(childEnv('op').OP_SESSION_OTHER, forbidden)
+  } finally {
+    for (const key of keys) {
+      if (before[key] === undefined) delete process.env[key]
+      else process.env[key] = before[key]
+    }
+  }
+})
+
+test('a real clone keeps local edits, Git index and unrelated files intact during domain sync', t => {
+  const io = new IO()
+  io.cwd = temporary(t)
+  const git = (...args) => io.run('git', args, { env: { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(io.cwd, 'empty') } })
+  git('init', '--quiet')
+  git('remote', 'add', 'origin', 'git@github.com:owner/lab.git')
+  mkdirSync(join(io.cwd, 'config'))
+  const domain = join(io.cwd, 'config/domain')
+  writeFileSync(domain, 'upstream.test\n')
+  git('add', 'config/domain')
+  git('-c', 'user.name=fixture', '-c', 'user.email=cli@example.test', '-c', 'commit.gpgsign=false',
+    'commit', '-qm', 'fixture')
+  assert.equal(io.checkout(), 'owner/lab')
+  writeFileSync(join(io.cwd, 'other'), 'keep')
+  git('add', 'other')
+  const index = git('write-tree')
+  saveDomain(io, readDomain(io.cwd), 'owner.test')
+  assert.equal(readDomain(io.cwd), 'owner.test\n')
+  assert.throws(() => saveDomain(io, 'owner.test\n', 'third.test'), /local|changes/i)
+  assert.equal(readDomain(io.cwd), 'owner.test\n')
+  assert.equal(git('write-tree'), index)
+  assert.equal(git('show', ':other'), 'keep')
+  git('remote', 'set-url', 'origin', 'https://wrong.invalid/owner/lab')
+  assert.throws(() => io.checkout(), /github.com/)
+})
+
+test('GitHub variables can span pages and an incomplete result cannot hide a binding', () => {
+  const gh = new GitHub(new IO(), 'owner/lab')
+  gh.api = path => ({ total_count: 31, variables: path.endsWith('&page=1')
+    ? Array.from({ length: 30 }, (_, i) => ({ name: String(i) })) : [{ name: 'LAB_DOMAIN' }] })
+  assert.equal(gh.list('actions/variables', 'variables').at(-1).name, 'LAB_DOMAIN')
+  gh.api = () => ({ total_count: 31, variables: [] })
+  assert.throws(() => gh.list('actions/variables', 'variables'), /Incomplete/)
+})
+
+test('owner reads require the matching private lab receipt before any password lookup', async () => {
+  const io = new IO(), vault = 'v'.repeat(26), recovery = 'r'.repeat(26)
+  const vars = { LAB_DOMAIN: 'example.test', OP_VAULT: 'existing', RECOVERY_VAULT_ID: recovery }
+  const receipt = { target: { domain: vars.LAB_DOMAIN, repo: 'other/lab' }, binding: { lab: vault, recovery } }
+  const item = { title: 'homelab-setup', vault: { id: vault } }
+  const original = process.env
+  process.env = childEnv('node')
+  let reads = 0
+  try {
+    io.run = (tool, args) => {
+      if (tool === 'gh') {
+        if (args[7].endsWith('/LAB_DOMAIN')) return JSON.stringify({ value: vars.LAB_DOMAIN })
+        const variables = Object.entries(vars).map(([name, value]) => ({ name, value }))
+        return JSON.stringify({ total_count: variables.length, variables })
+      }
+      assert.equal(tool, 'op')
+      if (args[0] === 'read') {
+        reads++
+        assert.equal(args[1], 'op://' + vault + '/monitoring/password')
+        return forbidden
+      }
+      assert.deepEqual(args.slice(0, 5), ['item', 'get', 'homelab-setup', '--vault', 'existing'])
+      return JSON.stringify({ ...item, fields: [{ label: 'receipts', value: JSON.stringify(receipt) }] })
+    }
+    io.request = async (name, path, { bearer }) => {
+      assert.equal(name, 'enroll.example.test')
+      assert.equal(bearer, forbidden)
+      return { hosts: [], domain: vars.LAB_DOMAIN }
+    }
+    const lab = new Lab(io, 'owner/lab')
+    await assert.rejects(lab.hosts(), /receipt/)
+    assert.equal(reads, 0)
+    receipt.target.repo = 'owner/lab'
+    await lab.hosts()
+    await lab.worker('history')
+    assert.equal(reads, 1)
+  } finally { process.env = original }
+})
+
+test('the HTTPS transport pins CA, address and DNS identity, hides provider text and refuses redirects', async t => {
+  const { key, chain } = pair(temporary(t), host)
+  const ca = readFileSync(chain, 'utf8'), io = new IO()
+  const server = createServer({ key: readFileSync(key), cert: ca }, (req, res) => {
+    if (req.url === '/redirect') res.writeHead(302, { Location: '/ok' })
+    else if (req.url === '/invalid') res.writeHead(500)
+    else {
+      assert.equal(req.headers.authorization, 'Bearer ' + forbidden)
+      assert.equal(req.socket.servername, host)
+      return res.end('{"verified":true}')
+    }
+    res.end(forbidden)
+  })
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const options = { address: '127.0.0.1', port: server.address().port, ca, bearer: forbidden, reason: 'provider failed' }
+  assert.deepEqual(await io.request(host, '/ok', options), { verified: true })
+  await assert.rejects(io.request('wrong.test', '/ok', options), /^Error: provider failed$/)
+  await assert.rejects(io.request(host, '/ok', { ...options, ca: undefined }), /provider failed/)
+  await assert.rejects(io.request(host, '/redirect', options), /^Error: provider failed \(HTTP 302\)$/)
+  await assert.rejects(io.request(host, '/invalid', options), /^Error: provider failed \(HTTP 500\)$/)
+})
+
+test('local TLS validation rejects another name or key and lego sees the DNS secret only in its environment', async t => {
+  const dir = temporary(t), { key, chain } = pair(dir, host)
+  const io = new IO(), run = io.run.bind(io)
+  const terms = 'https://letsencrypt.org/documents/current.pdf'
+  let version, output
+  io.ask = async () => ''
+  io.request = async () => ({ meta: { termsOfService: terms } })
+  io.run = (name, args, opts) => {
+    if (name !== 'lego') return run(name, args, { ...opts, env: { SSL_CERT_FILE: chain } })
+    if (args[0] === '--version') return 'lego version ' + version + '.1.2'
+    assert.equal(version === 5 ? args[0] : args.at(-1), 'run')
+    assert.ok(args.includes(host) && !args.includes(forbidden))
+    assert.deepEqual(opts.env, { CF_DNS_API_TOKEN: forbidden })
+    output = opts.cwd
+    mkdirSync(join(output, 'certificates'))
+    copyFileSync(chain, join(output, 'certificates', host + '.crt'))
+    copyFileSync(key, join(output, 'certificates', host + '.key'))
+  }
+  const lab = { io, get: (_, field) => field === 'email' ? 'me@example.test' : forbidden }
+  for (version of [4, 5]) {
+    const result = await certificate(lab, 'example.test', terms, true)
+    assert.deepEqual(Object.keys(result).sort(), ['chain-base64', 'key-base64'])
+    assert.ok(!existsSync(output))
+  }
+  await assert.rejects(certificate(lab, 'example.test', 'stale', true), /agreement/)
+  assert.throws(() => validate(io, 'other.example.test', chain, key), /single-name/)
+  assert.throws(() => validate(io, host, chain, pair(temporary(t), host).key), /matching key/)
+})

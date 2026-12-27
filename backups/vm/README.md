@@ -57,22 +57,22 @@ history, vault material, full resource plans or logs into a public PR.
 
 After commissioning the dashboards, monitoring and VM backups, run a full
 Deploy to register each source namespace and install the timer. An authorized
-agent uses the [operations credential](../../docs/monitoring.md) in
-`OPERATIONS_TOKEN` in a private terminal. `DOMAIN` defaults to `config/domain`.
+agent can prepare a request with [scoped CLI access](../../docs/cli.md#agent-access).
 These examples use the sample source `first` and destination `second`.
 
 ```sh
-python3 -B deploy/restore.py history
-python3 -B deploy/restore.py prepare first vm/302/2026-12-23T02:32:41Z second 2 402 local-lvm
+homelab backup history
+homelab backup list --source first --vm 302
+homelab backup restore 302 --source first --snapshot vm/302/2026-12-23T02:32:41Z --to second --id 402 --storage local-lvm --prepare
 ```
 
-The arguments are source namespace, exact point, destination, verified
-destination generation, free new VM ID and local destination store. Check
-the destination against Git as well as live inventory. The command prints
-a `gh workflow run` command containing only a random request ID. It expires
-after an hour. On the owner's instruction, dispatch that command with the
-owner's GitHub identity. The operations credential alone cannot start an
-action. A fresh owner dispatch on protected `main` claims the request
+Check the exact snapshot, destination, unused VM ID and datastore against
+Git and live inventory. The CLI looks up the destination generation.
+`--dry-run` only previews the request. `--prepare` saves it for one hour.
+The owner uses `homelab backup approve REQUEST_ID` to review and dispatch.
+Only the random request ID goes to GitHub. For a direct interactive
+restore as the owner, omit `--prepare`. The operations credential alone
+cannot start a restore. A fresh owner dispatch on protected `main` claims the request
 once under the Deploy lock. The runner reads the source writer and existing
 encryption key from 1Password. Only the enrolled destination receives those
 values over host-key-pinned SSH. A host administrator can see source access

@@ -56,4 +56,4 @@ if __name__ == "__main__":
         else:
             sys.exit("Expected authorize or confirm.")
     except Exception:
-        sys.exit("Check 1Password access and resume any pending credential rollout with lab rotate.")
+        sys.exit("Check 1Password access and resume any pending credential rollout with homelab credentials rotate.")

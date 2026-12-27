@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       request:
-        description: Opaque single-use request ID from deploy/restore.py prepare
+        description: Opaque single-use request ID from homelab backup restore --prepare
         required: true
         type: string
 

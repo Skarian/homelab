@@ -48,15 +48,6 @@ CURRENT = {"guests": {}, "cpus": 4, "memory": 4 * GiB, "stores": {"local": {
 
 
 class Flow(unittest.TestCase):
-    def test_private_history_and_request(self):
-        with (patch.dict(os.environ, {"OPERATIONS_TOKEN": "ops", "DOMAIN": "lab.test"}, clear=True),
-              patch("restore.enrollment", return_value=json.dumps({"id": JOB["id"]})) as worker,
-              patch.object(sys, "argv", ["restore", "prepare", "first", JOB["snapshot"], "second", "2", "402", "local"]),
-              patch.object(sys, "stdout", new_callable=StringIO) as output):
-            restore.main()
-            self.assertEqual(output.getvalue().strip(), "gh workflow run restore.yml --ref main -f request=" + JOB["id"])
-            self.assertEqual(worker.call_args.args[3]["target"], 402)
-
     @patch.dict(os.environ, ENV, clear=True)
     @patch("restore.enrollment")
     def test_gate_before_claim(self, worker):
