@@ -6,6 +6,7 @@ configured from `main` by GitHub Actions.
 
 ## Layout
 
+- [Homelab CLI](docs/cli.md) guides setup and provides the same commands on macOS, Windows and Linux.
 - [Host inventory](hosts.json) assigns machine names and install generations.
 - [Enrollment](enroll/) binds machines to the inventory and tracks health.
 - [Installer](installer/) builds the reusable USB image.
@@ -19,16 +20,26 @@ configured from `main` by GitHub Actions.
 
 ## Start here
 
-1. Fork this repository into your personal GitHub account, enable Actions
-   and clone your fork. Use its trusted `main` branch.
-2. [Sign in to the provider CLIs](docs/credentials.md#what-you-need-once).
-   Run `.\lab.ps1 setup` on Windows or `./lab setup` on Linux or macOS.
+Install the CLI from [GitHub Releases](https://github.com/Skarian/homelab/releases)
+with Node.js 22.18 or later and npm. The bundle contains compiled JavaScript
+and has no runtime package dependencies.
+
+```sh
+npm install --global --ignore-scripts https://github.com/Skarian/homelab/releases/latest/download/homelab.tgz
+```
+
+1. Fork this repository into your personal GitHub account, enable Actions,
+   clone your fork and run `homelab doctor` from its trusted `main` branch.
+2. [Sign in to the provider CLIs](docs/credentials.md#what-you-need-once)
+   and run `homelab init`. Use `homelab init --dry-run` to preview first.
    Pick your Cloudflare domain and review the vault names before approving.
    Add `--staging` if you want a separate staging environment.
 3. [Walk through the first host, a VM change and recovery](docs/first-host.md).
    [Check the virtual tests](tests/proxmox/README.md) and
    [rehearse a restore](backups/vm/README.md) before enabling the lab.
 
-See [monitoring](docs/monitoring.md), [maintenance](maintenance/README.md)
+After enrollment, run `homelab status` or `homelab health --live`.
+Use `homelab update` to upgrade the CLI. See the [command guide](docs/cli.md),
+[monitoring](docs/monitoring.md), [maintenance](maintenance/README.md)
 and [interactive staging](docs/staging.md) for day-to-day work.
 The [earlier architecture plan](docs/architecture-plan.md) records the original design.

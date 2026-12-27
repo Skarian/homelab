@@ -70,22 +70,19 @@ job. Check the next report in `/alerts`. The probe reads the two local PBS
 values leave the VM. Check the format on PBS upgrades. Verification can
 read from cache, so keep testing recovery from an empty cache as well.
 
-Email starts muted. Use the operations credential only on the private client.
-From the repository root with `OPERATIONS_TOKEN` loaded, inspect alerts and
-confirm the new setting with a second read.
+Email starts muted. From your trusted lab checkout, check the Worker
+with the [CLI](cli.md). Use `health --live` to also check the PDM inventory
+and each verified remote over the tailnet. For an agent use
+[scoped access](cli.md#agent-access). The CLI checks the setting after each change.
 
-```bash
-url="https://enroll.${DOMAIN:-$(<config/domain)}/alerts"
-alerts() {
-  printf 'Authorization: Bearer %s\n' "${OPERATIONS_TOKEN:?}" |
-    curl -fsS -H @- "$url" "$@"
-}
-alerts | jq
-alerts -X PUT --data '{"enabled":true}' | jq -e '.enabled'
-alerts | jq -e '.enabled'
+```sh
+homelab status
+homelab health --live
+homelab alerts list
+homelab alerts resume
 ```
 
-To mute, send `{"enabled":false}`. Reports and history keep updating. Every five
+Use `homelab alerts mute` to pause email. Reports and history keep updating. Every five
 minutes the Worker compares open incidents with the last successful email.
 It sends one summary for changed conditions, retries failed delivery and
 reconciles still-open incidents and recoveries on resume. An outage that starts

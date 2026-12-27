@@ -31,10 +31,10 @@ on:
         description: Why this deployment was requested
         required: false
       credential_rotation:
-        description: Pending owner request ID from lab rotate
+        description: Pending owner request ID from homelab credentials rotate
         type: string
       receipt:
-        description: Public attempt ID from lab rotate
+        description: Public attempt ID from homelab credentials rotate
         type: string
 
 permissions:

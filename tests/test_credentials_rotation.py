@@ -10,13 +10,45 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from credentials import local, vault
 from deploy import recovery
 
 with patch.dict(sys.modules, {"recovery": recovery}):
     from deploy import rotation
 
-from test_credentials import Passwords
+
+def read_field(item, label):
+    return next((f.get("value") for f in item["fields"] if f.get("label") == label), "")
+
+
+class Passwords:
+    def __init__(self):
+        self.items, self.writes = {}, []
+        self.lost = None
+
+    def __call__(self, kind, action, *args, data=None):
+        assert kind == "item"
+        key = args[args.index("--vault") + 1]
+        items = self.items.setdefault(key, {})
+        if action == "list":
+            return deepcopy(list(items.values()))
+        if action == "get":
+            return deepcopy(next(i for i in items.values() if args[0] in (i["title"], i["id"])))
+        assert action in ("create", "edit")
+        item = deepcopy(data)
+        if action == "create":
+            assert args[0] == "-"
+            item.update(id=f"{len(items):026d}", vault={"id": key}, version=0)
+        else:
+            assert item["version"] == items[args[0]]["version"]
+        item["version"] += 1
+        for field in item["fields"]:
+            field.setdefault("id", field["label"])
+        items[item["id"]] = item
+        self.writes.append((action, item["title"]))
+        if item["title"] == self.lost:
+            self.lost = None
+            raise RuntimeError("Lost reply")
+        return deepcopy(item)
 
 
 VAULT, LAB, REQUEST = "b"*26, "a"*26, "1"*32
@@ -29,8 +61,6 @@ class Pending(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / "ids"
         self.op = Passwords()
-        self.op("vault", "create", "example.test")
-        self.op("vault", "create", "recovery")
         self.environment = {"OP_SERVICE_ACCOUNT_TOKEN": "synthetic", "PLATFORM_ROTATION": REQUEST,
                             "ROTATION_ITEMS": str(self.path)}
 
@@ -57,20 +87,20 @@ class Pending(unittest.TestCase):
             self.assertEqual(roots, recovery.prepare(hosts, VAULT))
         item = self.op.items[VAULT][item_id]
         self.assertEqual(self.path.read_text().splitlines(), [item_id, item_id])
-        self.assertEqual(vault.read_field(item, "password"), "a"*32)
-        candidate = vault.read_field(item, recovery.NEXT)
+        self.assertEqual(read_field(item, "password"), "a"*32)
+        candidate = read_field(item, recovery.NEXT)
         self.assertNotEqual(candidate, "a"*32)
         self.assertEqual(roots["example"], {"generation": 1, "hash": "hash" + candidate, "previous": "hash" + "a"*32})
         with self.assertRaises(ValueError):
             recovery.confirm(VAULT, "0"*32, self.path)
         self.op.lost = TITLE
-        with self.assertRaisesRegex(local.Stop, "Lost reply"):
+        with self.assertRaisesRegex(RuntimeError, "Lost reply"):
             recovery.confirm(VAULT, REQUEST, self.path)
         writes = list(self.op.writes)
         recovery.confirm(VAULT, REQUEST, self.path)
         self.assertEqual(recovery.login(VAULT, TITLE), (item_id, candidate))
         self.assertEqual(self.op.writes, writes)
-        self.assertFalse(vault.read_field(self.op.items[VAULT][item_id], recovery.NEXT))
+        self.assertFalse(read_field(self.op.items[VAULT][item_id], recovery.NEXT))
 
     def test_one_time_token_lost_response_and_encryption_key_exclusion(self):
         title = "Proxmox backup writer example " + "d"*32 + " g1"
@@ -81,7 +111,7 @@ class Pending(unittest.TestCase):
         recovery_key = self.create(key, "example", "y"*100)
         before = deepcopy(self.op.items[VAULT][recovery_key])
         self.op.lost = title
-        with self.assertRaises(local.Stop):
+        with self.assertRaises(RuntimeError):
             recovery.login(VAULT, title, user, creator)
         self.assertEqual(recovery.login(VAULT, title, user, creator), (agent, "x"*32))
         self.assertEqual(recovery.login(VAULT, key, "example", creator, r"[a-z]{100}"), (recovery_key, "y"*100))
@@ -89,7 +119,7 @@ class Pending(unittest.TestCase):
         creator.assert_called_once_with("homelab-" + agent)
         self.assertEqual(self.op.items[VAULT][recovery_key], before)
         self.assertNotIn(recovery_key, self.path.read_text())
-        self.assertEqual(vault.read_field(self.op.items[VAULT][agent], "password"), "x"*32)
+        self.assertEqual(read_field(self.op.items[VAULT][agent], "password"), "x"*32)
 
     def test_other_rotations_or_missing_entries_cannot_reset_an_existing_login(self):
         self.create()
@@ -112,7 +142,7 @@ class Pending(unittest.TestCase):
                  "checks": {"production": {"passed": True, "batch": REQUEST}},
                  "rotation": {"id": REQUEST, "groups": ["platform", "access"],
                               "deployment": {"attempt": "2"*24, "run": 123}}}
-        item = {"category": "LOGIN", "title": vault.METADATA, "fields": [
+        item = {"category": "LOGIN", "title": "homelab-setup", "fields": [
             {"label": "receipts", "type": "CONCEALED", "value": json.dumps(state)}]}
         self.op("item", "create", "-", "--vault", LAB, data=item)
         self.assertEqual(rotation.authorize(env), {"request": REQUEST, "platform": REQUEST, "drive": ""})
@@ -123,48 +153,3 @@ class Pending(unittest.TestCase):
                        {"RECOVERY_VAULT_ID": LAB}, {"GITHUB_RUN_ID": "456"}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 rotation.authorize({**env, **change})
-
-
-class VaultSafety(unittest.TestCase):
-    def setUp(self):
-        self.op = Passwords()
-        self.op("vault", "create", "lab")
-        self.enterContext(patch.object(vault, "op", new=self.op))
-        self.lab = vault.Vault("lab", self.op.vaults, {"worker"})
-        self.lab.put("worker", {"password": "a"*48, "unrelated": "preserve"})
-        self.item = next(iter(self.op.items[LAB].values()))
-
-    def test_optimistic_edit_and_non_managed_fields(self):
-        self.lab.put("worker", {"password": "c"*48})
-        self.assertEqual(self.lab.get("worker", "unrelated"), "preserve")
-        self.assertEqual(self.lab.items["worker"]["id"], self.item["id"])
-        self.op.items[LAB][self.item["id"]]["version"] += 1
-        with self.assertRaisesRegex(local.Stop, "Another process"):
-            self.lab.put("worker", {"password": "d"*48})
-
-    def test_duplicates_archives_and_attachments_never_overwritten(self):
-        for change in ({"state": "ARCHIVED"}, {"title": "Worker"}):
-            with patch.dict(self.item, change), self.assertRaises(local.Stop):
-                self.lab.load()
-        with patch.dict(self.op.items[LAB], {"other": self.item}), self.assertRaises(local.Stop):
-            self.lab.load()
-        for key in ("files", "passkeys"):
-            with patch.dict(self.lab.items["worker"], {key: ["entry"]}), self.assertRaises(local.Stop):
-                self.lab.put("worker", {"password": "d"*48})
-
-    def test_cli_failure_and_redirect_never_echo_provider_text(self):
-        with patch.object(local, "executable", return_value=["fake"]), patch.object(subprocess, "run") as process:
-            process.side_effect = subprocess.CalledProcessError(1, "op", stderr="PRIVATE")
-            with self.assertRaises(local.Stop) as err:
-                local.run("op", "item", "edit", "worker", data="SECRET")
-            self.assertNotIn("PRIVATE", str(err.exception))
-            self.assertEqual(process.call_args.kwargs["input"], b"SECRET")
-            self.assertNotIn("SECRET", process.call_args.args[0])
-        with patch.object(local.http.client, "HTTPSConnection") as client:
-            client.return_value.getresponse.return_value.status = 307
-            with self.assertRaisesRegex(local.Stop, "307"):
-                local.request("api.github.com", "/", bearer="SECRET", reason="Redirect blocked")
-            client.assert_called_once()
-            with self.assertRaises(local.Stop):
-                local.request("wrong.test", "/", bearer="SECRET", reason="Foreign provider")
-            client.assert_called_once()

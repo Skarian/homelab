@@ -1,5 +1,4 @@
-"""Read private history, prepare an inert request, or execute it on protected main."""
-import argparse
+"""Claim and execute a private homelab CLI restore request on protected main."""
 import json
 import os
 from pathlib import Path
@@ -97,29 +96,10 @@ def execute(domain):
     print("Confirmed a stopped, isolated recovery copy and removed the temporary PBS registration.")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("history")
-    actions.add_parser("execute")
-    prepare = actions.add_parser("prepare")
-    for key in ("source", "snapshot", "destination", "generation", "target", "storage"):
-        prepare.add_argument(key, type=int if key in ("generation", "target") else str)
-    data = vars(parser.parse_args())
-    action = data.pop("action")
-    domain = os.environ.get("DOMAIN") or (ROOT / "config/domain").read_text().strip()
-    if action == "execute":
-        execute(domain)
-    elif action == "history":
-        print(json.dumps(enrollment(domain, os.environ["OPERATIONS_TOKEN"], "/history"), indent=2))
-    else:
-        ticket = json.loads(enrollment(domain, os.environ["OPERATIONS_TOKEN"], "/request-restore", data))
-        require(re.fullmatch("[0-9a-f]{32}", ticket["id"]))
-        print("gh workflow run restore.yml --ref main -f request=" + ticket["id"])
-
-
 if __name__ == "__main__":
+    if sys.argv[1:] != ["execute"]:
+        sys.exit("Use homelab backup restore to prepare a recovery copy.")
     try:
-        main()
+        execute(os.environ["DOMAIN"])
     except Exception:
         sys.exit("Recovery unconfirmed. Check private history and the destination before issuing a new request.")

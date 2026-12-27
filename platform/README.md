@@ -218,21 +218,20 @@ environment restricted to that branch. The runner uses the existing
 generation-specific PDM connection token on the target host. No agent
 needs a copy. It takes the same deployment lock as Deploy.
 
-Generate a command from the checked inventory in the repository root.
-The arguments are host key, generation, VM ID or `host`, operation and
-one `ID:name:state` for a QEMU guest. For host power, include every
-non-template VM and container, including stopped ones. Append `:onboot1`
-if the guest starts at boot, or `:onboot0` otherwise. Proxmox can force
+Use the [CLI](../docs/cli.md) to read the current generation and inventory.
+For host power it includes every non-template VM and container, including
+stopped ones. `onboot1` means a guest starts at boot. Proxmox can force
 off an unresponsive guest during host shutdown.
 
 ```sh
-python3 deploy/power.py node01 1 202 shutdown 202:delphi:running
-python3 deploy/power.py node01 1 202 start 202:delphi:stopped
-python3 deploy/power.py node02 3 host reboot 207:lab:running:onboot0 208:test:stopped:onboot1
+homelab vm stop delphi --host node01 --dry-run
+homelab vm start 202 --host node01 --dry-run
+homelab host reboot node02 --dry-run
 ```
 
-The helper only prints the target and a `gh workflow run` command. Review
-that output before dispatching. A confirmation ties the request to the
+Review the output. With explicit owner approval, repeat the appropriate
+command with `--confirm TOKEN` in place of `--dry-run`, or omit both flags
+to confirm interactively. A confirmation ties the request to the
 inventory for 15 minutes including queue time. Workflow inputs are public.
 The digest avoids posting names directly and does not keep inventory secret.
 The job checks the declared and enrolled generation, node CA, guest IDs,

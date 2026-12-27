@@ -49,3 +49,6 @@ proxmox/inventories/host_vars/
 # AI file dumps
 CONTEXT.md
 TODO.md
+/cli/node_modules/
+/cli/dist/
+/cli/*.tgz

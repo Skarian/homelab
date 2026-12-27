@@ -5,7 +5,7 @@ operations and what the disposable tests cover.
 
 ## One-time setup
 
-Run the [local setup wizard](credentials.md) from a trusted checkout to
+Run [`homelab init`](credentials.md) from a trusted checkout to
 create missing credentials, reuse existing entries or rotate a group.
 The table below describes the settings it manages. Keep the first-host
 verification and activation steps separate.
@@ -19,9 +19,10 @@ needs a separate recovery vault as described below.
 
 On a fresh fork the wizard asks you to choose your Cloudflare domain.
 It sets the GitHub repository variable `LAB_DOMAIN` and synchronizes the
-local [`config/domain`](../config/domain). Local commands also accept
-`DOMAIN`. Production jobs use `OP_VAULT`, defaulting to the lab domain.
-Run setup in a new clone before using local commands. Keep the listed
+local [`config/domain`](../config/domain). For scoped clients, see
+[agent access](cli.md#agent-access). Production jobs use `OP_VAULT`,
+defaulting to the lab domain.
+Run `homelab init` in a new clone before using local commands. Keep the listed
 non-secret service settings in the GitHub environment and use repository
 variables for switches evaluated before a job enters that environment.
 

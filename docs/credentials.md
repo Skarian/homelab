@@ -2,26 +2,27 @@
 
 Fork the repository into your personal GitHub account, enable Actions
 in your fork and clone it as `origin`. Use a trusted checkout of `main`
-on the owner's computer. The local `lab`
-command uses your existing sign-ins. It installs nothing, has no server or
-bootstrap vault, and keeps its progress in 1Password. Never run it from an
+on the owner's computer. [Install the Homelab CLI](cli.md#install-and-update)
+and use your existing provider sign-ins. The command keeps progress in the
+lab's 1Password vault. There is no setup server or bootstrap vault. Never run it from an
 unreviewed branch. Anyone who controls this code would have your provider
 permissions.
 
-```powershell
-.\lab.ps1 setup
+```sh
+homelab doctor
+homelab init --dry-run
+homelab init
 ```
 
-On Linux or macOS use `./lab` in place of `.\lab.ps1`. On any platform
-`python -B lab` runs the same command. Add `--staging` to include
+Use the same commands on macOS, Linux and Windows. Add `--staging` to include
 [interactive staging](staging.md). You can add it later by rerunning setup.
-Use `plan --tools-only` to check local prerequisites without account access.
-Use `plan` or `setup --dry-run` for a read-only preview. These commands can
+Use `homelab doctor --tools-only` to check local prerequisites outside a checkout.
+Use `homelab credentials status` or `homelab init --dry-run` for a read-only preview. These commands can
 ask you to unlock 1Password and can test existing OAuth clients.
 
 ## What you need once
 
-Use Python 3.11 or later, Git, OpenSSH and the four provider tools below.
+Use Node.js 22.18 or later, Git, OpenSSH and the four provider tools below.
 Choose the intended account in each tool before starting. Use an owner-only
 terminal with no transcript or debug logging. The wizard suppresses CLI
 diagnostics that may contain secrets and uses hidden prompts for tokens.
@@ -41,7 +42,7 @@ without the local rclone executable.
 
 ## First run or an existing partial setup
 
-1. Run `setup`. A new fork lists the active domains in your signed-in
+1. Run `homelab init`. A new fork lists the active domains in your signed-in
    Cloudflare profile. Choose a number or enter a listed domain. If
    there's just one, setup proposes it automatically. A preview saves
    nothing, so a later setup will ask again if you have several domains.
@@ -64,7 +65,7 @@ without the local rclone executable.
    identifiers and the environment name are workflow inputs.
 5. Rerun the identical setup. An unchanged setup reuses its successful
    verification and performs no writes. It still reads providers. Initial
-   vault reads are batched, and the same Python process runs the CLI calls.
+   vault reads are batched, and the same Node process runs the CLI calls.
    1Password controls unlock prompts and session expiry.
 
 **Setup leaves activation switches, enrollment and USB media unchanged.**
@@ -80,7 +81,7 @@ Setup saves the domain as the GitHub Actions repository variable
 [`config/domain`](../config/domain) used by the USB builder and local
 commands. It leaves your changes to that file alone and never commits
 or pushes. You can commit this one non-secret file through your usual
-review process. Run `setup` in a fresh clone to synchronize the local
+review process. Run `homelab init` in a fresh clone to synchronize the local
 file before building media if you have not committed it.
 
 Later runs reuse the pinned domain. A legacy lab with existing credentials
@@ -148,15 +149,15 @@ Review any existing resources before approving.
 
 ## Rotate
 
-```powershell
-.\lab.ps1 rotate --dry-run
-.\lab.ps1 rotate
-.\lab.ps1 rotate cloudflare
-.\lab.ps1 rotate all --staging
+```sh
+homelab credentials rotate --dry-run
+homelab credentials rotate
+homelab credentials rotate cloudflare
+homelab credentials rotate --all --staging
 ```
 
-These are alternatives. With no group, `rotate` selects the routine groups
-below. Combine named groups to limit the work. `all` includes the additional
+These are alternatives. With no group, `homelab credentials rotate` selects the routine groups
+below. Combine named groups to limit the work. `--all` includes the additional
 owner-consent groups. Omit `--staging` to leave staging credentials alone.
 
 | Group | What changes |
@@ -169,7 +170,7 @@ owner-consent groups. Omit `--staging` to leave staging credentials alone.
 | `github` | Additional consent for a fresh enrollment dispatch token and retirement of the old token. |
 | `drive` | Renew offline consent under the original projects and accounts. A new grant does not prove the old one is invalid. Revoking an entire app can interrupt all its grants. |
 | `vault` | New 1Password service accounts for the selected environments. Confirm retirement of previous accounts in 1Password after verification. |
-| `certificate` | A new staging certificate and private key. Included by `all --staging`. |
+| `certificate` | A new staging certificate and private key. Included by `--all --staging`. |
 
 Rotation covers the named lab credentials. It preserves SSH private keys,
 backup encryption keys and store identities, provider sign-ins, device
@@ -187,9 +188,10 @@ existing placements from R2 and uses pinned host access. It republishes
 enrollment and refreshes configured consumers. It skips Terraform apply,
 storage bootstrap, tunnel reconciliation and workload deployment.
 
-If interrupted, run `plan` and then `rotate` with the same staging choice.
+If interrupted, run `homelab credentials status` and then
+`homelab credentials rotate` with the same staging choice.
 The saved request resumes its groups, follows an already-dispatched run,
-and reuses saved replacements. A failed setup resumes with `setup`.
+and reuses saved replacements. A failed setup resumes with `homelab init`.
 An old managed Cloudflare or Tailscale token is retired only after the
 selected checks and rollout succeed. Legacy grants with no ownership
 receipt and provider accounts requiring a browser get a guided handoff.

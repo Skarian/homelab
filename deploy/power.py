@@ -1,4 +1,4 @@
-"""Prepare a private power request locally, or execute it once on trusted main."""
+"""Execute an owner-approved homelab CLI power request once on trusted main."""
 
 import hashlib
 import http.client
@@ -40,24 +40,6 @@ def confirmation(request, guests, issued):
     # comes from the owner-only workflow and protected environment.
     data = json.dumps([request, sorted(guests), issued]).encode()
     return str(issued) + "-" + hashlib.sha256(data).hexdigest()
-
-
-def prepare(node, generation, target, action, *guests):
-    validate(node, generation, target, action)
-    require(target == "host" or len(guests) == 1, "Identify exactly one VM")
-    for guest in guests:
-        suffix = ":onboot[01]" if target == "host" else ""
-        require(re.fullmatch(r"[1-9][0-9]*:[a-zA-Z0-9_.-]+:(running|stopped)" + suffix, guest),
-                "Expect VMID:name:status and :onboot0 or :onboot1 for a host action")
-        if target != "host":
-            require(guest.split(":")[0] == target and guest.endswith(":stopped" if action == "start" else ":running"),
-                    "Wrong VM or starting state")
-    request = [node, generation, target, action]
-    print(action, node, "generation", generation, "target", target, "guests", *guests)
-    if target == "host":
-        print("Host shutdown can force off unresponsive guests. Only onboot1 guests start on boot.")
-    print("gh workflow run power.yml --ref main", f"-f node={node} -f generation={generation}",
-          f"-f target={target} -f action={action} -f confirm={confirmation(request, guests, int(time.time()))}")
 
 
 def execute(api, request, confirmed, reserve):
@@ -188,11 +170,10 @@ def run():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] != ["--execute"]:
+        sys.exit("Use homelab host or homelab vm to review and request a power change.")
     try:
-        if sys.argv[1:] == ["--execute"]:
-            run()
-        else:
-            prepare(*sys.argv[1:])
+        run()
     except PowerSent as exc:
         sys.exit(str(exc))
     except RuntimeError as exc:

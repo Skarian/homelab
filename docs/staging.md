@@ -8,10 +8,12 @@ certificate and no tailnet or Drive credentials.
 
 ## What to expect
 
-1. Select **Actions → Backup staging → Run workflow** on `main`. Leave the
-   revision blank for the dispatched commit or provide the full hash of a
+1. Run `homelab staging start` for up to 300 minutes. For a shorter session,
+   use `homelab staging start --minutes 30`. The command dispatches
+   **Actions → Backup staging** on `main`. Omit `--revision` for the
+   dispatched commit or provide the full hash of a
    reviewed first-parent commit on that branch. Its staging and cleanup
-   scripts must match the dispatched version. Enter 1–300 minutes.
+   scripts must match the dispatched version. The range is 1–300 minutes.
 2. Provisioning and the two-host backup test run first. The job saves
    two points for VM 302, fences the source, replaces the backup server and
    cache, restores the older point on a second host and verifies the guest.
@@ -26,7 +28,8 @@ certificate and no tailnet or Drive credentials.
    inspect both points under `first` and the backup of 402 under `second`.
    The account has audit access. It cannot alter or delete backups.
    Use this session for testing the repository's backup behavior.
-5. Cancel the workflow to finish early or let the session expire. Confirm
+5. Check `homelab staging status`. Use `homelab staging stop` to request
+   cancellation or let the session expire. Confirm
    removal as described below. Only one session can run at a time.
 
 The service uses the native PBS interface on a test gateway. Its cache,
@@ -65,7 +68,7 @@ Review the tailnet policy and perform the live checks below.
   return 404, so this check supplements the client, account and scope checks.
   Never share production files with the staging app. Both apps consume the
   same storage and upload budget when they share a Google account.
-- Run [`lab setup --staging`](credentials.md) to create the separate
+- Run [`homelab init --staging`](credentials.md) to create the separate
   `<domain>-staging` 1Password vault. The wizard records its name in
   `STAGING_VAULT` and preserves existing `homelab-staging` links.
   The staging and cleanup jobs share this setting. Store the remote

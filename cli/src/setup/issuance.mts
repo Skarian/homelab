@@ -1,0 +1,86 @@
+import { check, decode, hex, type Data, type Strings } from '../io.mts'
+import { Journal, stable } from '../vault.mts'
+
+export interface Issuer {
+  console: string
+  lookup(name: string): Promise<string | undefined>
+  issue(slot: string, name: string): Promise<{ id: string, values: Strings }>
+  retire(id: string): Promise<void>
+}
+
+const owned = (slot: string, name: string) => new RegExp('^homelab-' + slot + '-[0-9a-f]{16}$').test(name)
+
+// Reserve the name before requesting any one-time secret. The receipt and its
+// secret are saved as fields of the SAME Login so a lost response is recoverable.
+export async function issue(journal: Journal, provider: Issuer, slot: string, title: string, keys: readonly string[], rotate: boolean) {
+  const { state, vault } = journal
+  const receipt = 'homelab-' + slot
+  const raw = vault.get(title, receipt)
+  const prior = raw ? decode(raw, 'Check the token receipt in the lab vault.') : null
+  const values = () => keys.map(key => vault.get(title, key))
+  const existing = values()
+  check(!existing.some(Boolean) || existing.every(Boolean), 'Restore the incomplete credential in ' + title + ' from vault history.')
+  check(!prior || existing.every(Boolean), 'Restore ' + slot + ' from vault history before changing it.')
+  const operation = rotate ? state.rotation.id : null
+  const reserved = state.issuing ?? {}
+  if (existing.every(Boolean) && (!rotate || prior?.operation === operation)) {
+    if (reserved[slot] && reserved[slot] === prior?.name) {
+      delete reserved[slot]
+      journal.save()
+    }
+    return
+  }
+  if (!reserved[slot]) {
+    reserved[slot] = `homelab-${slot}-${hex(8)}`
+    state.issuing = reserved
+    journal.save()
+  }
+  const name = reserved[slot]
+  check(owned(slot, name), 'Invalid token reservation.')
+  const orphan = await provider.lookup(name)
+  if (orphan) {
+    check(orphan !== prior?.id && name !== prior?.name, 'Existing credential uses the reserved name.')
+    await vault.io.confirm(`The unused ${slot} credential ${name} has no saved value. Revoke just that reservation and retry?`)
+    vault.load()
+    check(vault.get(title, receipt) === raw && stable(values()) === stable(existing) &&
+      await provider.lookup(name) === orphan, 'Reservation changed. Rerun setup to reload the vault.')
+    await provider.retire(orphan)
+    check(!await provider.lookup(name), 'Provider has not confirmed removal of the unused token.')
+  }
+  const issued = await provider.issue(slot, name)
+  check(stable(Object.keys(issued.values).sort()) === stable([...keys].sort()) &&
+    Object.values(issued.values).every(Boolean), 'Missing provider credential.')
+  const record: Data = { name, id: issued.id, operation }
+  if (rotate && existing.every(Boolean)) record.prior = prior ? { id: prior.id, name: prior.name } : { legacy: true }
+  vault.put(title, { ...issued.values, [receipt]: stable(record, true) })
+  delete reserved[slot]
+  journal.save()
+}
+
+export async function retire(journal: Journal, provider: Issuer, slot: string, title: string) {
+  const { vault, state } = journal
+  const retired = state.rotation.retired ??= []
+  if (retired.includes(slot)) return
+  const raw = vault.get(title, 'homelab-' + slot)
+  if (!raw) return
+  const record = decode(raw, 'Invalid credential receipt.')
+  const old = record.prior
+  if (!old) return
+  check(record.operation === state.rotation.id && owned(slot, record.name), 'Unfinished token replacement.')
+  check(await provider.lookup(record.name) === record.id, 'Missing replacement credential.')
+  if (old.legacy) {
+    vault.io.guide(provider.console, `Check consumers and manually retire the old ${slot} grant. Keep the NEW credential named ${record.name}.`)
+    check(await vault.io.ask('Type retired after checking the old credential.') === 'retired',
+      'Retirement pending. Run homelab credentials rotate again to resume.')
+  } else {
+    check(old.id !== record.id && owned(slot, old.name), 'Unconfirmed token ownership.')
+    const id = await provider.lookup(old.name)
+    if (id) {
+      check(id === old.id, 'Unexpected credential with the old name.')
+      await provider.retire(id)
+      check(!await provider.lookup(old.name), 'Provider did not confirm retirement.')
+    }
+  }
+  retired.push(slot)
+  journal.save()
+}

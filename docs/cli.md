@@ -1,0 +1,217 @@
+# Homelab CLI
+
+## Install and update
+
+Use Node.js 22.18 or later with npm on macOS, Linux or Windows. Node 24
+is a good default. Use a writable global npm prefix on your PATH. Install
+the compiled bundle from [GitHub Releases](https://github.com/Skarian/homelab/releases)
+with one command.
+
+```sh
+npm install --global --ignore-scripts https://github.com/Skarian/homelab/releases/latest/download/homelab.tgz
+```
+
+```sh
+homelab --version
+homelab --help
+homelab doctor --tools-only
+homelab update --check
+homelab update
+```
+
+On Windows, use `npm.cmd` and `homelab.cmd` if PowerShell blocks npm script
+shims. The commands need no Python, TypeScript compiler or npm registry
+package. npm manages the executable and shell shims.
+
+`update --check` reads public release metadata. `update` downloads a
+newer stable version from `Skarian/homelab`, checks its size and GitHub
+SHA-256 digest, then installs and tests it under a temporary prefix.
+It saves the installed version for rollback before replacing it and
+checks the new installation. If rollback fails it reports where to find
+the saved package. After an interruption, check `homelab --version` and
+whether another update is running. A stale `.homelab-update.lock` in
+the global npm prefix prevents concurrent replacement.
+
+For a specific version, use that release's `homelab.tgz` link in the install
+command. Each release also includes `SHA256SUMS`. The GitHub release and its
+checksum share one source of trust. Updating this tool does not update
+your fork, lab, hosts or credentials.
+
+## Set up a lab
+
+Follow [guided setup](credentials.md) inside your own trusted checkout.
+The command discovers the GitHub fork from `origin`. `doctor` checks tools
+and the local checkout without opening a vault or contacting providers.
+
+```sh
+homelab doctor
+homelab init --dry-run
+homelab init
+homelab credentials status
+homelab credentials rotate --dry-run
+```
+
+For a new fork select a listed Cloudflare zone, or pass `--domain example.org`
+to `init`. Add `--staging` to include the optional backup rehearsal. The
+wizard saves its progress in 1Password. Use the same setup or rotation
+command to resume. See [credential groups and approvals](credentials.md#rotate)
+before changing live credentials. Continue with the [first-host checks](first-host.md#before-using-the-usb)
+before preparing a USB.
+
+## Day-to-day use
+
+Run `homelab help`, `homelab vm` or `homelab backup restore --help` to
+see commands, arguments and flags. To work outside the checkout use
+`--repo OWNER/REPO` or `HOMELAB_REPO` for operations. Setup and credential
+management always use the checkout. The owner needs authenticated `gh`
+and `op` sessions for private reads. The CLI checks the repository, domain
+and vault IDs against the private setup receipt before loading credentials.
+
+```sh
+homelab status
+homelab health
+homelab health --live --host first
+homelab alerts list
+homelab alerts mute
+homelab alerts resume
+```
+
+`status` summarizes the monitoring Worker, jobs, backup reports and
+dashboard URLs. `health` fails if the inventory is empty, enrollment is
+incomplete, a current report is missing or at least 15 minutes old, or
+an incident is open. `--host` limits this to one host's incidents.
+`--live` adds a PDM inventory check and a separate query to each verified
+remote over Tailscale. Muting affects email only. See [monitoring](monitoring.md).
+
+```sh
+homelab host list
+homelab host inspect first
+homelab host capacity
+homelab host devices first
+homelab vm list --host first
+homelab vm inspect delphi
+homelab vm ssh delphi --alias my-delphi --user owner
+```
+
+Host and VM details use read-only Proxmox access. `host capacity` includes
+stopped guests and larger pending allocations, with one vCPU per host thread
+and 2 GiB reserved for the host. It reports physical free storage.
+Only Deploy can check the full volume commitments and storage reserves.
+Unavailable hardware categories are listed separately. Add `--host` and
+use a numeric VM ID to resolve ambiguous names. `vm ssh` runs interactive
+OpenSSH with strict host-key checking. Configure the trusted alias and
+known host key first. The default alias is the VM name.
+
+## Controlled operations
+
+Terraform in your fork remains the source of truth for persistent changes.
+Review [power permissions](../platform/README.md) before enabling power
+requests. Use explicit owner instructions for every power action.
+
+```sh
+homelab vm stop delphi --host first --dry-run
+homelab vm start 202 --host first --dry-run
+homelab vm reboot delphi --host first --dry-run
+homelab host reboot first --dry-run
+homelab host shutdown first --dry-run
+```
+
+Review the observed impact. Use the same command without `--dry-run` to
+confirm interactively or replace that flag with `--confirm TOKEN` from the
+preview within 15 minutes. A VM stop requests a graceful shutdown. A host
+shutdown can force off unresponsive guests. There is no generic `--yes`
+for power. A dispatch receipt means GitHub accepted a request. Follow the
+returned run URL and check the actual state before retrying.
+
+```sh
+homelab backup list --vm delphi
+homelab backup history
+homelab backup restore delphi --to second
+```
+
+The Worker keeps the latest 512 private backup, retirement and restore
+events. Reported points may have been pruned. PBS verifies availability
+during recovery. For a lost source use the numeric VM ID, original
+`--source` namespace and exact `--snapshot`. Use `--dry-run` to preview
+or `--prepare` to save a private request for one hour. The owner reviews
+and dispatches with `homelab backup approve REQUEST_ID`. Only a random ID
+goes to the public workflow. The [restore flow](../backups/vm/README.md)
+leaves the copy stopped and disconnected. Confirm the private history
+reports `isolated` before using it.
+
+```sh
+homelab staging start --minutes 30
+homelab staging status
+homelab staging stop
+```
+
+[Staging](staging.md) is an owner-dispatched backup rehearsal. Check the
+workflow summary for the actual session window and verify cleanup after
+expiry or cancellation. Use `--run ID` to select a particular active run.
+
+## Agent access
+
+Use a private process with secrets injected by your credential manager.
+Do not put values in Git, command arguments, logs or a chat. Select the
+smallest set needed. An injected credential requires `HOMELAB_DOMAIN`,
+and disables fallback to owner vault credentials for operational reads.
+
+| Variable | Purpose |
+| --- | --- |
+| `HOMELAB_DOMAIN` | Explicit trusted domain such as `example.org`. |
+| `HOMELAB_REPO` | GitHub `owner/repository` for dispatch or use outside a checkout. |
+| `HOMELAB_OPERATIONS_TOKEN` | Worker operations credential. The older `OPERATIONS_TOKEN` name also works. It reads monitoring, verified connection details and history, can change alert email and can prepare inert restore requests. |
+| `HOMELAB_PVE_READERS` | JSON map from `host:generation` keys such as `first:g2` to the matching `homelab-agent@pve!g2` token value. Supply only necessary hosts and use `--host` to limit reads. |
+| `HOMELAB_PDM_READER` | Token value for `operations@pdm!agent`, used by `--live`. |
+
+The Worker supplies the CA and tailnet address only for a verified host
+at the configured generation. No deployment token is needed. GitHub
+dispatches still require the signed-in repository owner, the correct
+domain and enabled workflow switches. A process sharing the owner's
+GitHub session has that owner's authority. Keep agent access separate
+when you want the owner to perform the final approval.
+
+```sh
+homelab health --json
+homelab host capacity --json
+homelab vm list --host first --json
+homelab backup history --json
+```
+
+`--json` writes a single result with `ok`, `command` and `data`, or an
+`error` containing `code` and `message`. A failed health or doctor check
+returns `ok: false` with diagnostic `data`. Both `--json` and `--no-input`
+disable prompts. `--yes` is available only for the actions listed in
+each command's help. Provider consent still requires a person.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Command completed or workflow dispatched. |
+| 1 | Provider, verification or local operation failed. |
+| 2 | Invalid arguments. |
+| 3 | Interactive input required. |
+| 4 | Health or prerequisite check needs attention. |
+| 130 | User cancelled a prompt. |
+
+## Shell completion
+
+Load the script for your shell. To persist it, put the matching line in
+your shell profile after completion has been enabled.
+
+| Shell | Command |
+| --- | --- |
+| Bash | `source <(homelab completion bash)` |
+| Zsh | `source <(homelab completion zsh)` |
+| Fish | `homelab completion fish \| source` |
+| PowerShell | `homelab completion powershell \| Out-String \| Invoke-Expression` |
+
+## Development and releases
+
+From `cli/`, run `npm ci --ignore-scripts` and `npm run check` for a local
+build and account-free tests. Use `node dist/main.mjs --help` or
+`npm run bundle`. The [release workflow](../.github/workflows/cli.yml)
+runs the install and update tests on Ubuntu, macOS and Windows. A version
+change in `cli/package.json` merged to upstream `main` publishes the tested
+archive as `homelab-vX.Y.Z`. Keep the lockfile in sync with the manifest.
+A manual run on upstream `main` can retry publication. Published assets
+are never overwritten. Forks can test changes without publishing a release.

@@ -6,7 +6,7 @@ doesn't have to take a running VM or its backups down with it.
 
 ## Before using the USB
 
-1. Run [guided setup](credentials.md) in your own fork and review
+1. Run `homelab doctor` and [`homelab init`](credentials.md) in your own fork and review
    [provider setup](operations.md#one-time-setup) together. Check the
    repository, the protected main-only environment, job permissions, vault
    access, tailnet policy and ownership of the DNS names. Verify that
