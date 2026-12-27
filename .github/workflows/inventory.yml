@@ -23,6 +23,8 @@ on:
       - platform/**
       - tests/validate-plan.sh
       - tests/capacity.py
+      - tests/retire.py
+      - backups/vm/backup.py
       - .github/workflows/inventory.yml
       - .github/workflows/power.yml
       - .github/workflows/preflight.yml
@@ -55,5 +57,6 @@ jobs:
       - run: python3 -B tests/recovery.py
       - run: python3 -B tests/commission.py
       - run: python3 -B tests/power.py
+      - run: python3 -B tests/retire.py
       - run: python3 -B tests/dashboards.py
       - run: bash tests/deploy-hosts.sh

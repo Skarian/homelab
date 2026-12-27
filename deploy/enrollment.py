@@ -1,0 +1,20 @@
+"""Authenticated requests to the existing private enrollment service."""
+import http.client
+import json
+import re
+
+
+def enrollment(domain, token, path, body=None):
+    if not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", domain) or not token:
+        raise ValueError("Invalid enrollment endpoint or credential")
+    worker = http.client.HTTPSConnection("enroll." + domain, timeout=30)
+    try:
+        worker.request("GET" if body is None else "POST", path,
+                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+                       body=None if body is None else json.dumps(body))
+        response = worker.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"Private enrollment request refused (HTTP {response.status})")
+        return json.load(response) if body is None else response.read()
+    finally:
+        worker.close()

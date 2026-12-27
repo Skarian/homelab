@@ -103,6 +103,8 @@ deploy_node() (
     printf '%s %s\n' "$address" "$node.$domain" | sudo tee -a /etc/hosts >/dev/null
   fi
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
+  HOMELAB_GENERATION=$(jq -er --arg h "$node" '.hosts[$h].generation' "$records")
+  export HOMELAB_GENERATION
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
   status=0
   "$repo/deploy/node.sh" || status=$?

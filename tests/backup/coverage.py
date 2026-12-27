@@ -1,4 +1,5 @@
 from io import StringIO
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -72,19 +73,21 @@ class Coverage(unittest.TestCase):
     def test_one_failure_reports_once_and_later_guests_run(self, repo, workloads, run, report):
         config = {"storage": "store", "namespace": "first", "recovery_fingerprint": "key", "report": {"url": "test"}}
         workloads.return_value = {100, 101}
-        run.side_effect = [subprocess.CalledProcessError(1, "vzdump"), None]
+        point = "vm/101/2026-12-23T02:32:41Z"
+        run.side_effect = [subprocess.CalledProcessError(1, "vzdump"), point]
         with self.assertRaises(RuntimeError), patch("sys.stderr", new_callable=StringIO) as errors:
             backup.main(config)
         self.assertIn("VM 100 backup failed", errors.getvalue())
         self.assertEqual([c.args[-1] for c in run.call_args_list], [100, 101])
-        report.assert_called_once_with(config["report"], "failed")
+        report.assert_called_once_with(config["report"], json.dumps({"result": "failed", "points": [point]}))
         run.side_effect = None
+        run.return_value = point
         workloads.side_effect = [{100, 101}, {101}]
         with self.assertRaisesRegex(RuntimeError, "Workloads changed"):
             backup.main(config)
         workloads.side_effect = None
         backup.main(config)
-        self.assertEqual([c.args[-1] for c in report.call_args_list], ["failed", "failed", "success"])
+        self.assertEqual([json.loads(c.args[-1])["result"] for c in report.call_args_list], ["failed", "failed", "success"])
         workloads.return_value = set()
         report.reset_mock()
         backup.main(config)

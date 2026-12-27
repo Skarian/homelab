@@ -16,7 +16,7 @@ plan=$(jq -n '
     change:{actions:["update"], before:$vm, after:$vm}}]}')
 validate() {
   jq ".resource_changes[0].change |= ($1)" <<< "$plan" |
-    jq -e --arg allowed "${2:-}" -f deploy/validate-plan.jq
+    jq -e -f deploy/validate-plan.jq
 }
 validate '.after.disk |= reverse'
 validate '.after.disk[1].size = 3'
@@ -28,7 +28,7 @@ console() {
     {resource_changes:[{mode:"managed",type:"proxmox_virtual_environment_pool_membership",
        provider_name:"registry.terraform.io/bpg/proxmox", address:"membership.console",
        change:{actions:["create"], after:$member}}]}' |
-    jq ".resource_changes[0] |= ($1)" | jq -e --arg allowed '' -f deploy/validate-plan.jq
+    jq ".resource_changes[0] |= ($1)" | jq -e -f deploy/validate-plan.jq
 }
 console '.'
 withdraw='.change |= {actions:["delete"],before:.after,after:null}'
@@ -52,9 +52,24 @@ validate '.after.disk[0].cache = "none"'
 if message=$(validate '.after.disk[1].size = 3 | .after.disk[0].cache = "none"' 2>&1); then exit 1; fi
 grep -Fq 'Separate disk growth' <<< "$message"
 replace='.actions = ["delete","create"]'
-if message=$(validate "$replace" vm.other 2>&1); then exit 1; fi
+if message=$(validate "$replace" 2>&1); then exit 1; fi
 grep -Fq 'plan deletes ["vm.web"]' <<< "$message"
-validate "$replace" vm.web
+retirement() {
+  jq -n '{name:"sandbox",vm_id:300,node_name:"first",protection:false,template:false,tags:["guest-sandbox"]} as $vm |
+    {resource_changes:[{mode:"managed",type:"proxmox_virtual_environment_vm",provider_name:"registry.terraform.io/bpg/proxmox",
+      address:"proxmox_virtual_environment_vm.workload",change:{actions:["delete"],before:$vm,after:null}}]}' |
+    jq "$1" | jq -e -f deploy/validate-plan.jq
+}
+retirement '.'
+for field in '.vm_id=9102' '.vm_id=9001' '.template=true' '.protection=true' '.tags=["homelab-platform"]' \
+             '.name="management"' '.name="backup"' '.vm_id=null'; do
+  if retirement ".resource_changes[0].change.before |= ($field)" 2>/dev/null; then exit 1; fi
+done
+for bad in '.resource_changes[0].provider_name="other"' '.resource_changes[0].change.actions=["create","delete"]' \
+           '.resource_changes[0].address="proxmox_virtual_environment_vm.platform[\"other\"]"' \
+           '.resource_changes += [.resource_changes[0] | .change={actions:["create"],after:.change.before}]'; do
+  if retirement "$bad" 2>/dev/null; then exit 1; fi
+done
 
 templates=$(jq -n '
   def clone($id; $node): {type:"proxmox_virtual_environment_vm",
@@ -71,13 +86,13 @@ templates=$(jq -n '
 
 move='.resource_changes[0] |= (.previous_address = "vm.old" | .change.actions = ["no-op"])'
 check_move() {
-  jq "$move | $1" <<< "$plan" | jq -e --arg allowed vm.web -f deploy/validate-plan.jq
+  jq "$move | $1" <<< "$plan" | jq -e -f deploy/validate-plan.jq
 }
 check_move '.'
 if message=$(check_move '.output_changes.guests = {before:{web:{app:"site"}}, after:{}}' 2>&1); then exit 1; fi
 grep -Fq 'Hand off managed applications' <<< "$message"
 if message=$(jq '.prior_state.values.outputs.guests.value = {web:{app:"site"}}' <<< "$plan" |
-    jq -e --arg allowed '' -f deploy/validate-plan.jq 2>&1); then exit 1; fi
+    jq -e -f deploy/validate-plan.jq 2>&1); then exit 1; fi
 grep -Fq 'Hand off managed applications' <<< "$message"
 for change in '.resource_changes[0].change.actions = ["update"]' \
               '.resource_changes[0].change.actions = ["delete","create"]' \

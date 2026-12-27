@@ -15,6 +15,7 @@ import time
 from urllib.parse import quote, urlencode
 
 import recovery
+from enrollment import enrollment
 
 
 class PowerSent(RuntimeError):
@@ -157,19 +158,6 @@ def api_for(node, domain, record, auth):
         finally:
             conn.close()
     return api
-
-
-def enrollment(domain, token, path, body=None):
-    worker = http.client.HTTPSConnection("enroll." + domain, timeout=30)
-    try:
-        worker.request("GET" if body is None else "POST", path,
-                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
-                       body=None if body is None else json.dumps(body))
-        response = worker.getresponse()
-        require(response.status == 200, "Enrollment unavailable or confirmation already consumed")
-        return json.load(response) if body is None else response.read()
-    finally:
-        worker.close()
 
 
 def run():

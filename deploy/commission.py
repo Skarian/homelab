@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 from recovery import find, login
+from enrollment import enrollment
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "platform"
@@ -172,6 +173,8 @@ def backups(work, machine, hosts, domain, vault, *, fingerprint=None):
         require(config["namespace"] == name and set(placement.values()) <= {9101, 9102}, "Unexpected placement")
         config["platform"] = list(placement.values())
         if not fingerprint:
+            enrollment(domain, os.environ["DEPLOY_TOKEN"], "/writer/" + name,
+                       {"machine": machine_id, "generation": generation})
             secret = f"{os.environ['DEPLOY_TOKEN']}:vm-backup:{name}:{generation}"
             config["report"] = {"url": f"https://enroll.{domain}/backup/{name}",
                                 "token": hashlib.sha256(secret.encode()).hexdigest()}

@@ -24,7 +24,7 @@ if [[ ${TRIAL_PASS:-} == resume || ${RESTORED_TRIAL:-} == 1 ]]; then
   progress "Checking that Terraform state and Proxmox agree before resuming"
   bash "$repo/tests/check-resume.sh"
 fi
-jq -e --arg allowed "${ALLOW_DELETE:-}" -f "$repo/deploy/validate-plan.jq" "$work/plan.json"
+jq -e -f "$repo/deploy/validate-plan.jq" "$work/plan.json"
 templates=$(jq -c -f "$repo/images/required.jq" "$work/plan.json")
 if [[ $templates != '[]' ]]; then
   progress "Checking capacity before preparing guest templates on $HOMELAB_NODE"
@@ -35,8 +35,14 @@ if [[ $templates != '[]' ]]; then
 fi
 progress "Checking current capacity for the saved plan on $HOMELAB_NODE"
 python3 "$repo/deploy/capacity.py" "$work/plan.json"
-progress "Applying guest changes on $HOMELAB_NODE"
-terraform apply -input=false -no-color "$work/plan"
+if jq -e 'any(.resource_changes[]?; .type == "proxmox_virtual_environment_vm" and
+  .mode == "managed" and .change.actions == ["delete"])' "$work/plan.json" >/dev/null; then
+  progress "Taking final encrypted backups before removing workloads on $HOMELAB_NODE"
+  python3 -B "$repo/deploy/retire.py" "$work/plan"
+else
+  progress "Applying guest changes on $HOMELAB_NODE"
+  terraform apply -input=false -no-color "$work/plan"
+fi
 python3 "$repo/deploy/capacity.py" "$work/plan.json" --verify-growth
 if [[ ${TRIAL_PASS:-} == interrupt ]]; then
   progress "Simulating interruption after Terraform apply"

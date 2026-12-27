@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers'
 import { TOTP } from 'otpauth'
 import firstBoot from './first-boot.sh'
 import { alerts, checkDispatch, event, overdue, report, tick } from './health.js'
+import { history, recordBackup, restore, retire, writer } from './history.js'
 
 const text = (body, status = 200) => new Response(body, { status })
 const maxAttempts = 5
@@ -11,7 +12,7 @@ const sha256 = async value => [...new Uint8Array(await crypto.subtle.digest('SHA
   .map(byte => byte.toString(16).padStart(2, '0')).join('')
 const secret = () => [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('')
 const str = JSON.stringify
-const localOnly = key => key === 'monitor' || key.startsWith('power:')
+const localOnly = key => key === 'monitor' || key === 'history' || key.startsWith('power:')
 
 async function installerBody(request) {
   // A reboot can cut a progress report short. Discard it without throwing
@@ -40,6 +41,9 @@ export class Store extends DurableObject {
       'POST power': this.deployer(this.reservePower),
       'GET status': this.status, 'POST progress': this.deployer(this.progress),
       'POST backup': this.backup,
+      'GET history': history, 'POST request-restore': history,
+      'POST restore': this.deployer(restore), 'POST writer': this.deployer(writer),
+      'POST retire': this.deployer(retire),
       'GET alerts': alerts, 'PUT alerts': alerts,
       'POST report': report, 'POST event': this.deployer(event),
       'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
@@ -378,13 +382,15 @@ ordering = "network-online"
   }
 
   async backup(request, name) {
-    const result = await request.text()
+    const body = await request.text()
     const initial = this.kv.get('host:' + name)
     const generation = initial?.generation
     const expected = generation && this.env.DEPLOY_TOKEN && await sha256(`${this.env.DEPLOY_TOKEN}:vm-backup:${name}:${generation}`)
     const host = this.kv.get('host:' + name)
     if (!expected || bearer(request) !== expected || host?.generation !== generation || host.backup?.kind !== 'vm')
       return text('unauthorized', 401)
+    const result = recordBackup(this, name, generation, body)
+    if (!result) return text('invalid backup report', 400)
     const at = new Date().toISOString()
     host.backup = { kind: 'vm', at, since: host.backup.since ?? host.backup.at ?? at,
       lastSuccess: result === 'success' ? at : host.backup?.lastSuccess, failed: result !== 'success' }
