@@ -64,6 +64,7 @@ jobs:
           AWS_ACCESS_KEY_ID: op://${{ env.VAULT }}/terraform/access-key-id
           AWS_SECRET_ACCESS_KEY: op://${{ env.VAULT }}/terraform/secret-access-key
       - name: Compare the request to verified state and fresh allocations
+        id: comparison
         if: steps.proposal.outputs.needed == 'true'
         env:
           DOMAIN: ${{ vars.LAB_DOMAIN }}
@@ -73,17 +74,26 @@ jobs:
           trap 'rm -f "$RUNNER_TEMP/records" "$RUNNER_TEMP/shortfall"' EXIT
           curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "https://enroll.${DOMAIN:-$(<config/domain)}/hosts" > "$RUNNER_TEMP/records"
           unset DEPLOY_TOKEN
-          if ! python3 -B deploy/review.py "$RUNNER_TEMP/request.zip" "$RUNNER_TEMP/records" 2>"$RUNNER_TEMP/shortfall"; then
+          if ! python3 -B deploy/review.py "$RUNNER_TEMP/request.zip" "$RUNNER_TEMP/records" >"$RUNNER_TEMP/decision" 2>"$RUNNER_TEMP/shortfall"; then
             aws s3api put-object --bucket homelab-state --key "diagnostics/capacity/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               --body "$RUNNER_TEMP/shortfall" >/dev/null
             echo 'Capacity could not be verified. See the private diagnostic for this run.' >&2
             exit 1
+          fi
+          if grep -Fxq 'deferred=true' "$RUNNER_TEMP/decision"; then
+            echo 'deferred=true' >> "$GITHUB_OUTPUT"
+            echo 'First guest declared. Hardware capacity will be measured and enforced on enrollment before creation.' >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Report only the decision on the pull request
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           VERDICT: ${{ job.status == 'success' && 'success' || 'failure' }}
+          DEFERRED: ${{ steps.comparison.outputs.deferred }}
         run: |
+          extra=()
+          if [[ $VERDICT == success && $DEFERRED == true ]]; then
+            extra=(-f 'description=New host capacity deferred until enrollment. Deploy checks before creating the first VM.')
+          fi
           gh api "repos/$GITHUB_REPOSITORY/statuses/$PR_HEAD" -f context='Live capacity' -f state="$VERDICT" \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+            "${extra[@]}" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null

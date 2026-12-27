@@ -12,7 +12,7 @@ import tempfile
 from urllib.parse import parse_qs, urlsplit
 import zipfile
 
-from capacity import assess as check_resources, changes, positive, require
+from capacity import PINNED_TEMPLATES, assess as check_resources, changes, positive, requests, require
 from devices import host_links
 
 
@@ -103,16 +103,60 @@ def assess(host, state, get):
     check_resources(edits_for(host, state), host["node"], get, preparing=True)
 
 
+def first_guest(host):
+    """Check the part of a new node's first clone we can know before USB boot."""
+    node = host["node"]
+    edits, mappings = edits_for(host, {"resources": []})
+    require(len(host["resources"]) == len(edits) == 1 and not mappings,
+            "Stage one ordinary guest with a new enrollment")
+    vm = edits[0]["after"]
+    require(vm.get("vm_id") not in PINNED_TEMPLATES | {9101, 9102} and
+            vm.get("name") not in ("management", "backup") and len(vm.get("clone") or []) == 1 and
+            vm["clone"][0]["vm_id"] in PINNED_TEMPLATES and vm["clone"][0].get("node_name") in (None, "", node),
+            "Use a pinned local workload image before enrollment")
+    require(set(requests(node, edits)) == {"local-lvm"} and not vm.get("usb") and not vm.get("hostpci") and
+            all(link.get("bridge") == "vmbr0" for link in vm.get("network_device") or []),
+            "Check additional drives, bridges and passthrough after enrollment")
+    for cpu in vm.get("cpu") or []:
+        positive(cpu["cores"])
+        positive(cpu["sockets"])
+    for ram in vm.get("memory") or []:
+        positive(ram["dedicated"])
+
+
+def pending_enrollment(host, declared, ledger):
+    name = host["node"]
+    if name in ledger:
+        return False
+    # A missing or offline existing host must never turn into a deferred pass.
+    require(isinstance(declared, dict) and isinstance(ledger, dict) and name not in declared and
+            host["generation"] == 1, "Missing enrollment record for a known host")
+    first_guest(host)
+    listing = json.loads(subprocess.check_output([
+        "aws", "s3api", "list-objects-v2", "--bucket", "homelab-state", "--prefix", f"production/{name}/",
+        "--max-keys", "1", "--no-paginate", "--output", "json"], timeout=30))
+    require(listing["KeyCount"] == 0 and listing["IsTruncated"] is False and not listing.get("Contents"),
+            "Existing host state requires live measurements")
+    return True
+
+
 def main(archive, records):
     hosts = proposal(archive, os.environ["GITHUB_SHA"], os.environ["PR_HEAD"])
     if records == "--check":
         print("needed=" + ("true" if any(h["resources"] for h in hosts) else "false"))
         return
     ledger = json.loads(Path(records).read_text())["hosts"]
+    # This file belongs to trusted main. Only the bounded proposal comes from the PR.
+    declared = json.loads((Path(__file__).resolve().parents[1] / "hosts.json").read_text())
+    deferred = False
     for host in hosts:
         if not host["resources"]:
             continue
         name = host["node"]
+        if pending_enrollment(host, declared, ledger):
+            require(not deferred, "Enroll only one new host at a time")
+            deferred = True
+            continue
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             get = read_host(host, ledger[name], work)
@@ -121,6 +165,8 @@ def main(archive, records):
                            check=True, stdout=subprocess.DEVNULL)
             state = json.loads((work / "state").read_text())
             assess(host, state, get)
+    if deferred:
+        print("deferred=true")
 
 
 if __name__ == "__main__":

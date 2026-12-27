@@ -154,6 +154,26 @@ if RECOVERY_HASHES=$tmp/check-login.json bash deploy/hosts.sh 2>refusal; then ex
 grep -F 'Emergency login mismatch on second' refusal
 test ! -s plans
 (
+  # A predeclared first guest has no other host to protect with a canary,
+  # but still needs a working agent before enrollment is marked verified.
+  jq 'del(.second)' hosts.json > first-only.json
+  mkdir -p terraform/hosts
+  touch terraform/hosts/first.tf terraform/{backend.tf,.terraform.lock.hcl}
+  export HOSTS_FILE=$tmp/first-only.json success=true
+  : > verified
+  if sample_vm=broken-agent bash deploy/hosts.sh 2>refusal; then exit 1; fi
+  grep -F 'VM 321 guest agent did not respond' refusal
+  test ! -s verified
+  sample_vm=new bash deploy/hosts.sh
+  grep -F '/verified/first' verified
+  grep -F 'qm guest cmd 321 ping' ssh.log
+  rm terraform/hosts/first.tf
+  : > verified
+  : > plans
+  : > native
+  : > dns
+)
+(
   cp records.json.in saved.json
   jq '.second.backup={lastSuccess:"legacy"}' saved.json > records.json.in
   if success=true bash deploy/hosts.sh 2>refusal; then exit 1; fi

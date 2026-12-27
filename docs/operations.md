@@ -326,8 +326,8 @@ With `LAB_ENABLED=true`, a separate workflow on `main` checks same-repository
 proposals. It reads the deployed state and queries the verified Tailscale host
 with `pvesh get` over pinned SSH. It never runs pull request code. A missing
 state file, stale base commit, changed generation or offline target at review
-time blocks that review. Enroll and verify an empty host before adding workloads. Refresh
-the PR against main if the base has moved.
+time blocks that review for existing hosts. Refresh the PR against main
+if the base has moved.
 
 Once enabled, wait for **Live capacity** on VM changes. Other PRs can skip
 this workflow. Avoid requiring a path-filtered check for every PR. Exact
@@ -338,6 +338,33 @@ and gives no credit for pending deletes. For a first clone it reserves
 plan and fresh measurements remain authoritative, including on a manual
 reconciliation. The PR supplies its own resource requests. Approval reflects
 the measurements and base at review time only, and reserves no capacity.
+
+### First VM on enrollment
+
+To avoid a second PR, add the generation-one host and its
+`terraform/hosts/<name>.tf` together. Use one ordinary VM from a pinned
+local template, `local-lvm` for all its storage, `vmbr0` for networking
+and no passthrough. Use an owner public key and enable the guest agent.
+For the physical pilot use a disposable guest. The backup service may
+still need commissioning.
+
+With live capacity checks enabled, the trusted workflow verifies that
+the name is new to main, absent from the enrollment ledger and has no
+state or lock under its R2 prefix. The status explicitly says hardware
+measurements are deferred. An existing offline host, missing state for
+a known host or a replacement cannot take this path. When the lab is
+disabled, only the ordinary offline checks run.
+
+After the machine joins, Deploy checks the actual [resource limits](resource-policy.md)
+before preparing the template and again before applying. Insufficient
+capacity stops VM creation. If this happens before any VM was created,
+remove the first guest declaration, let Deploy verify the empty node, then
+resubmit a smaller request against live capacity. No reinstall is needed.
+Before confirming enrollment, Deploy checks the VM's
+identity and power and pings its enabled agent. For spare storage, custom
+networks or hardware assignment, start empty and add the VM after discovery.
+
+### Selecting the installation target
 
 - Keep enrolled names in Git and add exactly one new name at a time. The next new
   machine confirmed at the console claims that name. The installer reports its NIC MACs;

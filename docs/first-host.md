@@ -29,6 +29,9 @@ doesn't have to take a running VM or its backups down with it.
    the skipped **Enrollment dispatch check** jobs. Rehearse **Deploy**
    with `live_test` selected. Confirm both generations, the restored VM,
    the callbacks and the [cleanup results](operations.md#live-test).
+   For [managed tunnels](operations.md#cloudflare-tunnels), include the
+   existing trial tunnel ID, check a `tunnels_only` plan, and after approved
+   reconciliation repeat the run to confirm it proposes zero writes.
    Run **Backup rehearsal** with `native` and `drive` to test a different
    disk layout. These use disposable machines. Real providers are involved.
 4. Stop if any required check failed, the wrong account is selected or the
@@ -40,22 +43,30 @@ doesn't have to take a running VM or its backups down with it.
 ## First enrollment, after approval
 
 - In a short branch add one permanent name with `generation` 1 to
-  [the enrollment inventory](../hosts.json). Start with **no workloads**.
-  Open a pull request, review the diff and checks, then merge. A generation
-  authorizes an installation. Ordinary VM changes keep that number.
+  [the enrollment inventory](../hosts.json). For the quickest path, declare
+  [one disposable VM](operations.md#first-vm-on-enrollment) in the same PR.
+  Use the OS drive's `local-lvm` and enable the guest agent. The enrollment
+  callback will measure the host and deploy the VM without another PR.
+  You can also start empty. Review the diff and checks before merging.
+  Ordinary VM changes keep the same generation.
 - Once the real provider setup is complete, enable `LAB_ENABLED` and run
   **Deploy** on main. Check that the correct recovery Login exists in
   1Password, the right Worker is published and its ledger matches the
   inventory. Only then [open enrollment](operations.md#live-test).
 - Use the [current installer](operations.md#usb-image) on the approved
-  machine. Check the name, generation, model, size and disk identity at
+  machine. Record the USB insertion time. If replacing an old filesystem,
+  choose `reuse` at the code prompt and select just the exported OS disk.
+  Check the name, generation, model, size and disk identity at
   the console before confirming. Cancel on any discrepancy. A reinstall
   destroys the OS disk, including guests on its local storage.
 - Follow [the status page](operations.md#watching-progress) through first
   boot, registration, Tailscale join and the Deploy callback. Check the
   verified commit and the host's SSH and HTTPS identities. A failed
   callback after a successful join usually needs a **Deploy** retry.
-  Check the ledger before authorizing another erase.
+  Check the ledger before authorizing another erase. Record the time
+  when the first VM answers the owner SSH login. Keep the elapsed time
+  separate from the installer prompt, reboot and runner queue timings.
+  Use expendable data until backup and recovery have been commissioned.
 
 ## Bring up management and backups
 

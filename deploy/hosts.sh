@@ -139,10 +139,10 @@ deploy_node() (
     ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" \
       ansible-playbook -i "$HOMELAB_INVENTORY" "$repo/proxmox/health/configure.yml"
   fi
-  if (( multiple )); then
+  if (( verify_vms )); then
     progress "Rechecking access after deployment on $node"
     check_access "$node" "$address" "$work"
-    progress "Verifying managed VMs on $node before continuing rollout"
+    progress "Verifying managed VMs on $node"
     bash "$repo/deploy/verify-vms.sh" "$tf" "$node"
   fi
   backups=false
@@ -204,12 +204,21 @@ if [[ ! -s $work/hosts.tsv ]]; then log_event "No enrolled targets need deployme
 
 multiple=$(( $(wc -l < "$work/hosts.tsv") > 1 ))
 if (( multiple )) && [[ -n ${TEST_HOST:-} ]]; then echo "A live trial uses a single host workspace" >&2; exit 1; fi
+verify_vms=$multiple
+if (( ! multiple )) && [[ -z ${TEST_HOST:-} ]]; then
+  read -r only _ < "$work/hosts.tsv"
+  # The first VM can arrive with the enrollment. Verify it before marking
+  # this node ready even when there are no further hosts in the rollout.
+  if [[ -f $tf/hosts/$only.tf ]] && jq -e --arg n "$only" '.hosts[$n].state == "joined"' "$work/records.json" >/dev/null; then
+    verify_vms=1
+  fi
+fi
 
 preflight() {
   local name=$1 address=$2 dir=$work/nodes/$1 expected installed
   if [[ -n ${TEST_HOST:-} ]]; then dir=$work; fi
   prepare_access "$name" "$address" "$dir"
-  if (( multiple )); then
+  if (( verify_vms )); then
     progress "Checking access to $name before rollout"
     check_access "$name" "$address" "$dir"
     HOMELAB_SSH_CONFIG=$dir/ssh_config HOMELAB_NODE=$name HOMELAB_WORKDIR=$dir \
