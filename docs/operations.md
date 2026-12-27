@@ -227,7 +227,7 @@ and deploy. Use a unique lowercase DNS label. This changes the Tailscale name
 and removes the managed CNAME. Allow for DNS caching. Use the permanent
 `node01.skaria.cloud` for Proxmox HTTPS, certificates and recovery records.
 The status page shows the requested alias alongside the ID.
-Reserve `enroll`, `home`, `management` and `backup` for enrollment, management and backups.
+Reserve `enroll`, `home`, `management`, `trial` and `backup` for platform access and tests.
 An address record must carry its full name as the Cloudflare comment before
 Deploy can update it. Review any existing record before marking it as managed.
 Aliases use `homelab-<node>` and must point at the permanent node name.
@@ -238,20 +238,31 @@ reinstall, retire the old device in Tailscale after confirming its identity.
 To retire a host, remove its alias and deploy while the host is still reachable.
 Removing the inventory entry alone leaves its DNS and Tailscale names behind.
 
-With multiple hosts, set `"canary_order": 1` on a low-impact first host in
-`hosts.json`. Give another host a higher number if it should lead a rollout
-that excludes the first. Only the lowest numbered target goes first. A
-single-target change skips this selection.
+When only `terraform/hosts/<node>.tf` files changed since each host’s verified
+deployment, one push can update multiple hosts concurrently. Each host has
+its own preflight, state lock, plan, capacity check, apply and verification.
+Failure on one leaves the others running. GitHub still reports failure for
+the run. Two VMs on one host share a plan and apply. Separate pushes queue
+in order to protect shared deployment state and recovery credentials.
 
-Deploy checks SSH and HTTPS on every selected host before a multi-host
-rollout and records VM power before bootstrap. An unexpected stop between
+A shared change, a full dispatch, a new enrollment or an uncertain previous
+deployment uses the conservative path. If two or more targets need this
+rollout, Deploy checks all their SSH and HTTPS endpoints and captures VM
+power before mutation. It automatically prefers hosts without the two
+platform machines, then fewer running VMs, fewer total VMs and finally
+host name. No canary declaration is required. Existing positive unique
+`canary_order` values still take precedence for shared rollouts. A missing
+explicitly designated first host stops that rollout. Remove old preferences
+to use automatic selection. A single target needs no selection.
+
+An unexpected stop between
 that check and the Terraform plan blocks rollout. After each apply, Deploy
 rechecks access and compares VM IDs, names and power states with the plan,
 including on a no-change retry. It pings enabled agents on running VMs.
 The summary flags stopped VMs as unverified. A VM already off at preflight
 stays off with `ignore_changes = [started]`. Check the Proxmox task log to
 distinguish a deliberate stop from an earlier crash. Application health
-stays inside the guest. A failed check leaves later hosts untouched. Fix the
+stays inside the guest. A failed shared check leaves later hosts untouched. Fix the
 first failure in the Actions summary and rerun Deploy.
 
 Adding another host does not move a VM. Superseded enrollment records stay
