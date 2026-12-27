@@ -132,6 +132,9 @@ def workloads(node, platform):
         if "homelab-platform" in vm.get("tags", "").split(";"):
             require(vm["vmid"] in platform, "Unrecognized platform VM")
             continue
+        if vm.get("tags") == "homelab-restore" and vm.get("name") == f"restore-{vm['vmid']}" and vm["status"] == "stopped":
+            # Forensic copies are neither production workloads nor replacement writers.
+            continue
         guests.add(vm["vmid"])
     return guests
 

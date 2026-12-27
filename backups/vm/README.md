@@ -13,7 +13,8 @@ deployment directory. It contains `storage`, `namespace` matching the inventory
 name, `recovery_fingerprint` from the separately held key, and an optional
 `report` with the HTTPS `url` and generation-specific `token`. The timer
 includes stopped QEMU guests. This covers VMs only. Templates and declared
-`platform` VM IDs tagged `homelab-platform` are excluded. Detached disks, device paths and
+`platform` VM IDs tagged `homelab-platform` are excluded. A stopped, isolated
+`restore-<id>` copy tagged only `homelab-restore` is also excluded. Detached disks, device paths and
 excluded data disks require attention. A successful pass needs a new
 encrypted configuration and all expected disk indexes for every workload.
 This checks coverage. Server verification and a boot test check recovery.
@@ -33,8 +34,10 @@ second host boots the older point on an isolated bridge using one 36 GiB
 drive. The guest still sees one 20 GiB disk. Owner SSH verifies the data
 and identity, and Terraform must adopt the restored VM without changes.
 The source returns with the original VM, network link and backup timer
-disabled. A restore under a new VM ID tests backup in the new namespace.
-The test never promotes that copy or points live traffic at it.
+disabled. A second recovery uses the agent workflow's real host code and
+checks removal of temporary credentials, passthrough and network isolation.
+The fixture then reconnects only its own isolated bridge, boots the new ID
+and tests backup in the new namespace. No live traffic reaches this copy.
 
 Only a manual main run with **drive** repeats against the existing
 disposable Drive fixture. The trial bypasses trash for that single marked
@@ -42,6 +45,54 @@ directory and checks its removal. If cleanup fails, use **retry_cleanup**
 with the failed run number. Never enable datastore takeover until the
 previous server has stopped. The live backup schedule remains unchanged
 until the whole-VM path is commissioned.
+
+## Agent recovery
+
+Keep policy, workflow code and Terraform in Git. Use the enrollment Worker's
+private Durable Object for the most recent 512 backup, retirement and restore
+entries. The list is bounded and survives normal deploys. It stays out of
+enrollment exports and imports so stale restores cannot be replayed.
+PBS is authoritative for which points still exist. Never paste private
+history, vault material, full resource plans or logs into a public PR.
+
+After commissioning the dashboards, monitoring and VM backups, run a full
+Deploy to register each source namespace and install the timer. An authorized
+agent uses the [operations credential](../../docs/monitoring.md) in
+`OPERATIONS_TOKEN` in a private terminal. `DOMAIN` defaults to `config/domain`.
+These examples use the sample source `first` and destination `second`.
+
+```sh
+python3 -B deploy/restore.py history
+python3 -B deploy/restore.py prepare first vm/302/2026-12-23T02:32:41Z second 2 402 local-lvm
+```
+
+The arguments are source namespace, exact point, destination, verified
+destination generation, free new VM ID and local destination store. Check
+the destination against Git as well as live inventory. The command prints
+a `gh workflow run` command containing only a random request ID. It expires
+after an hour. On the owner's instruction, dispatch that command with the
+owner's GitHub identity. The operations credential alone cannot start an
+action. A fresh owner dispatch on protected `main` claims the request
+once under the Deploy lock. The runner reads the source writer and existing
+encryption key from 1Password. Only the enrolled destination receives those
+values over host-key-pinned SSH. A host administrator can see source access
+while the temporary storage registration exists. Use trusted hosts only.
+
+The action checks the encrypted point, disk coverage, free ID and the same
+live CPU, RAM and storage budgets as Deploy. It creates a stopped copy
+named `restore-402` in this example. Autostart is off. The copy has no
+network adapters or physical devices. It does not replace the source, edit
+Terraform or take over services. Use the private history again to check
+`isolated` and the GitHub run ID. If it says `running` after an interrupted
+job or `unconfirmed`, inspect the destination VM and any `recover-<request>`
+storage first. A host-side systemd job can finish after Actions disconnects.
+Verify credential cleanup before retrying. Never submit a second request
+without checking the first. A missing PBS or lost vault key requires
+[server recovery](../../platform/README.md#encrypted-vm-backups) first.
+
+For a drill, inspect or boot only in isolation. Record the checks privately
+and remove the scratch copy when authorized. For a real cutover, continue
+below. A restored OS carries the original guest's secrets and identities.
 
 ## Recover a workload
 

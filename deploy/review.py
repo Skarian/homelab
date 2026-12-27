@@ -81,7 +81,7 @@ def read_host(host, record, work):
     known = work / "known_hosts"
     known.write_text("".join(address + " " + " ".join(k.split()[:2]) + "\n"
                              for k in record["host_keys"].splitlines() if k.strip()))
-    ssh = ["ssh", "-n", "-F", "/dev/null", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+    ssh = ["ssh", "-T", "-oConnectTimeout=20", "-F", "/dev/null", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
            "-oUserKnownHostsFile=" + str(known), "-oControlMaster=auto", "-oControlPersist=30",
            "-oControlPath=" + str(work / "socket"), "root@" + address]
 
@@ -91,9 +91,10 @@ def read_host(host, record, work):
         for key, values in parse_qs(parsed.query, keep_blank_values=True).items():
             require(key in {"path", "pci-class-blacklist", "current", "check-node"}, "Invalid query")
             command.extend(["--" + key, values[0]])
-        return json.loads(subprocess.check_output([*ssh, shlex.join(command)], timeout=60))
+        return json.loads(subprocess.check_output([*ssh, shlex.join(command)], stdin=subprocess.DEVNULL, timeout=60))
 
-    require(subprocess.check_output([*ssh, "hostname -s"], timeout=30, text=True).strip() == name, "Wrong host")
+    require(subprocess.check_output([*ssh, "hostname -s"], stdin=subprocess.DEVNULL, timeout=30, text=True).strip() == name, "Wrong host")
+    get.ssh = ssh
     get.links = lambda: host_links(ssh)
     return get
 

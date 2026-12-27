@@ -6,6 +6,9 @@ on:
       - .github/workflows/backup-test.yml
       - .github/workflows/staging.yml
       - .github/workflows/staging-cleanup.yml
+      - .github/workflows/restore.yml
+      - deploy/restore.py
+      - deploy/retire.py
       - backups/vm/**
       - tests/backup/**
       - tests/live/backup.sh
@@ -51,6 +54,7 @@ jobs:
       - name: Check backup coverage and rehearsal scripts
         run: |
           python3 -B tests/backup/coverage.py
+          python3 -B tests/backup/recovery_flow.py
           for file in tests/backup/*.sh tests/backup/staging/*.sh tests/live/*.sh; do bash -n "$file"; done
       - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
       - name: Check staging isolation and teardown without networking

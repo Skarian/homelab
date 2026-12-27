@@ -152,6 +152,7 @@ deploy_node() (
       jq -er --slurpfile platform "$work/platform.json" '
         ($platform[0] | [.[]]) as $reserved |
         [.[] | select((.template // 0) == 0) |
+          select((.tags == "homelab-restore" and .name == "restore-\(.vmid)" and .status == "stopped") | not) |
           select(.vmid as $id | ($reserved | index($id)) == null)] | length')
     if (( workload_count )); then backups='"vm"'; fi
   fi

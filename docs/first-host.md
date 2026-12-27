@@ -94,8 +94,9 @@ alone. Open a PR and show me the capacity result.”
    measurements again before applying it. Check the Actions summary,
    owner SSH, guest disk size and the next encrypted backup. Run Docker
    and manage apps, ingress and application-specific backups inside the VM.
-4. For shared changes, choose a low-impact first host with `canary_order`.
-   A failure stops the remaining rollout. Fix the cause before retrying.
+4. Changes limited to host Terraform files run independently on affected
+   hosts. For shared changes, Deploy chooses a low-impact host first.
+   A failure stops the shared rollout. Fix the cause before retrying.
    For interactive backup testing use [temporary staging](staging.md).
 
 ## Normal operation
@@ -107,7 +108,8 @@ on the management and backup VMs. Before adding space, check
 [pool membership](operations.md#additional-storage) and whether a guest
 filesystem also needs to grow.
 
-If the host fails, keep the old writer offline and
+Use the [private history and restore workflow](../backups/vm/README.md#agent-recovery)
+to inspect an encrypted backup on another host. If the host fails, keep the old writer offline and
 [recover a workload](../backups/vm/README.md#recover-a-workload). If only
 the tailnet or management VM is down, first try pinned LAN SSH and the
 [emergency login](operations.md#emergency-login). Neither needs the dashboard.

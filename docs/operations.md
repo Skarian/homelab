@@ -268,6 +268,32 @@ first failure in the Actions summary and rerun Deploy.
 Adding another host does not move a VM. Superseded enrollment records stay
 available for recovery.
 
+### Delete a workload
+
+Remove the VM from its host Terraform file and review the deletion in Git.
+For a rename use a `moved` block. To hand off ownership without deleting data,
+use Terraform's `removed` block with `destroy = false`. A workload removal
+on a commissioned host with `LAB_VM_BACKUP=true` triggers a graceful shutdown
+and a fresh encrypted backup. Deploy records the namespace and point in
+[private history](../backups/vm/README.md#agent-recovery) before applying
+the saved plan. The PR sizing check has no live Terraform backend and cannot
+authorize a deletion. A VM already removed from the host has no live disk to
+capture. Keep the old VM online or stopped until Deploy retires it.
+
+All removals in a host plan need a confirmed encrypted point first.
+Unresolved snapshots, detached disks, incomplete coverage, protection, a
+wrong host or VM, and failed backup or history writes stop the delete.
+A stopped VM may stay stopped after a failure. Check its status before
+retrying. A `prepared` history entry confirms the backup only. `deleted`
+means the apply succeeded. On interruption or `unconfirmed` inspect Proxmox
+and Terraform before retrying. The final backup uses normal PBS retention.
+
+This applies only to direct workload deletes. Replacements, recreating
+the same name or ID during a removal, template and platform deletes, disk
+shrink, detach and moves still stop. Other destructive resource changes
+stop too, except withdrawing a known guest console membership. Removing
+a host inventory entry does not delete its VMs.
+
 Before applying a VM create or update, Deploy checks the saved Terraform plan
 against the host's current Proxmox API. Reserve 2 GiB of RAM for Proxmox, at
 most one vCPU per logical CPU, and 10% free per datastore. Count stopped and
