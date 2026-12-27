@@ -45,6 +45,17 @@ test('version, contextual help and JSON work outside any configured lab', () => 
   assert.ok(!data.repo)
 })
 
+test('appending help to a command with arguments shows usage without contacting the lab', () => {
+  const ssh = cli('vm', 'ssh', 'delphi', '--host', 'first', '--alias', 'my-delphi', '--user', 'owner', '--help')
+  assert.equal(ssh.status, 0, ssh.stderr)
+  assert.equal(ssh.stdout, cli('vm', 'ssh', '--help').stdout)
+  assert.equal(parse(['host', 'capacity', 'first', '-h']).help, true)
+  assert.equal(parse(['credentials', 'rotate', 'access', 'platform', '--help']).help, true)
+  assert.throws(() => parse(['vm', 'ssh', 'one', 'two', '-h']), { exit: 2 })
+  assert.throws(() => parse(['doctor', 'extra', '--help']), { exit: 2 })
+  assert.throws(() => parse(['vm', 'ssh']), { exit: 2 })
+})
+
 test('every recognized command is discoverable, parses its own syntax and supports help', () => {
   const all = help('').text
   for (const cmd of commands) {
