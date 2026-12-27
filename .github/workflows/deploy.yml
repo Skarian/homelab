@@ -1,5 +1,5 @@
 name: Deploy
-run-name: ${{ inputs.check_dispatch && 'Enrollment dispatch check' || '' }}
+run-name: ${{ inputs.check_dispatch && 'Enrollment dispatch check' || inputs.credential_rotation && format('Credential rollout {0}', inputs.receipt) || '' }}
 
 on:
   push:
@@ -30,6 +30,12 @@ on:
       reason:
         description: Why this deployment was requested
         required: false
+      credential_rotation:
+        description: Pending owner request ID from lab rotate
+        type: string
+      receipt:
+        description: Public attempt ID from lab rotate
+        type: string
 
 permissions:
   contents: read
@@ -78,7 +84,7 @@ jobs:
           persist-credentials: false
 
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
-        if: ${{ !inputs.live_test }}
+        if: ${{ !inputs.live_test && !inputs.credential_rotation }}
         with:
           terraform_version: 1.14.0
           terraform_wrapper: false
@@ -111,11 +117,26 @@ jobs:
         with:
           version: 2.41.1
 
+      - name: Check for a pending owner credential rollout
+        id: rotation
+        if: ${{ !inputs.live_test && !inputs.trial }}
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          REQUEST: ${{ inputs.credential_rotation }}
+          RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+          RECEIPT: ${{ inputs.receipt }}
+          BACKUP_SETUP: ${{ inputs.backup_setup }}
+        run: |
+          export ROTATION_ITEMS="$RUNNER_TEMP/rotation-items"
+          echo "ROTATION_ITEMS=$ROTATION_ITEMS" >> "$GITHUB_ENV"
+          python3 -B deploy/rotation.py authorize
+
       - name: Generate or reuse one verified recovery login per host and generation
         if: ${{ !inputs.live_test && !inputs.trial }}
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+          PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
         run: |
           jq -se -f config/validate-hosts.jq hosts.json >/dev/null
           python3 deploy/recovery.py "$RUNNER_TEMP/recovery.json" < hosts.json
@@ -173,6 +194,8 @@ jobs:
           LAB_PLATFORM: ${{ vars.LAB_PLATFORM }}
           LAB_VM_BACKUP: ${{ vars.LAB_VM_BACKUP }}
           RECOVERY_HASHES: ${{ runner.temp }}/recovery.json
+          CREDENTIAL_ROTATION: ${{ steps.rotation.outputs.request }}
+          PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
           LAB_MONITORING: ${{ vars.LAB_MONITORING }}
           PUSH_BASE: ${{ github.event.before }}
           TRIAL_PASS: ${{ matrix.pass }}
@@ -234,17 +257,27 @@ jobs:
           LAB_VM_BACKUP: ${{ vars.LAB_VM_BACKUP }}
           BACKUP_SETUP: ${{ inputs.backup_setup }}
           RCLONE_DRIVE_CONFIG: ${{ steps.vm_drive.outputs.VM_DRIVE }}
+          CREDENTIAL_ROTATION: ${{ steps.rotation.outputs.request }}
+          PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
+          DRIVE_ROTATION: ${{ steps.rotation.outputs.drive }}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
         run: |
           export DOMAIN=${DOMAIN:-$(<config/domain)}
           python3 -B deploy/commission.py "$PLATFORM_WORK"
+      - name: Confirm verified platform credentials in the recovery vault
+        if: steps.rotation.outputs.platform
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+          PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
+        run: python3 -B deploy/rotation.py confirm
       - name: Remove temporary recovery hashes
         if: always() && !inputs.live_test && !inputs.trial
         env:
           PLATFORM_WORK: ${{ steps.hosts.outputs.platform_work }}
         run: |
-          rm -f -- "$RUNNER_TEMP/recovery.json"
+          rm -f -- "$RUNNER_TEMP/recovery.json" "$RUNNER_TEMP/rotation-items"
           if [[ $PLATFORM_WORK =~ ^/tmp/homelab-[a-zA-Z0-9]{10}$ ]]; then rm -rf -- "$PLATFORM_WORK"; fi
 
   report-deployment:
@@ -280,7 +313,7 @@ jobs:
               --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID}')"
 
   public-tunnel:
-    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.trial && (inputs.tunnels_only || inputs.live_test || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan')
+    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.trial && !inputs.credential_rotation && (inputs.tunnels_only || inputs.live_test || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan')
     runs-on: ubuntu-24.04
     environment: production
     concurrency:

@@ -15,6 +15,7 @@ on:
       - deploy/dashboards.py
       - tests/dashboards.py
       - deploy/recovery.py
+      - deploy/rotation.py
       - tests/recovery.py
       - tests/commission.py
       - tests/proxmox/commission.sh

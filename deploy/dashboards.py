@@ -9,7 +9,7 @@ import re
 import subprocess
 from urllib.parse import urlencode
 
-from recovery import login, require
+from recovery import login, previous, require
 
 
 ROLES = {"management": ("home", "tag:homelab-pdm"), "backup": ("backup", "tag:homelab-pbs")}
@@ -67,8 +67,11 @@ def single_sign_on(services, domain, vault):
     owner = os.environ["DASHBOARD_OWNER"]
     require(re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", owner))
     clients = {role: login(vault, f"Proxmox {role} OpenID client", f"homelab-{role}")[1] for role in ROLES}
+    old = {role: previous(f"Proxmox {role} OpenID client") for role in ROLES}
     machine = services["management"]
     config = {"suffix": suffix, "domain": domain, "clients": clients}
+    if any(old.values()):
+        config["previous"] = {role: old[role] or clients[role] for role in ROLES}
     reply = machine.script("identity.py", **config)
     if reply == {"needs_login": True}:
         reply = machine.script("identity.py", **config, key=one_use_key("tag:homelab-idp"))
@@ -76,6 +79,6 @@ def single_sign_on(services, domain, vault):
     for role, service in services.items():
         _, password = login(vault, f"Proxmox {role} console")
         reply = service.script("identity.py", role=role, suffix=suffix, owner=owner,
-                               secret=clients[role], password=password)
+                               secret=clients[role], password=password, previous=old[role])
         require(reply == {"realm": "tailscale"})
         print(f"Configured owner login for {role}. Automatic user creation is disabled.")

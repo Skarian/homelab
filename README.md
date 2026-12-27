@@ -20,7 +20,8 @@ configured from `main` by GitHub Actions.
 ## Start here
 
 1. [Walk through the first host, a VM change and recovery](docs/first-host.md).
-2. [Configure the providers and installer](docs/operations.md).
+2. [Set up credentials with the local wizard](docs/credentials.md), then
+   [configure the providers and installer](docs/operations.md).
 3. [Check the virtual tests](tests/proxmox/README.md) and [rehearse a restore](backups/vm/README.md).
 
 See [monitoring](docs/monitoring.md), [maintenance](maintenance/README.md)

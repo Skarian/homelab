@@ -6,7 +6,8 @@ doesn't have to take a running VM or its backups down with it.
 
 ## Before using the USB
 
-1. Review [provider setup](operations.md#one-time-setup) together. Check the
+1. Start with the [guided credential plan](credentials.md) and review
+   [provider setup](operations.md#one-time-setup) together. Check the
    repository, the protected main-only environment, job permissions, vault
    access, tailnet policy and ownership of the DNS names. Keep `LAB_ENABLED`
    off while testing. A successful pull request or a manual rehearsal

@@ -127,7 +127,7 @@ def reader(dashboard, reservation=None):
         return api(endpoint + "/agent", "POST", {"comment": reservation})
 
 
-def register(api, remotes):
+def register(api, remotes, refresh=False):
     current = {r["id"]: r for r in api("remotes/remote")}
     updated = []
     for name, remote in remotes.items():
@@ -141,7 +141,7 @@ def register(api, remotes):
             prior = current[name]
             require(prior["type"] == "pve" and re.fullmatch(r"homelab-pdm@pve!g[1-9][0-9]*", prior["authid"])
                     and not prior.get("disable"), "Existing remote is not managed")
-            if prior["authid"] != spec["authid"] or prior["nodes"] != spec["nodes"]:
+            if refresh or prior["authid"] != spec["authid"] or prior["nodes"] != spec["nodes"]:
                 require(int(prior["authid"].split("!g")[1]) <= int(spec["authid"].split("!g")[1]),
                         "Refuse remote generation rollback")
                 api(f"remotes/remote/{name}", "PUT", spec)
@@ -149,14 +149,36 @@ def register(api, remotes):
     return updated
 
 
+def rotate(request):
+    role, password, prior = request["role"], request["password"], request["previous"]
+    require(all(re.fullmatch(r"[A-Za-z0-9]{32}", p) for p in (password, prior)) and password != prior,
+            "Invalid console rotation")
+    dashboard = Dashboard(role)
+    shadow = subprocess.check_output(["getent", "shadow", "root"], text=True).split(":")[1]
+    require(shadow.startswith("$"), "Cannot rotate a locked account")
+    try:
+        dashboard.admin(prior)
+    except ValueError:
+        # A retry may find the replacement already active. Validate it below.
+        pass
+    else:
+        require(subprocess.check_output(["getent", "shadow", "root"], text=True).split(":")[1] == shadow,
+                "The console account changed during rotation")
+        subprocess.run(["chpasswd"], input=f"root:{password}\n", text=True, check=True)
+    Dashboard(role).admin(password)
+    return {"verified": role}
+
+
 def management(request):
+    if request["action"] == "rotate":
+        return rotate(request)
     dashboard = Dashboard("management")
     dashboard.admin(request["password"])
     if request["action"] == "issue":
         return reader(dashboard, request["reservation"])
     require(request["action"] == "configure", "Unexpected operation")
     reader(dashboard)
-    updated = register(dashboard.api, request["remotes"])
+    updated = register(dashboard.api, request["remotes"], request.get("refresh", False))
     dashboard.headers = {"Authorization": f"PDMAPIToken {AGENT}:" + request["agent"]}
     require(dashboard.api("access/permissions") == {"/resource": {"Resource.Audit": True}}, "Unexpected reader rights")
     for name in request["remotes"]:

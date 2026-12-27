@@ -27,6 +27,9 @@ class PrivateAccess(unittest.TestCase):
 
             def api(path, method="GET", data=None):
                 if path == "config/access/openid/tailscale":
+                    if method == "PUT":
+                        self.assertEqual(set(data), {"client-key"})
+                        registrations[0].update(data)
                     return registrations[0]
                 if path == "access/domains":
                     return [{"realm": "pam"}]
@@ -53,6 +56,13 @@ class PrivateAccess(unittest.TestCase):
             self.assertFalse(registrations[0]["autocreate"])
             self.assertEqual(grants[0]["ugid"], "owner@lab.test@tailscale")
             self.assertEqual(grants[0]["roleid"], "Administrator" if role == "management" else "Audit")
+            with self.assertRaisesRegex(ValueError, "unrelated"):
+                identity.realm(api, role, issuer, owner, "b"*32, "wrong"*6)
+            self.assertEqual(registrations[0]["client-key"], "a"*32)
+            identity.realm(api, role, issuer, owner, "b"*32, "a"*32)
+            identity.realm(api, role, issuer, owner, "b"*32, "a"*32)
+            self.assertEqual(registrations[0]["client-key"], "b"*32)
+            identity.realm(api, role, issuer, owner, "a"*32, "b"*32)
             tokens.append({"tokenid": "unexpected"})
             with self.assertRaisesRegex(ValueError, "owner API tokens"):
                 configure()

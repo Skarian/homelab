@@ -80,6 +80,11 @@ ssh() {
     else echo '[{"vmid":9101},{"vmid":9003,"template":1}]'; fi
     return
   fi
+  if [[ $* == *'chpasswd -e'* ]]; then
+    [[ $(cat) == $'installed\nreplacement' ]] || return 1
+    echo changed >> rotations
+    return
+  fi
   if [[ $* == *"getent shadow root"* ]]; then echo "installed" | sha256sum; return; fi
   if [[ $* == *" hostname -s" ]]; then
     local host=${@: -3:1}
@@ -153,6 +158,28 @@ echo '{"first":{"hash":"installed"},"second":{"hash":"changed"}}' > check-login.
 if RECOVERY_HASHES=$tmp/check-login.json bash deploy/hosts.sh 2>refusal; then exit 1; fi
 grep -F 'Emergency login mismatch on second' refusal
 test ! -s plans
+(
+  aws() {
+    [[ $* == 's3api get-object --bucket homelab-state --key production/'* ]] || return 1
+    echo '{"outputs":{"platform":{"value":{}}}}' > "${!#}"
+  }
+  export -f aws
+  export GITHUB_EVENT_NAME=workflow_dispatch CREDENTIAL_ROTATION=authorized PLATFORM_ROTATION=authorized
+  export RECOVERY_HASHES=$tmp/rotation.json
+  jq 'map_values({hash:"replacement", previous:"installed"})' hosts.json > "$RECOVERY_HASHES"
+  if bash deploy/hosts.sh 2>refusal; then exit 1; fi
+  grep -F 'Finish pending enrollments' refusal
+  cp records.json.in before-rotation
+  jq 'map_values(.state="verified")' before-rotation > records.json.in
+  if offline=second bash deploy/hosts.sh; then exit 1; fi
+  test ! -s rotations
+  bash deploy/hosts.sh
+  test "$(wc -l < rotations)" = 2
+  test ! -s plans
+  test ! -s verified
+  test ! -s dns
+  mv before-rotation records.json.in
+)
 (
   # A predeclared first guest has no other host to protect with a canary,
   # but still needs a working agent before enrollment is marked verified.

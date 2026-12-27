@@ -5,6 +5,11 @@ operations and what the disposable tests cover.
 
 ## One-time setup
 
+Run the [local setup wizard](credentials.md) from a trusted checkout to
+create missing credentials, reuse existing entries or rotate a group.
+The table below describes the settings it manages. Keep the first-host
+verification and activation steps separate.
+
 The `production` environment allows only `main`. Its one secret,
 `OP_SERVICE_ACCOUNT_TOKEN`, needs read access to the lab vault. The
 [disposable timer rehearsal](https://github.com/Skarian/homelab/actions/runs/51859567818)

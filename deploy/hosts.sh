@@ -50,6 +50,15 @@ desired=${HOSTS_FILE:-$repo/hosts.json}
 jq -se -f "$repo/config/validate-hosts.jq" "$desired" >/dev/null
 progress "Reading enrolled hosts and exporting enrollment records"
 enroll hosts > "$work/records.json"
+if [[ -n ${CREDENTIAL_ROTATION:-} ]]; then
+  [[ -z ${TEST_HOST:-} && ${GITHUB_EVENT_NAME:-} == workflow_dispatch && -n ${RECOVERY_HASHES:-} ]]
+  jq -e --slurpfile desired "$desired" '
+    .hosts as $records | all($desired[0] | to_entries[];
+      . as $host | $records[.key] | .name == $host.key and .state == "verified" and
+      .generation == $host.value.generation and .address != null)' "$work/records.json" >/dev/null ||
+    { echo "Finish pending enrollments before rotating the fleet" >&2; exit 1; }
+fi
+[[ -z ${PLATFORM_ROTATION:-} || ${PLATFORM_ROTATION:-} == "${CREDENTIAL_ROTATION:-}" ]]
 enroll export > "$work/enroll-export.json"
 save "enroll/$(date -u +%Y%m%dT%H%M%SZ).json" "$work/enroll-export.json"
 jq -e .open "$work/records.json" > /dev/null || echo "Enrollment is closed until restored records are confirmed." >> "$report"
@@ -73,6 +82,22 @@ check_access() {
     "https://$name.$domain:8006/api2/json/access/domains" | jq -e 'any(.data[]; .realm == "pam")' >/dev/null
 }
 
+configure_reports() {
+  if [[ -z ${TEST_HOST:-} && ${LAB_MONITORING:-} =~ ^(true|false)$ ]]; then
+    progress "Configuring host reports for $node"
+    if [[ $LAB_MONITORING == true ]]; then
+      generation=$(jq -er --arg h "$node" '.hosts[$h].generation' "$records")
+      printf '%s' "${DEPLOY_TOKEN:?}:report:$node:$generation" | sha256sum |
+        jq -R --arg url "${ENROLL_URL:?}/report/$node" --arg domain "$domain" --slurpfile platform "$work/platform.json" '
+          {url:$url, token:split(" ")[0], platform:$platform[0],
+           domain:(if env.LAB_DASHBOARDS=="true" then $domain else null end),
+           sso:(env.LAB_SSO=="true"), bridge:(env.LAB_VM_BACKUP=="true")}' > "$work/report.json"
+    fi
+    ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" \
+      ansible-playbook -i "$HOMELAB_INVENTORY" "$repo/proxmox/health/configure.yml"
+  fi
+}
+
 deploy_node() (
   set -e
   umask 077
@@ -83,9 +108,38 @@ deploy_node() (
     work=$work/nodes/$node
     export HOMELAB_WORKDIR=$work TF_DATA_DIR=$work/terraform TF_CLI_ARGS_init="-backend-config=key=production/$node/terraform.tfstate"
   fi
+  printf '[proxmox]\n%s ansible_host=%s\n' "$node" "$node" > "$work/inventory.ini"
+  export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
+  trap 'if (( $? )); then progress "$node failed at $(cat "$work/stage")"; fi' EXIT
+  if [[ -n ${PLATFORM_ROTATION:-} ]]; then
+    progress "Checking the emergency login on $node"
+    # Only the trusted SSH endpoint sees the hashes. Recheck immediately
+    # before chpasswd, including on retries that may already have succeeded.
+    jq -er --arg node "$node" '.[$node] | (.previous // .hash), .hash' "$RECOVERY_HASHES" |
+      ssh -F "$work/ssh_config" -o BatchMode=yes "$node" '
+        set -eu
+        read -r old
+        read -r new
+        current=$(getent shadow root | cut -d: -f2)
+        if [ "$current" != "$new" ]; then
+          [ "$current" = "$old" ]
+          printf "root:%s\n" "$new" | chpasswd -e
+        fi
+        test "$(getent shadow root | cut -d: -f2)" = "$new"'
+  fi
+  if [[ -n ${CREDENTIAL_ROTATION:-} ]]; then
+    # Rotation uses verified placements only. It must never bootstrap storage,
+    # apply a pending Terraform plan or mark a workload commit deployed.
+    progress "Checking credential consumers on $node"
+    if [[ ${LAB_DASHBOARDS:-} == true ]] && jq -e 'length > 0' "$work/platform.json" >/dev/null; then
+      bash "$repo/platform/prepare.sh"
+    fi
+    if [[ ${LAB_MONITORING:-} == true ]]; then configure_reports; fi
+    check_access "$node" "$address" "$work"
+    exit 0
+  fi
   ROLLOUT=$(jq -nc --arg node "$node" --arg commit "$commit" '{hosts:[$node],commit:$commit,run:env.GITHUB_RUN_ID}')
   export ROLLOUT
-  trap 'if (( $? )); then progress "$node failed at $(cat "$work/stage")"; fi' EXIT
   progress "Checking guest declarations for $node"
   if [[ -z ${TEST_HOST:-} && -f $tf/hosts/$node.tf ]]; then
     TF_DIR=$(mktemp -d "$work/root.XXXXXX")
@@ -94,7 +148,6 @@ deploy_node() (
     cp "$tf/hosts/$node.tf" "$TF_DIR/host.tf"
     tf=$TF_DIR
   fi
-  printf '[proxmox]\n%s ansible_host=%s\n' "$node" "$node" > "$work/inventory.ini"
   if [[ -z ${WORKLOAD_ONLY:-} ]]; then
     progress "Configuring DNS for $node.$domain"
     publish_address "$node.$domain" "$address"
@@ -102,7 +155,6 @@ deploy_node() (
   if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
     printf '%s %s\n' "$address" "$node.$domain" | sudo tee -a /etc/hosts >/dev/null
   fi
-  export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
   HOMELAB_GENERATION=$(jq -er --arg h "$node" '.hosts[$h].generation' "$records")
   export HOMELAB_GENERATION
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
@@ -126,19 +178,7 @@ deploy_node() (
     exit "$status"
   fi
 
-  if [[ -z ${TEST_HOST:-} && ${LAB_MONITORING:-} =~ ^(true|false)$ ]]; then
-    progress "Configuring host reports for $node"
-    if [[ $LAB_MONITORING == true ]]; then
-      generation=$(jq -er --arg h "$node" '.hosts[$h].generation' "$records")
-      printf '%s' "${DEPLOY_TOKEN:?}:report:$node:$generation" | sha256sum |
-        jq -R --arg url "${ENROLL_URL:?}/report/$node" --arg domain "$domain" --slurpfile platform "$work/platform.json" '
-          {url:$url, token:split(" ")[0], platform:$platform[0],
-           domain:(if env.LAB_DASHBOARDS=="true" then $domain else null end),
-           sso:(env.LAB_SSO=="true"), bridge:(env.LAB_VM_BACKUP=="true")}' > "$work/report.json"
-    fi
-    ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" \
-      ansible-playbook -i "$HOMELAB_INVENTORY" "$repo/proxmox/health/configure.yml"
-  fi
+  configure_reports
   if (( verify_vms )); then
     progress "Rechecking access after deployment on $node"
     check_access "$node" "$address" "$work"
@@ -218,15 +258,32 @@ preflight() {
   local name=$1 address=$2 dir=$work/nodes/$1 expected installed
   if [[ -n ${TEST_HOST:-} ]]; then dir=$work; fi
   prepare_access "$name" "$address" "$dir"
+  if [[ -n ${CREDENTIAL_ROTATION:-} ]]; then
+    check_access "$name" "$address" "$dir"
+    AWS_DEFAULT_REGION=auto aws s3api get-object --bucket homelab-state \
+      --key "production/$name/terraform.tfstate" "$dir/placement-state" >/dev/null
+    jq -e '.outputs.platform.value | select(type=="object" and
+      all(to_entries[]; (.key=="management" and .value==9101) or (.key=="backup" and .value==9102)))' \
+      "$dir/placement-state" > "$dir/platform.json"
+    if [[ ${LAB_DASHBOARDS:-} == true ]]; then
+      while read -r id; do
+        ssh -n -F "$dir/ssh_config" "$name" "qm status $id" | grep -Fxq 'status: running' ||
+          { echo 'Start the placed platform VMs before rotation.' >&2; exit 1; }
+      done < <(jq -r '.[]' "$dir/platform.json")
+    fi
+  fi
   if (( verify_vms )); then
     progress "Checking access to $name before rollout"
-    check_access "$name" "$address" "$dir"
+    if [[ -z ${CREDENTIAL_ROTATION:-} ]]; then check_access "$name" "$address" "$dir"; fi
     HOMELAB_SSH_CONFIG=$dir/ssh_config HOMELAB_NODE=$name HOMELAB_WORKDIR=$dir \
       bash "$repo/deploy/verify-vms.sh" --before "$name"
   fi
   if [[ -n ${RECOVERY_HASHES:-} ]]; then
     expected=$(jq -er --arg node "$name" '.[$node].hash' "$RECOVERY_HASHES" | sha256sum)
     installed=$(ssh -n -F "$dir/ssh_config" -o BatchMode=yes "$name" 'getent shadow root | cut -d: -f2 | sha256sum')
+    if [[ $installed != "$expected" && -n ${PLATFORM_ROTATION:-} ]]; then
+      expected=$(jq -er --arg node "$name" '.[$node].previous' "$RECOVERY_HASHES" | sha256sum)
+    fi
     [[ $installed == "$expected" ]] || { echo "Emergency login mismatch on $name" >&2; exit 1; }
   fi
 }

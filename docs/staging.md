@@ -39,6 +39,10 @@ KVM, memory, scratch space or time, the session fails before advertisement.
 Obtain approval for these account and network changes first. Keep
 `LAB_STAGING` unset until the following checks pass.
 
+Use [guided setup](credentials.md) with `--staging` to provision the
+separate vault, GitHub environment, grants, marker, service and certificate.
+Review the tailnet policy and perform the live checks below.
+
 - Create an Actions environment named `staging` that permits deployments
   from `main` only. Keep all production secrets out of this environment
   and repository-wide secrets. Only the staging jobs use its credentials.

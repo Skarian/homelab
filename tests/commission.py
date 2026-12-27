@@ -37,7 +37,8 @@ with patch.object(host, "python", side_effect=err):
 '''
         run = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT / "deploy",
                              check=True, capture_output=True)
-        self.assertEqual(run.stdout + run.stderr, b"pve-access.py (verify) failed at lines 93\n")
+        self.assertEqual((run.stdout + run.stderr).replace(b"\r\n", b"\n"),
+                         b"pve-access.py (verify) failed at lines 93\n")
 
     @patch("http.client.HTTPSConnection")
     @patch("ssl.SSLContext")
@@ -212,12 +213,38 @@ assert value == 'x'*36
         existing = [{"id": "first", "type": "pve", "authid": remote["authid"],
                      "nodes": ["first.lab.test,fingerprint=test"]}]
         self.assertEqual(dashboard.register(lambda path: existing, {"first": remote}), [])
+        with patch.object(dashboard, "Dashboard") as connect:
+            api = connect.return_value.api
+            api.return_value = existing
+            self.assertEqual(dashboard.register(api, {"first": remote}, refresh=True), ["first"])
+            self.assertEqual(api.call_args.args[0:2], ("remotes/remote/first", "PUT"))
+            self.assertEqual(api.call_args.args[2]["token"], "fake")
         for auth in ("foreign@pve!token", "homelab-pdm@pve!g2"):
             def get(path):
                 self.assertEqual(path, "remotes/remote")
                 return [{"type": "pve", "id": "first", "authid": auth}]
             with self.assertRaises(ValueError):
                 dashboard.register(get, {"first": remote})
+
+    @patch.object(dashboard, "Dashboard")
+    @patch.object(dashboard.subprocess, "run")
+    @patch.object(dashboard.subprocess, "check_output", return_value="root:$hash:more")
+    def test_console_replacement_requires_old_login_or_already_changed(self, shadow, change, connect):
+        request = {"role": "backup", "action": "rotate", "previous": "a"*32, "password": "b"*32}
+        verify = connect.return_value.admin
+        self.assertEqual(dashboard.management(request), {"verified": "backup"})
+        self.assertEqual([c.args[0] for c in verify.call_args_list], ["a"*32, "b"*32])
+        change.assert_called_once_with(["chpasswd"], input="root:" + "b"*32 + "\n", text=True, check=True)
+        change.reset_mock()
+        verify.side_effect = [ValueError("previous"), None]
+        dashboard.management(request)
+        verify.side_effect = ValueError("unknown login")
+        with self.assertRaises(ValueError):
+            dashboard.management(request)
+        shadow.return_value = "root:!:more"
+        with self.assertRaisesRegex(ValueError, "locked"):
+            dashboard.management(request)
+        change.assert_not_called()
 
 
 if __name__ == "__main__":
