@@ -81,7 +81,7 @@ export const commands: Command[] = [
 ]
 
 export const rotationGroups = ['access', 'cloudflare', 'tailscale', 'platform', 'github', 'vault', 'drive', 'staging', 'certificate']
-const flagsFor = (c: Command) => [...globalOptions, ...c.flags].filter(f => c.name !== 'vm ssh' || f === 'help')
+const flagsFor = (c: Command) => [...(c.name === 'vm ssh' ? ['help'] : globalOptions), ...c.flags]
 const usageFor = (c: Command) => c.name + (c.positional ? ' ' + c.positional : '')
 const groups = [...new Set(commands.map(c => c.name.split(' ')[0]))]
 

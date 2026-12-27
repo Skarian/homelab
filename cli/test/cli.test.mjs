@@ -53,7 +53,10 @@ test('every recognized command is discoverable, parses its own syntax and suppor
     const context = parse([...words, '-h'])
     assert.equal(context.help, true)
     assert.equal(context.name, cmd.name)
-    assert.equal(help(context.name).data.commands.length, 1)
+    const { data } = help(context.name)
+    assert.equal(data.commands.length, 1)
+    const advertised = Object.keys(data.options).map(option => option.split(' ')[0])
+    for (const flag of cmd.flags) assert.ok(advertised.includes('--' + flag), cmd.name + ' --' + flag)
     if (cmd.positional && !cmd.positional.startsWith('[')) words.push('example')
     assert.equal(parse(words).name, cmd.name)
   }
@@ -64,6 +67,23 @@ test('every recognized command is discoverable, parses its own syntax and suppor
     assert.match(text, /--check/)
   }
   assert.throws(() => completion('unsupported'), { exit: 2 })
+})
+
+test('vm ssh accepts the documented connection and selection options but stays interactive', () => {
+  const example = ['vm', 'ssh', 'delphi', '--alias', 'my-delphi', '--user', 'owner']
+  const { name, parts, args } = parse([...example, '--host', 'first', '--repo', 'owner/lab'])
+  assert.equal(name, 'vm ssh')
+  assert.deepEqual(parts, ['delphi'])
+  assert.deepEqual({ ...args }, { alias: 'my-delphi', user: 'owner', host: 'first', repo: 'owner/lab' })
+  for (const flag of ['--json', '--no-input']) {
+    assert.throws(() => parse([...example, flag]), { exit: 2 })
+    assert.ok(!help(name).text.includes(flag))
+  }
+  for (const shell of ['bash', 'zsh', 'fish', 'powershell']) {
+    const line = completion(shell).text.split('\n').find(row => row.includes('vm ssh'))
+    for (const flag of ['--host', '--repo', '--alias', '--user']) assert.ok(line.includes(flag), shell + ' ' + flag)
+    assert.doesNotMatch(line, /--json|--no-input/)
+  }
 })
 
 test('errors use one JSON record and never reflect unknown arguments, credentials or stdin', () => {
