@@ -67,6 +67,7 @@ test('install, update --check, bad digest, rollback and upgrade through the actu
   npm('install', '--global', '--prefix', prefix, pack(root))
   assert.equal(cli('version').version, versions.version)
   assert.ok(cli('health', '--help').commands.some(c => c.name === 'health'))
+  assert.equal(cli('backup', 'restore', '302', '--help').name, 'backup restore')
   mkdirSync(packageDir)
   cpSync(join(root, 'dist'), join(packageDir, 'dist'), { recursive: true })
   const next = (Number(versions.version.split('.')[0]) + 1) + '.0.0'

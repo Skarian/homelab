@@ -128,13 +128,14 @@ export function parse(argv: string[]) {
   const group = commands.some(c => c.name.startsWith(head + ' '))
   const name = group && parts.length ? head + ' ' + parts.shift() : head
   const def = commands.find(c => c.name === name)
+  const positional = def?.positional
+  const validCount = positional === '[GROUP ...]' || (positional === '[HOST]' ? parts.length <= 1 :
+    parts.length === (positional ? 1 : 0))
   if (args.help || (!def && (!name || (group && name === head)))) {
-    usage(!parts.length, 'Unexpected help argument.')
+    usage(!parts.length || validCount, 'Unexpected help argument.')
     return { name, args, parts, help: true }
   }
   usage(def, 'Unknown command. Run homelab --help.')
-  const validCount = def.positional === '[GROUP ...]' || (def.positional === '[HOST]' ? parts.length <= 1 :
-    parts.length === (def.positional ? 1 : 0))
   usage(Object.keys(args).every(k => flagsFor(def).includes(k)) && validCount,
     'Check the arguments with homelab ' + name + ' --help.')
   return { name, args, parts, help: false }
