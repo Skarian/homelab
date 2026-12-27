@@ -8,7 +8,14 @@ cd "$work"
 export PATH="$work:$PATH"
 mkdir block drives pci
 printf '%s\n' '#!/bin/sh' '[ "$1" = settle ] || cat "$4/properties"' > udevadm
-printf '%s\n' '#!/bin/sh' 'for arg do disk=${arg##*/}; done' 'cat "block/$disk/layout"' > lsblk
+cat > lsblk <<'SH'
+#!/bin/sh
+for arg do disk=${arg##*/}; done
+case "$2" in
+  TYPE,RO|MOUNTPOINTS|FSTYPE|LABEL) cat "block/$disk/$2";;
+  *) cat "block/$disk/layout";;
+esac
+SH
 chmod +x udevadm lsblk
 add() {
   local dir=pci/$1
@@ -21,6 +28,8 @@ add() {
   echo "$2" > "$dir/size"
   : > "$dir/properties"
   echo disk > "$dir/layout"
+  echo 'disk 0' > "$dir/TYPE,RO"
+  touch "$dir/MOUNTPOINTS" "$dir/FSTYPE" "$dir/LABEL"
   truncate -s "$((512 * $2))" "drives/$1"
 }
 refuse() {
@@ -47,6 +56,48 @@ add sdi 256
 mv pci/sdi pci/usb1
 ln -sfn ../pci/usb1 block/sdi
 refuse
+# The 2 TiB sparse disk has private bytes in the middle. It may be
+# suggested for explicit erase, never classified as verified blank.
+add nvme9n1 4294967296
+printf X | dd of=drives/nvme9n1 bs=1 seek=1099511627776 conv=notrunc status=none
+cat > ./cmp <<'SH'
+#!/bin/sh
+[ "$2" = -n ] && [ "$3" -le 2097152 ] || { echo unbounded >> oversized; exit 1; }
+echo "$3" >> reads
+exec /usr/bin/cmp "$@"
+SH
+chmod +x cmp
+[[ $(sh select) == 'nvme9n1 4294967296 candidate '* ]]
+[[ ! -e oversized && $(grep -cx 1048576 reads) == 2 ]]
+printf X | dd of=drives/nvme9n1 bs=1 seek=$((4294967296*512-1)) conv=notrunc status=none
+refuse
+rm cmp
+echo 'PASS: bounded reads of a 2 TiB suggested OS target, nonzero tail refused'
+
+# Reuse is an explicit, serial-bound selection. A changed disk must
+# disappear from the list even when its kernel name stays the same.
+for disk in sda sdb sdc sdf sdg sdh; do echo ID_SERIAL="$disk" >> "pci/$disk/properties"; done
+printf 'disk 0\npart 0\npart 0\n' > pci/sdh/TYPE,RO
+printf '\nvfat\nntfs\n' > pci/sdh/FSTYPE
+offer=$(sh select '' '' '' list)
+[[ $offer == 'sdh 256 reuse '* && $offer != *$'\n'* ]]
+[[ $(sh select '' '' '' sdh) == "$offer" ]]
+[[ $(sh select '' "$offer" '' sdh) == "$offer" ]]
+refuse '' "$offer"
+refuse unexpected '' '' sdh
+refuse '' '' unknown sdh
+for disk in sda sdb sdc sdf sdg sdi nvme9n1; do refuse '' '' '' "$disk"; done
+for spec in MOUNTPOINTS:/boot LABEL:homelab-data FSTYPE:LVM2_member FSTYPE:crypto_LUKS FSTYPE:zfs_member FSTYPE:linux_raid_member; do
+  echo "${spec#*:}" >> "pci/sdh/${spec%%:*}"
+  refuse '' "$offer" '' sdh
+  sed -i '$d' "pci/sdh/${spec%%:*}"
+done
+echo 'lvm 0' >> pci/sdh/TYPE,RO
+refuse '' "$offer" '' sdh
+sed -i '$d' pci/sdh/TYPE,RO
+echo ID_SERIAL=changed >> pci/sdh/properties
+refuse '' "$offer" '' sdh
+echo 'PASS: explicit OS reuse, protected devices and identity changes'
 add nvme1n1 1024
 add nvme0n1 512
 echo ID_SERIAL=system > pci/nvme0n1/properties
@@ -57,7 +108,7 @@ initial=$(sh select)
 fingerprint=${initial##* }
 [[ $fingerprint =~ ^[a-f0-9]{64}$ ]]
 [[ $(sh select '' '' "$fingerprint") == "$initial" ]]
-printf '%s\n' '#!/bin/sh' 'exit 1' > cmp
+printf '%s\n' '#!/bin/sh' 'exit 1' > ./cmp
 chmod +x cmp
 refuse '' '' "$fingerprint"
 [[ $(sh select '' "$initial" "$fingerprint") == "$initial" ]]
@@ -92,4 +143,4 @@ refuse "$id"
 echo disk > pci/sdz/layout
 echo 'part 4 additional data ext4' >> pci/nvme1n1/layout
 refuse "$id"
-echo 'PASS: blank disk, re-enumeration, write, duplicate and protected layout checks'
+echo 'PASS: disk selection, re-enumeration, write, duplicate and protected layout checks'

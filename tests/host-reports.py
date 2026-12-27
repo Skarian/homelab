@@ -9,10 +9,19 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxmox" / "health"))
-from report import appliance, dashboard_health, summary, send, updates, weekly_job
+from report import appliance, dashboard_health, summary, send, updates, weekly_job, spare_scan
 
 
 class Reports(unittest.TestCase):
+    @patch("report.subprocess.check_output")
+    def test_spare_scan(self, run):
+        for status, expected in (("activating", "pending"), ("inactive", "ok"), ("failed", "failed"),
+                                 ("unexpected", "unknown")):
+            run.return_value = status + "\n"
+            self.assertEqual(spare_scan(), expected)
+        run.side_effect = subprocess.TimeoutExpired("systemctl", 10)
+        self.assertEqual(spare_scan(), "unknown")
+
     def test_weekly_pbs_checks_require_recent_success(self):
         now = 1800000000
         with TemporaryDirectory() as directory, patch("report.time.time", return_value=now):

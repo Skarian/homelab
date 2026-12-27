@@ -44,6 +44,15 @@ beforeEach(async () => {
   })
 })
 
+test('background storage failures survive retry until a successful pass', async () => {
+  expect((await report({ ...normal, spareScan: 'private' })).status).toBe(400)
+  for (const [spareScan, open] of [['pending', false], ['failed', true], ['pending', true],
+    [undefined, true], ['ok', false], ['unknown', true]]) {
+    expect((await report({ ...normal, spareScan })).status).toBe(200)
+    expect((await status()).active.includes('first/spare-scan')).toBe(open)
+  }
+})
+
 test('the scheduled Worker sends one fleet incident and recovery to a local mail sink', async ({ onTestFinished }) => {
   const nodes = ['first', 'second', 'third', 'fourth', 'fifth']
   // The test runtime resolves the handler directly. Failures reject its promise.

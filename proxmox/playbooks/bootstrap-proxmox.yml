@@ -14,10 +14,32 @@
         dest: /usr/local/bin/homelab-ip
         mode: "0755"
 
-    - name: Pool blank internal drives and remount previous data stores
-      ansible.builtin.script: ../storage.sh
+    - name: Install the local drive verifier
+      ansible.builtin.copy:
+        src: ../storage.sh
+        dest: /usr/local/sbin/homelab-storage
+        mode: "0755"
+
+    - name: Install the low priority spare drive scan
+      ansible.builtin.copy:
+        src: ../homelab-storage.service
+        dest: /etc/systemd/system/homelab-storage.service
+        mode: "0644"
+      register: verifier
+
+    - name: Remount existing stores without waiting for unclaimed drives
+      ansible.builtin.command: /usr/local/sbin/homelab-storage --existing
       register: storage
+      failed_when: storage.rc not in [0, 75]
       changed_when: "'Added ' in storage.stdout or 'Extended ' in storage.stdout"
+
+    - name: Check additional drives in the background before admitting their space
+      ansible.builtin.systemd_service:
+        name: homelab-storage.service
+        daemon_reload: "{{ verifier.changed }}"
+        state: started
+        no_block: true
+      when: storage.rc == 0
 
     - name: Check existing roles
       ansible.builtin.command: pveum role list --output-format json

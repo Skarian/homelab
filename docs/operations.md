@@ -300,17 +300,31 @@ the measurements and base at review time only, and reserves no capacity.
 - The Worker recognizes any recorded NIC before considering pending names. An
   existing or retired machine cannot take a new name. Missing or duplicate firmware
   identifiers do not matter; a request matching two different NIC bindings is refused.
-- A new machine or replacement needs a completely blank internal disk. The installer
-  checks candidates from smallest to largest before asking for the code. A full
-  zero scan can take a while. USB, removable and partitioned drives are skipped.
+- On a new machine or replacement the installer suggests the smallest writable
+  internal disk with no detected partitions, filesystem or label and zero
+  readings at the first and last 1 MiB. **Data can remain in the middle.**
   Check the model, serial, size and generation before typing `erase`.
+  Disconnect disks whose contents you cannot lose.
+- To reuse an old drive after exporting its data, type `reuse` at the installer
+  code prompt. Choose a listed device by its short name (for example `sda`).
+  Enter the code, check the selected identity again and type `erase`.
+  Enter alone cancels. This authorizes the Proxmox installer to repartition
+  that one OS disk. It does not securely sanitize old blocks or erase
+  additional drives. The menu excludes USB, removable, read-only and mounted
+  devices, disks without a hardware identity, managed data, arrays, LVM,
+  encrypted volumes and unrecognized filesystems. Selection is rechecked
+  including disk sequence and write/discard counters. The menu is unavailable
+  on a bound reinstall or interrupted-install retry.
 - First boot records the system partition UUID. On a reinstall the installer
   requires that partition and the original Proxmox layout. A missing or duplicated
   target, extra partition, device change or write during confirmation stops the install.
-  A legacy registered machine without a recorded partition needs a blank disk.
+  A legacy record without a partition or interrupted-install binding uses
+  the fresh-install checks.
 - If the first boot never registered, bump the generation. The retry must match
-  the confirmed disk's hardware identity and capacity. It accepts a blank disk
-  or the expected installer layout. Missing or duplicate identifiers stop the retry.
+  the confirmed disk's hardware identity and capacity. It accepts an
+  unpartitioned candidate or the expected installer layout. Missing or duplicate
+  identifiers stop the retry. An interrupted reuse that still has the previous
+  partition layout needs inspection. A retry cannot silently change targets.
   Use current media. Earlier installers cannot send the disk confirmation.
 - Omit `network` for automatic installer networking. The [ISO test](https://github.com/Skarian/homelab/actions/runs/49431011496/job/152155846575)
   found `iface vmbr0 inet static` after DHCP installation. First boot now switches
@@ -478,8 +492,18 @@ and reconcile all enrolled hosts.
 
 ## Additional storage
 
-Bootstrap reads unpartitioned internal drives end to end. A nonzero byte or read
-error leaves the disk alone. Large scans can take hours. Blank drives extend the
+Bootstrap reattaches existing storage. Then `homelab-storage.service` reads
+eligible unpartitioned internal drives end to end at low I/O priority in
+the background. Only a drive without signatures, with zero bytes throughout
+and unchanged device identity and write counters qualifies for unattended
+pooling. A nonzero byte or read error preserves the drive. These scans can
+take hours. Put the first VM on `local-lvm` to keep them off its boot path.
+When a plan is short of space on `homelab` alone, Deploy waits at most three
+minutes for an active scan and measures again. A shortage still blocks the
+apply. Retry after the drive is ready. A failed service raises `spare-scan`
+when monitoring is enabled. Use `journalctl -u homelab-storage` for details.
+
+Verified blank drives extend the
 host's `homelab` LVM group. Its `guests` thin pool uses 90% of the group. The
 remaining extents provide space for metadata and repairs. The OS disk stays separate.
 
@@ -511,7 +535,7 @@ grows a Debian ext4 root and checks the boot ID and workload data.
 If a run stops with a missing or foreign volume group, check `pvs`, `vgs -o +vg_tags`
 and `lvs -a -o +devices` before reconnecting any missing drives. A physical volume
 left without a group after an interrupted addition is preserved for inspection.
-An end-to-end scan of a very large drive can exceed the Actions job limit.
+The scan runs on the host even after the Actions job ends.
 
 Existing ext4 drives labeled `homelab-data` remain separate. Bootstrap remounts them
 by UUID after reinstall. Rebuild the USB before using this feature. Older images
