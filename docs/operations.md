@@ -104,9 +104,13 @@ The connector provides the connection. The API job owns the tunnel itself.
    Each service owner runs its own connector. To withdraw a route, remove
    its hostname while keeping the tunnel declared. The job withdraws only
    matching, marked CNAMEs after updating ingress. To retire all routes,
-   leave only the 404 entry. Removing the entire key relinquishes control
-   and does not delete a tunnel. The presence of a tunnel elsewhere in the
-   account never opts it in. Repeating `tunnels_only` proves convergence.
+   leave only the 404 entry and deploy it. The PR check rejects removal
+   of a key with live hostnames. Deploy also checks the zone for orphaned
+   marked records in case a previous withdrawal failed. Restore the key
+   with the 404 entry and rerun before removing it in a second PR. That
+   last step relinquishes control and leaves the tunnel itself in place.
+   Remove any matching ID pin then too. Unrelated account tunnels stay
+   untouched. Repeat `tunnels_only` to confirm zero further writes.
    A route-only push skips hosts with a verified baseline. Bundling a
    route change with a VM edit preserves the host scope of that edit.
 
@@ -295,6 +299,8 @@ the same name or ID during a removal, template and platform deletes, disk
 shrink, detach and moves still stop. Other destructive resource changes
 stop too, except withdrawing a known guest console membership. Removing
 a host inventory entry does not delete its VMs.
+
+### Capacity and VM changes
 
 Before applying a VM create or update, Deploy checks the saved Terraform plan
 against the host's current Proxmox API. Reserve 2 GiB of RAM for Proxmox, at

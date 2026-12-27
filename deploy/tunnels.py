@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+MARKER = "homelab-tunnel-"
 
 
 def require(test, message):
@@ -22,7 +23,7 @@ def unique(pairs):
     return dict(pairs)
 
 
-def desired(source, domain):
+def desired(source, domain, previous=None):
     require(re.fullmatch(rf"(?:{LABEL}\.)+[a-z]{{2,}}", domain), "Invalid domain")
     specs = json.loads(source.replace("{domain}", domain), object_pairs_hook=unique)
     owners = {}
@@ -39,6 +40,11 @@ def desired(source, domain):
     require(specs["trial"] == {"ingress": [
         {"hostname": f"trial.{domain}", "path": "^/$", "service": "http://127.0.0.1:8080"},
         {"service": "http_status:404"}]}, "Keep the trial origin private except for its root marker")
+    if previous:
+        old = desired(previous, domain)
+        for key in old.keys() - specs.keys():
+            require(old[key]["ingress"] == [{"service": "http_status:404"}],
+                    "Withdraw every hostname and deploy the 404 rule before removing a tunnel")
     return specs
 
 
@@ -83,7 +89,7 @@ def normalized(value):
     return value
 
 
-def reconcile(api, specs, account, zone, pins, apply):
+def reconcile(api, specs, account, zone, pins, apply, trial_only=False):
     require(all(re.fullmatch("[a-f0-9]{32}", x) for x in (account, zone)), "Invalid Cloudflare account or zone")
     require(isinstance(pins, dict) and pins.keys() <= specs.keys() and
             all(re.fullmatch(UUID, v) for v in pins.values()) and len(set(pins.values())) == len(pins),
@@ -92,10 +98,18 @@ def reconcile(api, specs, account, zone, pins, apply):
     dns = f"zones/{zone}/dns_records"
     changes, ids = [], {}
     tunnels = records(api, base, is_deleted="false")
+    # Inspect the zone once. A retired key must have withdrawn its routes
+    # even when the previous deploy was interrupted or skipped entirely.
+    filters = {"comment.exact": MARKER + "trial"} if trial_only else {"comment.startswith": MARKER}
+    managed = {MARKER + key: [] for key in specs}
+    for record in records(api, dns, **filters):
+        marker = record.get("comment")
+        require(marker in managed, "A managed DNS record has no declaration. Restore its key with only the 404 rule.")
+        managed[marker].append(record)
     selected = set()
     for key, spec in specs.items():
         name = f"homelab-{key}-{zone}"
-        marker = f"homelab-tunnel-{key}"
+        marker = MARKER + key
         pinned = pins.get(key)
         matches = [t for t in tunnels if t["id"] == pinned or t["name"] == name]
         require(len(matches) <= 1 and (not pinned or matches and matches[0]["id"] == pinned),
@@ -120,7 +134,7 @@ def reconcile(api, specs, account, zone, pins, apply):
                          pinned and record["content"] == f"{pinned}.cfargotunnel.com" and not record.get("comment")),
                         "Refusing a conflicting public DNS record. Pin an existing trial tunnel before adoption.")
                 current[host] = record
-        owned = records(api, dns, **{"comment.exact": marker})
+        owned = managed[marker]
         obsolete = []
         for record in owned:
             require(record.get("comment") == marker and record["type"] == "CNAME" and
@@ -193,12 +207,12 @@ def main():
     account, zone = env["CLOUDFLARE_ACCOUNT_ID"], env["CLOUDFLARE_ZONE_ID"]
     inputs = request, specs, account, zone, pins
     # Refuse conflicts across the full selection before the first mutation.
-    changes, ids = reconcile(*inputs, False)
+    changes, ids = reconcile(*inputs, False, trial_only=args.trial_connector)
     if changes:
         print("Tunnel operations requested", ", ".join(changes))
         if args.apply:
-            _, ids = reconcile(*inputs, True)
-            remaining, confirmed = reconcile(*inputs, False)
+            _, ids = reconcile(*inputs, True, trial_only=args.trial_connector)
+            remaining, confirmed = reconcile(*inputs, False, trial_only=args.trial_connector)
             require(not remaining and ids == confirmed, "Tunnel verification incomplete. Check the plan again.")
     else:
         print("All declared tunnels and DNS records match")

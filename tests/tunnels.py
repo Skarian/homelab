@@ -33,6 +33,8 @@ class Cloudflare:
             params = parse_qs(query)
             page = int(params["page"][0])
             items = list((self.tunnels if path == base else self.dns).values())
+            if "comment.startswith" in params:
+                items = [item for item in items if item.get("comment", "").startswith(params["comment.startswith"][0])]
             for key, field in (("comment.exact", "comment"), ("name", "name")):
                 if key in params:
                     items = [item for item in items if item.get(field) == params[key][0]]
@@ -102,6 +104,30 @@ class Tunnels(unittest.TestCase):
         self.api.dns.clear()
         self.assertEqual(self.sync(), (["trial DNS"], ids))
         self.assertEqual(self.sync(), ([], ids))
+
+    def test_no_abandonment_on_removal_or_skipped_withdrawal(self):
+        self.specs["music"] = {"ingress": [
+            {"hostname": "music.test.invalid", "service": "http://localhost:8090"}, {"service": "http_status:404"}]}
+        self.sync()
+        self.api.writes.clear()
+        old = json.dumps(self.specs)
+        music = self.specs.pop("music")
+        with self.assertRaisesRegex(ValueError, "Withdraw"):
+            cf.desired(json.dumps(self.specs), domain, old)
+        with self.assertRaisesRegex(ValueError, "no declaration"):
+            self.sync()
+        self.assertFalse(self.api.writes)
+        # A live marker test never reconciles an unrelated tunnel.
+        self.assertEqual(cf.reconcile(self.api, self.specs, account, zone, {}, True, trial_only=True)[0], [])
+        self.specs["music"] = {"ingress": music["ingress"][-1:]}
+        self.assertEqual(self.sync()[0], ["music ingress", "music withdraw DNS"])
+        retired = json.dumps(self.specs)
+        del self.specs["music"]
+        cf.desired(json.dumps(self.specs), domain, retired)
+        self.api.writes.clear()
+        self.assertEqual(self.sync()[0], [])
+        self.assertFalse(self.api.writes)
+        self.assertEqual(len(self.api.tunnels), 2)
 
     def test_lost_responses_at_every_create_boundary_converge(self):
         for step in (1, 2, 3):
@@ -202,4 +228,6 @@ class Tunnels(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    previous = os.environ.get("PREVIOUS_TUNNELS")
+    cf.desired(source, domain, Path(previous).read_text() if previous else None)
     unittest.main()
