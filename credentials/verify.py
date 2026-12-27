@@ -44,12 +44,14 @@ def verify():
     target = os.environ["TARGET"]
     ticket = os.environ["TICKET"]
     check(target in ("production", "staging") and re.fullmatch("[0-9a-f]{32}", ticket), "Invalid target.")
-    name = "homelab-staging" if target == "staging" else os.environ["VAULT"]
+    name = os.environ["STAGING_VAULT" if target == "staging" else "VAULT"]
+    check(name, "Missing environment vault binding.")
     vault = op("vault", "get", name)["id"]
     check(re.fullmatch(OP_ID, vault), "Invalid vault ID.")
     entry = op("item", "get", METADATA, "--vault", vault, "--reveal")
     proof = json.loads(read_field(entry, "homelab-check"))
     check(proof["ticket"] == ticket and proof["repo"] == os.environ["GITHUB_REPOSITORY"]
+          and proof["domain"] == os.environ["LAB_DOMAIN"]
           and proof["environment"] == target and proof["vault"] == vault, "Wrong credentials.")
     allowed = {vault}
     if target == "production":

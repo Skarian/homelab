@@ -19,9 +19,11 @@ class GitHub:
         self.envs = {}
         self.login = self.api("/user")["login"]
         info = self.api("")
-        check(info["full_name"] == repo and info["default_branch"] == "main"
+        check(info["full_name"].casefold() == repo.casefold() and info["default_branch"] == "main"
               and info["permissions"]["admin"] and info["owner"]["login"] == self.login,
-              "Use gh auth switch to select the repository owner. Require admin rights and main.")
+              "Use your own personal fork with main as its default branch. Clone that fork as origin "
+              "and sign in with gh as its owner.")
+        self.repo = info["full_name"]
         self.variables = {v["name"]: v["value"] for v in self.list("actions/variables", "variables")}
         self.environments = {e["name"]: e for e in self.list("environments", "environments")}
         shared = self.list("actions/secrets", "secrets")
@@ -38,9 +40,25 @@ class GitHub:
         return decoded(raw, "Unexpected GitHub response.") if raw else {}
 
     def list(self, path, key):
-        result = self.api(path + "?per_page=100")
-        check(len(result[key]) == result["total_count"], "Incomplete GitHub listing. Check the repository.")
-        return result[key]
+        size = 30 if key == "variables" else 100
+        rows = []
+        page = 1
+        while True:
+            result = self.api(f"{path}?per_page={size}&page={page}")
+            rows.extend(result[key])
+            if len(rows) == result["total_count"]:
+                return rows
+            check(len(result[key]) == size and len(rows) < result["total_count"],
+                  "Incomplete GitHub listing. Check the repository.")
+            page += 1
+
+    def pin_domain(self, domain):
+        # A repository variable covers both environments, including a fresh
+        # checkout on a runner before the owner commits the local config file.
+        if not self.variables.get("LAB_DOMAIN"):
+            self.api("actions/variables", "POST", {"name": "LAB_DOMAIN", "value": domain})
+            self.variables["LAB_DOMAIN"] = self.api("actions/variables/LAB_DOMAIN")["value"]
+        check(self.variables["LAB_DOMAIN"] == domain, "GitHub LAB_DOMAIN changed. Rerun lab plan.")
 
     def inspect(self, name):
         env = Environment(self, name)
@@ -48,10 +66,15 @@ class GitHub:
         return env
 
     def check_workflows(self):
+        help_text = (f"Check https://github.com/{self.repo}/actions and enable Actions on this fork. "
+                     "Require Deploy and Credential check on main.")
         for name in ("deploy", "credentials"):
-            info = self.api(f"actions/workflows/{name}.yml")
+            try:
+                info = self.api(f"actions/workflows/{name}.yml")
+            except Stop:
+                raise Stop(help_text) from None
             check(info["path"] == f".github/workflows/{name}.yml" and info["state"] == "active",
-                  "Merge the setup and Deploy workflows to main and enable Actions before continuing.")
+                  help_text)
 
     def dispatch(self, inputs, workflow="deploy"):
         payload = {"ref": "main", "inputs": inputs}

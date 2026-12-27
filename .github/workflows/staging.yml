@@ -78,10 +78,10 @@ jobs:
           export-env: false
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.STAGING_VAULT_TOKEN }}
-          DRIVE: op://homelab-staging/backup/rclone-config
-          PASSWORD: op://homelab-staging/backup/password
-          KEY: op://homelab-staging/tls/key-base64
-          CHAIN: op://homelab-staging/tls/chain-base64
+          DRIVE: op://${{ vars.STAGING_VAULT || 'homelab-staging' }}/backup/rclone-config
+          PASSWORD: op://${{ vars.STAGING_VAULT || 'homelab-staging' }}/backup/password
+          KEY: op://${{ vars.STAGING_VAULT || 'homelab-staging' }}/tls/key-base64
+          CHAIN: op://${{ vars.STAGING_VAULT || 'homelab-staging' }}/tls/chain-base64
       - name: Check and prepare only the staging certificate and login
         env:
           STAGING_KEY: ${{ steps.stage.outputs.KEY }}

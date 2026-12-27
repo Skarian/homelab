@@ -88,7 +88,6 @@ jobs:
       contents: read
     concurrency: backup-drive-rehearsal
     env:
-      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
       NATIVE: ${{ inputs.native && !inputs.retry_cleanup }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -120,6 +119,11 @@ jobs:
           echo "PBS_PREVIOUS=$prefix" >> "$GITHUB_ENV"
       - if: env.NATIVE == 'true'
         uses: ./tests/backup/pve
+      - name: Resolve the lab domain and production vault
+        env:
+          LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}
+          OP_VAULT: ${{ vars.OP_VAULT }}
+        run: bash config/production.sh
       - id: drive
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:

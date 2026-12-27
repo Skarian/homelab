@@ -25,15 +25,22 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /config/domain
+            /config/production.sh
             /deploy/recovery.py
             /tests/preflight-vault.py
+      - &production
+        name: Resolve the lab domain and production vault
+        env:
+          LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}
+          OP_VAULT: ${{ vars.OP_VAULT }}
+        run: bash config/production.sh
       - uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50
         with:
           version: 2.41.1
       - name: Check creation, reservation and unattended reuse
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
           RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
         run: python3 -B tests/preflight-vault.py --write-test-logins
 
@@ -41,9 +48,17 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: production
-    env:
-      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
+    permissions:
+      contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /config/domain
+            /config/production.sh
+      - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
           export-env: true

@@ -41,6 +41,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Resolve the lab domain and production vault
+        env:
+          LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}
+          OP_VAULT: ${{ vars.OP_VAULT }}
+        run: bash config/production.sh
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         with:
           oauth-client-id: ${{ vars.TAILSCALE_FEDERATED_CLIENT_ID }}
@@ -55,13 +60,12 @@ jobs:
           export-env: false
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          DEPLOY_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/deploy-token/password
+          DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
       - name: Check live enrollment and affected guests, then request power once
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
           DEPLOY_TOKEN: ${{ steps.enrollment.outputs.DEPLOY_TOKEN }}
-          DOMAIN: ${{ vars.LAB_DOMAIN }}
           NODE: ${{ inputs.node }}
           GENERATION: ${{ inputs.generation }}
           TARGET: ${{ inputs.target }}

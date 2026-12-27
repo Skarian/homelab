@@ -41,10 +41,13 @@ def verify_binding(lab, env, vault, schema):
     journal = lab.journal
     checks = journal.state.setdefault("checks", {})
     versions = {name: [vault.items[name]["id"], vault.items[name]["version"]] for name in schema}
-    target = {"items": versions, "vault": vault.id, "environment": env.name, "repo": lab.github.repo}
+    target = {"items": versions, "vault": vault.id, "environment": env.name, "repo": lab.github.repo,
+              "domain": lab.domain}
     if env is lab.env:
         target["recovery"] = lab.recovery.id
-    fingerprint = hashlib.sha256(json.dumps([target, env.secrets], sort_keys=True).encode()).hexdigest()
+    # Recheck the exact name that the workflows will resolve, including a
+    # legacy staging vault being linked to its environment for the first time.
+    fingerprint = hashlib.sha256(json.dumps([target, vault.name, env.secrets], sort_keys=True).encode()).hexdigest()
     batch = journal.state.get("rotation", {}).get("id")
     prior = checks.get(env.name, {})
     if prior.get("fingerprint") != fingerprint or (batch and batch != prior.get("batch")):

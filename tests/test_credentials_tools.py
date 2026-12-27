@@ -10,10 +10,50 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from credentials import github, local, staging, vault, verify
+from credentials import github, local, staging, vault, verify, wizard
 
 
 class ProviderBoundaries(unittest.TestCase):
+    def test_real_clone_domain_sync_leaves_the_index_and_other_changes_alone(self):
+        with TemporaryDirectory() as directory, patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
+                                                         GIT_CONFIG_NOSYSTEM="1"):
+            root = Path(directory).resolve()
+            with patch.object(local, "ROOT", root), patch.object(wizard, "ROOT", root):
+                def git(*args):
+                    return local.run("git", *args)
+
+                git("init", "-b", "main")
+                git("remote", "add", "origin", "git@github.com:ExampleOwner/other-lab.git")
+                self.assertEqual(local.repository(), "ExampleOwner/other-lab")
+                path = root / "config/domain"
+                path.parent.mkdir()
+                original = "upstream.example\n"
+                path.write_bytes(original.encode())
+                git("add", "config/domain")
+                git("-c", "user.email=owner@example.test", "-c", "user.name=Test", "commit", "-m", "Fixture")
+                (root / "unrelated").write_bytes(b"keep")
+                git("add", "unrelated")
+                head = git("rev-parse", "HEAD")
+                wizard.save_domain(original, "other.example")
+                self.assertEqual(path.read_bytes(), b"other.example\n")
+                self.assertEqual(git("rev-parse", "HEAD"), head)
+                self.assertEqual(git("diff", "--cached", "--name-only"), "unrelated")
+                self.assertEqual(git("diff", "--name-only"), "config/domain")
+                for staged in (False, True):
+                    if staged:
+                        git("add", "config/domain")
+                    with self.assertRaisesRegex(local.Stop, "Local config/domain"):
+                        wizard.save_domain("other.example\n", "third.example")
+                    self.assertEqual(path.read_bytes(), b"other.example\n")
+
+    def test_domain_binding_on_a_later_github_variables_page(self):
+        client = github.GitHub.__new__(github.GitHub)
+        client.api = Mock(side_effect=[{"total_count": 31, "variables": [{"name": str(i)} for i in range(30)]},
+                                       {"total_count": 31, "variables": [{"name": "LAB_DOMAIN"}]}])
+        rows = client.list("actions/variables", "variables")
+        self.assertEqual(rows[-1]["name"], "LAB_DOMAIN")
+        self.assertEqual(client.api.call_args.args[0], "actions/variables?per_page=30&page=2")
+
     def test_check_passes_only_state_credentials_to_aws(self):
         def item(**fields):
             return {"fields": [{"label": k.replace("_", "-"), "value": v} for k, v in fields.items()]}

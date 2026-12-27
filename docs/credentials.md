@@ -1,20 +1,23 @@
 # Set up and rotate lab credentials
 
-Use a trusted checkout of `main` on the owner's computer. The local `lab`
+Fork the repository into your personal GitHub account, enable Actions
+in your fork and clone it as `origin`. Use a trusted checkout of `main`
+on the owner's computer. The local `lab`
 command uses your existing sign-ins. It installs nothing, has no server or
 bootstrap vault, and keeps its progress in 1Password. Never run it from an
 unreviewed branch. Anyone who controls this code would have your provider
 permissions.
 
 ```powershell
-.\lab.ps1 plan --tools-only
-.\lab.ps1 plan
 .\lab.ps1 setup
 ```
 
 On Linux or macOS use `./lab` in place of `.\lab.ps1`. On any platform
 `python -B lab` runs the same command. Add `--staging` to include
 [interactive staging](staging.md). You can add it later by rerunning setup.
+Use `plan --tools-only` to check local prerequisites without account access.
+Use `plan` or `setup --dry-run` for a read-only preview. These commands can
+ask you to unlock 1Password and can test existing OAuth clients.
 
 ## What you need once
 
@@ -38,17 +41,15 @@ without the local rclone executable.
 
 ## First run or an existing partial setup
 
-1. Set [the domain](../config/domain) and check the Git remote. Run
-   `plan --tools-only` for local discovery without account access.
-   `plan` and `setup --dry-run` inspect account settings, the named vault
-   entries and prerequisites. They can prompt for an unlock and test
-   existing OAuth clients. They make no configuration changes.
-2. Run `setup` with the same staging choice. Check the repository, domain,
-   tailnet and proposed changes before approving. Existing vaults and
-   credentials are reused. A new install gets vaults named for the domain
-   and `<domain>-recovery`. Optional staging uses `homelab-staging`.
-   The lab vault also contains `homelab-setup` with private progress and
-   verification receipts. Keep it with the lab.
+1. Run `setup`. A new fork lists the active domains in your signed-in
+   Cloudflare profile. Choose a number or enter a listed domain. If
+   there's just one, setup proposes it automatically. A preview saves
+   nothing, so a later setup will ask again if you have several domains.
+2. Review the repository, domain, tailnet, URLs, vaults and proposed
+   changes. Type `yes` to apply. For `example.com`, the default vaults are
+   `example.com`, `example.com-recovery` and, with `--staging`,
+   `example.com-staging`. The production vault contains `homelab-setup`
+   with private progress and verification receipts. Keep it with the lab.
 3. Confirm the dashboard owner, certificate contact, alert recipient and
    current Let's Encrypt agreement. Choose the LAN recovery **public**
    key. The matching private key stays with you. Setup generates the
@@ -66,11 +67,33 @@ without the local rclone executable.
    vault reads are batched, and the same Python process runs the CLI calls.
    1Password controls unlock prompts and session expiry.
 
-**Setup leaves production, staging, enrollment and USB media unchanged.**
-It does not grant access to devices or create VMs. The separate
+**Setup leaves activation switches, enrollment and USB media unchanged.**
+It does not create VMs. The separate
 [first-host checks](first-host.md#before-using-the-usb) include a
 recovery-vault write test, phone and SSH key checks, tunnel adoption,
 provider rehearsals and restore tests. Keep those checks before activation.
+
+### Where the selection lives
+
+Setup saves the domain as the GitHub Actions repository variable
+`LAB_DOMAIN` so runners use it immediately. It also updates the local
+[`config/domain`](../config/domain) used by the USB builder and local
+commands. It leaves your changes to that file alone and never commits
+or pushes. You can commit this one non-secret file through your usual
+review process. Run `setup` in a fresh clone to synchronize the local
+file before building media if you have not committed it.
+
+Later runs reuse the pinned domain. A legacy lab with existing credentials
+and no `LAB_DOMAIN` starts from its checked-in domain. Existing
+`OP_VAULT`, `RECOVERY_VAULT_ID` and `STAGING_VAULT` bindings are preserved.
+An existing staging token without a vault setting keeps `homelab-staging`.
+Setup stops on conflicting account, zone or vault identities. Run
+`setup --staging` once before rotating a lab with legacy staging.
+
+Use one lab per Cloudflare account and Tailscale network. The R2 buckets
+`homelab-state` and `homelab-recovery`, the `homelab-enroll` Worker and
+the tailnet tags and service names are shared names within those accounts.
+Review any existing resources before approving.
 
 ### Where the owner is involved
 

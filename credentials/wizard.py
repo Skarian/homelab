@@ -2,10 +2,12 @@
 
 import argparse
 import base64
+from pathlib import Path
 import re
 import sys
+import tempfile
 
-from . import access, cloudflare, drive, staging, tailnet
+from . import access, cloudflare, drive, local, staging, tailnet
 from .github import GitHub
 from .local import INSTALL, ROOT, Stop, authorize, check, decoded, executable, repository
 from .rollout import accounts, complete, dispatch
@@ -24,6 +26,7 @@ LAB = {
 STAGING = {"backup": ("rclone-config", "password"), "tls": ("chain-base64", "key-base64")}
 GROUPS = {"access", "cloudflare", "tailscale", "platform", "github", "vault", "drive", "staging", "certificate"}
 BASE = ("git", "op", "gh", "cf", "tailscale", "ssh-keygen")
+LEGACY_STAGE = "homelab-staging"
 
 
 def arguments(argv):
@@ -60,7 +63,45 @@ def tools(required, report=False):
     return missing
 
 
-def inspect_providers(include_stage):
+def select_domain(env, stage, checkout, rotating):
+    github = env.github
+    configured = {github.variables.get("LAB_DOMAIN"), env.get("LAB_DOMAIN"),
+                  stage.get("LAB_DOMAIN") if stage else None} - {"", None}
+    check(len(configured) <= 1, "GitHub LAB_DOMAIN differs between the repository and environments.")
+    if configured:
+        domain, = configured
+        check(re.fullmatch(cloudflare.DOMAIN, domain), "Check GitHub LAB_DOMAIN.")
+        return domain, None
+    # Older deployments used only the checked-in domain. Never offer a
+    # different zone during a rotation or when existing links are present.
+    if (rotating or github.variables.get("LAB_ENABLED") == "true" or
+            any(env.get(k) for k in ("CLOUDFLARE_ZONE_ID", "OP_VAULT", "RECOVERY_VAULT_ID")) or
+            "OP_SERVICE_ACCOUNT_TOKEN" in env.secrets or stage and "STAGING_VAULT_TOKEN" in stage.secrets):
+        check(re.fullmatch(cloudflare.DOMAIN, checkout), "Restore config/domain for this lab.")
+        return checkout, None
+    return cloudflare.choose_domain()
+
+
+def check_checkout(previous):
+    path = ROOT / "config/domain"
+    check(path.resolve() == path and path.is_file() and path.read_text(encoding="utf-8") == previous
+          and not local.run("git", "--no-optional-locks", "status", "--porcelain", "--", "config/domain"),
+          "Local config/domain has changes. Keep or resolve them before running setup again.")
+
+
+def save_domain(previous, domain):
+    path = ROOT / "config/domain"
+    check_checkout(previous)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        temp = Path(out.name)
+        out.write((domain + "\n").encode("ascii"))
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def inspect_providers(args):
     # Surface independent failures together, without requesting any new grants.
     errors = []
 
@@ -75,18 +116,32 @@ def inspect_providers(include_stage):
     repo = repository()
     github = inspect("GitHub", lambda: GitHub(repo))
     env = github and inspect("production", lambda: github.inspect("production"))
-    stage = github and include_stage and inspect("staging", lambda: github.inspect("staging"))
-    vaults = inspect("1Password", lambda: op("vault", "list"))
-    domain = (ROOT / "config/domain").read_text(encoding="utf-8").strip()
-    check(re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}", domain),
-          "Configure config/domain in the checkout.")
+    stage = github and args.staging and inspect("staging", lambda: github.inspect("staging"))
+    path = ROOT / "config/domain"
+    check(path.resolve() == path and path.is_file(), "Restore the regular config/domain file from Git.")
+    previous = path.read_text(encoding="utf-8")
+    cf = None
     if env:
-        check(env.get("LAB_DOMAIN") in ("", domain), "Align config/domain and GitHub LAB_DOMAIN before continuing.")
-    cf = inspect("Cloudflare", lambda: cloudflare.Cloudflare(domain, env))
+        print(f"\nGitHub  {github.repo}")
+        selection = inspect("Cloudflare", lambda: select_domain(env, stage, previous.strip(), args.command == "rotate"))
+        if selection:
+            domain, zone = selection
+            cf = inspect("Cloudflare", lambda: cloudflare.Cloudflare(domain, env))
+            check(not cf or not zone or cf.zone == zone, "Cloudflare zone changed. Rerun lab plan.")
     tenant = inspect("Tailscale", lambda: tailnet.Tailnet(env))
     if errors:
         raise Stop("\n".join(errors))
-    return env, stage or None, domain, vaults, cf, tenant
+    if previous.rstrip("\n") != domain:
+        check(args.command != "rotate", "Run lab setup to synchronize config/domain before rotating.")
+        check_checkout(previous)
+    if "OP_SERVICE_ACCOUNT_TOKEN" not in env.secrets:
+        # Show the owner which account would receive the new vaults. Never
+        # display the raw provider response, account UUID or service token.
+        account = op("whoami")
+        email = account.get("email", "")
+        print("1Password ", email if re.fullmatch(access.EMAIL, email) else "Check your selected op account")
+    vaults = op("vault", "list")
+    return env, stage or None, domain, previous, vaults, cf, tenant
 
 
 def missing(vault, entries):
@@ -95,7 +150,8 @@ def missing(vault, entries):
 
 class Lab:
     def __init__(self, args):
-        env, stage, domain, vaults, cf, tenant = inspect_providers(args.staging)
+        env, stage, domain, self.previous, vaults, cf, tenant = inspect_providers(args)
+        self.sync_domain = self.previous.rstrip("\n") != domain
         self.env, self.stage, self.domain, self.cf, self.tenant = env, stage, domain, cf, tenant
         self.github = env.github
         self.active = self.github.variables.get("LAB_ENABLED") == "true"
@@ -104,19 +160,25 @@ class Lab:
         names = [v["name"] for v in vaults if v["id"] == recovery_id]
         check(not recovery_id or len(names) == 1, "The configured recovery vault is inaccessible. Restore access.")
         self.recovery = Vault(names[0] if names else domain + "-recovery", vaults, ())
-        self.trial = Vault("homelab-staging", vaults, {*STAGING, METADATA}) if stage else None
+        self.journal = Journal(self.vault, self.github.repo, domain)
+        binding = self.journal.state.get("binding", {})
+        self.trial = None
+        if stage:
+            name = stage.get("STAGING_VAULT")
+            if not name and "staging" in binding:
+                name = next((v["name"] for v in vaults if v["id"] == binding["staging"]), None)
+                check(name, "Restore the original staging vault before continuing.")
+            if not name and "STAGING_VAULT_TOKEN" in stage.secrets:
+                name = LEGACY_STAGE
+            self.trial = Vault(name or domain + "-staging", vaults, {*STAGING, METADATA})
+            check(not name or self.trial.id, "The configured staging vault is inaccessible. Restore access.")
         self.vaults = [self.vault, self.recovery] + ([self.trial] if stage else [])
         check(len({v.name.casefold() for v in self.vaults}) == len(self.vaults), "Use distinct vaults.")
-        check(all(v.name.casefold() != "homelab-staging" for v in (self.vault, self.recovery)),
+        check(all(v.name.casefold() not in (LEGACY_STAGE, domain + "-staging") and
+                  v.id != binding.get("staging", "") for v in (self.vault, self.recovery)),
               "The staging vault cannot be used for production.")
         check(self.vault.id or not (env.get("OP_VAULT") or "OP_SERVICE_ACCOUNT_TOKEN" in env.secrets),
               "Configured lab vault is missing. Check the selected 1Password account.")
-        if stage:
-            check(stage.get("LAB_DOMAIN") in ("", domain) and
-                  (self.trial.id or "STAGING_VAULT_TOKEN" not in stage.secrets),
-                  "Check the staging domain and vault before continuing.")
-        self.journal = Journal(self.vault, self.github.repo, domain)
-        binding = self.journal.state.get("binding", {})
         for key, expected in self.binding().items():
             check(key not in binding or binding[key] == expected, f"Restore the original {key} for this lab.")
         self.groups = self.selection(args)
@@ -160,9 +222,22 @@ class Lab:
         return selection
 
     def plan(self):
-        print(f"\n{self.github.repo}  {self.domain}  {self.tenant.suffix}")
+        print(f"\nLab configuration for {self.github.repo}")
+        print(f"  Domain             {self.domain}")
+        print(f"  Tailnet            {self.tenant.suffix}")
+        for label, vault in zip(("Production vault", "Recovery vault", "Staging vault"), self.vaults):
+            print(f"  {label:<18} {vault.name}  ({'reuse' if vault.id else 'create'})")
+        print(f"  Management         https://home.{self.domain}")
+        print(f"  Backups            https://backup.{self.domain}")
+        print(f"  Enrollment         https://enroll.{self.domain}/status")
+        if self.stage:
+            print(f"  Staging            https://backup.staging.{self.domain}")
         print("  Production deployments", "enabled" if self.active else "disabled")
         gaps = []
+        if not self.github.variables.get("LAB_DOMAIN"):
+            gaps.append(f"Set GitHub repository variable LAB_DOMAIN to {self.domain}")
+        if self.sync_domain:
+            gaps.append(f"Update local config/domain to {self.domain} without committing or pushing")
         for vault in self.vaults:
             if not vault.id:
                 gaps.append(f"Create vault {vault.name}")
@@ -183,7 +258,7 @@ class Lab:
                              "ACME_TERMS", "RECOVERY_VAULT_ID", "OP_VAULT"))
                 secrets = ["OP_SERVICE_ACCOUNT_TOKEN"]
             else:
-                keys.extend(("STAGING_DRIVE_ACCOUNT", "STAGING_DRIVE_CLIENT_ID", "STAGING_VIP"))
+                keys.extend(("STAGING_DRIVE_ACCOUNT", "STAGING_DRIVE_CLIENT_ID", "STAGING_VIP", "STAGING_VAULT"))
                 secrets = ["STAGING_DENIED_FILE", "STAGING_VAULT_TOKEN"]
             for key in keys:
                 if not target.get(key):
@@ -225,6 +300,7 @@ class Lab:
             if raw:
                 proof = decoded(raw, "Invalid credential verification record.")
                 check(proof["repo"] == self.github.repo and proof["vault"] == vault.id
+                      and proof.get("domain", self.domain) == self.domain
                       and proof["environment"] == target.name, "The verification record belongs to another lab.")
                 for title, (item_id, _) in proof["items"].items():
                     check(title not in schema or (vault.items.get(title, {}).get("id") == item_id
@@ -286,6 +362,11 @@ class Lab:
 
     def setup(self):
         journal, env = self.journal, self.env
+        if self.sync_domain:
+            check_checkout(self.previous)
+        self.github.pin_domain(self.domain)
+        if self.sync_domain:
+            save_domain(self.previous, self.domain)
         for vault in self.vaults:
             vault.create()
         journal.state.setdefault("binding", {}).update(self.binding())
@@ -300,6 +381,7 @@ class Lab:
         drive.configure(journal, self.trial, self.stage)
         if self.stage:
             staging.configure(self, {})
+            self.stage.set_variable("STAGING_VAULT", self.trial.name)
             self.stage.link_vault(journal, self.trial)
         env.set_variable("OP_VAULT", self.vault.name)
         env.link_vault(journal, self.vault, self.recovery)

@@ -12,6 +12,8 @@ on:
       - hosts.json
       - terraform/hosts/**
       - config/domain
+      - config/production.sh
+      - tests/production-config.sh
       - config/tunnels.json
       - tests/tunnels.py
       - config/validate-hosts.jq
@@ -57,6 +59,7 @@ jobs:
       - run: bash tests/validate-plan.sh
       - run: bash tests/live/guards.sh
       - run: bash tests/preflight.sh
+      - run: bash tests/production-config.sh
       - name: Check tunnel convergence and safe route withdrawal
         run: |
           if git cat-file -e HEAD^:config/tunnels.json 2>/dev/null; then

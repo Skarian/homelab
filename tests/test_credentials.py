@@ -6,6 +6,8 @@ from io import StringIO
 import base64
 import json
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs
@@ -25,6 +27,8 @@ class Passwords:
 
     def __call__(self, *args, data=None):
         assert PRIVATE not in " ".join(args)
+        if args == ("whoami",):
+            return {"email": "my-vault@example.test", "account_uuid": PRIVATE}
         if args[0] == "vault":
             if args[1] == "list":
                 return deepcopy(self.vaults)
@@ -79,7 +83,8 @@ class Providers(unittest.TestCase):
         self.op = Passwords()
         self.envs, self.repo_vars, self.buckets = {}, {}, set()
         self.tokens, self.keys, self.messages, self.jobs = {}, {}, [], {}
-        self.access, self.certs, self.changes = {}, [], []
+        self.access, self.visible, self.certs, self.changes = {}, {}, [], []
+        self.zones = [{"name": DOMAIN, "status": "active", "id": "c"*32, "account": {"id": "a"*32}}]
         self.online, self.fail_check, self.lose_deploy, self.fail_deploy = False, False, False, False
         self.fleet = {"lab": {"name": "lab", "generation": 1, "state": "verified", "address": "100.65.2.3"}}
         self.enrollment = self.stack.enter_context(patch("deploy.enrollment.enrollment", return_value={"hosts": self.fleet}))
@@ -90,10 +95,14 @@ class Providers(unittest.TestCase):
         def mock(obj, name, **kwargs):
             return self.stack.enter_context(patch.object(obj, name, **kwargs))
 
-        mock(wizard, "repository", return_value=REPO)
+        self.origin = mock(wizard, "repository", return_value=REPO)
         mock(wizard, "executable", return_value=["synthetic"])
-        mock(wizard, "ROOT", new=unittest.mock.MagicMock())
-        (wizard.ROOT / "config/domain").read_text.return_value = DOMAIN
+        root = Path(self.stack.enter_context(TemporaryDirectory())).resolve()
+        mock(wizard, "ROOT", new=root)
+        self.path = root / "config/domain"
+        self.path.parent.mkdir()
+        self.path.write_text(DOMAIN + "\n", encoding="utf-8")
+        self.git = mock(local, "run", return_value="")
         mock(wizard, "op", new=self.op)
         mock(vault, "op", new=self.op)
         mock(vault, "run", side_effect=self.account)
@@ -115,7 +124,7 @@ class Providers(unittest.TestCase):
         mock(access, "run", return_value="256 SHA256:AAAA test key")
         mock(verify, "providers")
         mock(access, "prompt", return_value="")
-        mock(local, "prompt", return_value="yes")
+        self.prompt = mock(local, "prompt", return_value="yes")
         mock(local.webbrowser, "open", side_effect=AssertionError("unexpected browser access"))
         mock(issuance, "guide")
         mock(issuance, "prompt", return_value="retired")
@@ -146,6 +155,8 @@ class Providers(unittest.TestCase):
         assert args[:2] == ("secret", "set") and data and data not in args
         name = args[args.index("--env") + 1]
         self.changes.append(("secret", name, args[2]))
+        if args[2] in ("OP_SERVICE_ACCOUNT_TOKEN", "STAGING_VAULT_TOKEN"):
+            self.visible[name] = self.access[data]
         self.envs[name]["secrets"][args[2]] = str(len(self.changes))
 
     def api(self, path, method="GET", data=None):
@@ -157,11 +168,11 @@ class Providers(unittest.TestCase):
             return {key: rows, "total_count": len(rows)}
 
         if path == "/user":
-            return {"login": "owner"}
+            return {"login": REPO.split("/")[0]}
         if path == "contents/hosts.json":
             return {"type": "file", "encoding": "base64", "content": base64.b64encode(b'{"lab":{"generation":1}}')}
         if path == "":
-            return {"full_name": REPO, "owner": {"login": "owner"}, "permissions": {"admin": True},
+            return {"full_name": REPO, "owner": {"login": REPO.split("/")[0]}, "permissions": {"admin": True},
                     "default_branch": "main"}
         if path == "environments":
             return listing("environments", [{"name": n} for n in self.envs])
@@ -175,7 +186,7 @@ class Providers(unittest.TestCase):
                     self.job(inputs)
                 self.jobs[number] = {"id": number, "event": "workflow_dispatch", "head_branch": "main",
                                      "path": ".github/workflows/" + name, "status": "completed", "run_attempt": 1,
-                                     "actor": {"login": "owner"}, "display_title": label + " " + inputs["receipt"],
+                                     "actor": {"login": REPO.split("/")[0]}, "display_title": label + " " + inputs["receipt"],
                                      "conclusion": "failure" if self.fail_check or
                                      self.fail_deploy and name == "deploy.yml" else "success"}
                 if self.lose_deploy and name == "deploy.yml":
@@ -190,7 +201,13 @@ class Providers(unittest.TestCase):
                 return listing("jobs", [{"name": n, "conclusion": "success"} for n in ("verify", "deploy (deploy)")])
             return self.jobs[int(path.split("/")[-1])]
         if path == "actions/variables":
+            if method == "POST":
+                assert data["name"] not in self.repo_vars
+                self.repo_vars[data["name"]] = data["value"]
+                return {}
             return listing("variables", [{"name": k, "value": v} for k, v in self.repo_vars.items()])
+        if path == "actions/variables/LAB_DOMAIN":
+            return {"name": "LAB_DOMAIN", "value": self.repo_vars["LAB_DOMAIN"]}
         if path == "actions/secrets":
             return listing("secrets", [])
         _, name, *parts = path.split("/")
@@ -214,9 +231,10 @@ class Providers(unittest.TestCase):
 
     def job(self, inputs):
         target = inputs["target"]
+        variables = self.repo_vars | self.envs[target]["variables"]
         env = {"TARGET": target, "TICKET": inputs["ticket"], "GITHUB_REPOSITORY": REPO,
-               "VAULT": DOMAIN, **self.envs[target]["variables"]}
-        visible = [v for v in self.op.vaults if (v["name"] == "homelab-staging") == (target == "staging")]
+               "VAULT": variables.get("OP_VAULT", ""), **variables}
+        visible = self.visible[target]
 
         def service(*args):
             return visible if args[:2] == ("vault", "list") else self.op(*args)
@@ -226,7 +244,11 @@ class Providers(unittest.TestCase):
 
     def cf(self, *args, account=None):
         if args[:2] == ("zones", "list"):
-            return [{"name": DOMAIN, "status": "active", "id": "c"*32, "account": {"id": "a"*32}}]
+            if "--name" in args:
+                return [row for row in self.zones if row["name"] == args[-1]]
+            assert args[2:8] == ("--status", "active", "--order", "name", "--per-page", "50")
+            page = int(args[args.index("--page") + 1])
+            return self.zones[50*(page-1):50*page]
         if args[:2] == ("dns", "records"):
             if args[2] == "create":
                 self.certs.append(json.loads(args[-1]))
@@ -302,7 +324,8 @@ class Providers(unittest.TestCase):
 
     def state(self):
         return deepcopy((self.op.vaults, self.op.items, self.op.writes, self.changes, self.jobs,
-                         self.envs, self.tokens, self.keys, self.messages, self.certs))
+                         self.envs, self.tokens, self.keys, self.messages, self.certs, self.buckets,
+                         self.repo_vars, self.path.read_bytes()))
 
     def test_empty_plan_setup_and_second_pass_without_writes(self):
         before = self.state()
@@ -323,12 +346,172 @@ class Providers(unittest.TestCase):
             self.assertEqual(env["rules"], [{"name": "main", "type": "branch"}])
             self.assertTrue(any(k.get("subject") == f"repo:{REPO}:environment:{name}" for k in self.keys.values()))
             self.assertFalse(any(key.startswith("LAB_") for key in env["variables"]))
-        self.assertEqual(self.repo_vars, {})
+        self.assertEqual(self.repo_vars, {"LAB_DOMAIN": DOMAIN})
         after = self.state()
         self.execute("setup", "--staging")
         self.execute("plan")
         self.execute("rotate", "all", "--dry-run", "--staging")
         self.assertEqual(after, self.state())
+
+    @patch(__name__ + ".REPO", "Another-Owner/Their-Private-Cloud")
+    def test_fork_selects_its_own_zone_and_pins_it_for_future_clones(self):
+        self.origin.return_value = REPO.lower()
+        original = self.zones[0]
+        self.zones += [dict(original, name="alpha.test", id="b"*32),
+                       dict(original, name="pending.test", status="pending")]
+        self.path.write_text("upstream.example\n", encoding="utf-8")
+        self.prompt.side_effect = lambda message: "2" if "domain name" in message else "yes"
+        before = self.state()
+        self.execute("plan", "--staging")
+        self.execute("setup", "--staging", "--dry-run")
+        self.assertEqual(before, self.state())
+        preview = self.out.getvalue()
+        for item in (REPO, "my-vault@example.test", "1. alpha.test", "2. " + DOMAIN,
+                     DOMAIN + "-staging", DOMAIN + "-recovery",
+                     "https://home.", "https://backup.", "https://enroll.", "https://backup.staging."):
+            self.assertIn(item, preview)
+        for other in ("pending.test", "upstream.example"):
+            self.assertNotIn(other, preview)
+        self.execute("setup", "--staging")
+        self.assertEqual(self.path.read_bytes(), (DOMAIN + "\n").encode())
+        self.assertEqual(self.repo_vars, {"LAB_DOMAIN": DOMAIN})
+        self.assertEqual(self.envs["production"]["variables"]["OP_VAULT"], DOMAIN)
+        self.assertEqual(self.envs["staging"]["variables"]["STAGING_VAULT"], DOMAIN + "-staging")
+        self.assertEqual(self.certs[0]["name"], "backup.staging." + DOMAIN)
+        self.assertEqual([v["name"] for v in self.op.vaults], [DOMAIN, DOMAIN + "-recovery", DOMAIN + "-staging"])
+        self.assertEqual({k["subject"] for k in self.keys.values() if "subject" in k},
+                         {f"repo:{REPO}:environment:{name}" for name in ("production", "staging")})
+        self.prompt.reset_mock()
+        self.execute("setup", "--staging")
+        self.prompt.assert_not_called()
+        after = self.state()
+        # A fresh clone might not include the owner's uncommitted local domain yet.
+        self.path.write_text("upstream.example\n", encoding="utf-8")
+        with self.assertRaisesRegex(local.Stop, "synchronize"):
+            self.execute("rotate", "access")
+        self.execute("setup", "--staging")
+        self.assertEqual(after, self.state())
+        self.assertEqual(self.prompt.call_count, 1)  # only the apply confirmation
+
+    def test_first_domain_consent_and_local_edits_are_respected(self):
+        self.path.write_text("upstream.example\n", encoding="utf-8")
+        before = self.state()
+        self.prompt.return_value = "no"
+        with self.assertRaisesRegex(local.Stop, "Stopped"):
+            self.execute("setup")
+        self.assertEqual(before, self.state())
+        self.assertEqual(self.prompt.call_count, 1)
+        self.git.return_value = " M config/domain"
+        with self.assertRaisesRegex(local.Stop, "Local config/domain"):
+            self.execute("setup")
+        self.assertEqual(before, self.state())
+        self.git.return_value = ""
+
+        def edit_during_confirmation(message):
+            self.path.write_text("my-edit.example\n", encoding="utf-8")
+            return "yes"
+
+        self.prompt.side_effect = edit_during_confirmation
+        with self.assertRaisesRegex(local.Stop, "Local config/domain"):
+            self.execute("setup")
+        self.assertEqual(before[:-1], self.state()[:-1])
+        self.assertEqual(self.path.read_text(), "my-edit.example\n")
+
+    def test_refuse_invalid_domain_choices_and_conflicting_pins_before_writes(self):
+        first = self.zones[0]
+        self.prompt.return_value = "0"
+        for zones, error in (([], "No active"), ([first, first], "Ambiguous"),
+                             ([dict(first, name="bad\nname.test")], "invalid"),
+                             ([first, dict(first, name="other.test", id="b"*32)], "Select one")):
+            self.zones = zones
+            before = self.state()
+            with self.assertRaisesRegex(local.Stop, error):
+                self.execute("setup")
+            self.assertEqual(before, self.state())
+        self.repo_vars["LAB_DOMAIN"] = DOMAIN
+        self.prompt.return_value = "yes"
+        self.execute("setup", "--staging")
+        self.envs["staging"]["variables"]["LAB_DOMAIN"] = "other.test"
+        before = self.state()
+        with self.assertRaisesRegex(local.Stop, "differs"):
+            self.execute("setup", "--staging")
+        self.assertEqual(before, self.state())
+        self.envs["staging"]["variables"].pop("LAB_DOMAIN")
+        self.zones = self.zones[1:]
+        before = self.state()
+        with self.assertRaisesRegex(local.Stop, "configured domain"):
+            self.execute("setup")
+        self.assertEqual(before, self.state())
+
+    def test_legacy_names_and_existing_service_account_survive_setup_and_rotation(self):
+        for name in ("production", "staging"):
+            github.GitHub(REPO).inspect(name).prepare()
+        original = [self.op("vault", "create", name) for name in ("My Lab", "Escrow", "homelab-staging")]
+        self.envs["production"]["variables"].update(OP_VAULT="My Lab", RECOVERY_VAULT_ID=original[1]["id"])
+        self.envs["staging"]["secrets"]["STAGING_VAULT_TOKEN"] = "existing"
+        self.visible["staging"] = [original[2]]
+        self.zones.append(dict(self.zones[0], name="other.test", id="b"*32))
+        self.execute("setup", "--staging")
+        self.assertEqual(self.op.vaults, original)
+        self.assertEqual(self.envs["staging"]["variables"]["STAGING_VAULT"], "homelab-staging")
+        self.assertEqual(self.envs["staging"]["secrets"]["STAGING_VAULT_TOKEN"], "existing")
+        self.assertEqual(self.envs["production"]["variables"]["OP_VAULT"], "My Lab")
+        self.execute("rotate", "staging")
+        after = self.state()
+        self.execute("setup", "--staging")
+        self.assertEqual(self.state(), after)
+
+    def test_unrelated_legacy_vault_is_not_adopted_and_missing_staging_stops(self):
+        unused = self.op("vault", "create", "homelab-staging")
+        self.execute("setup")
+        self.execute("setup", "--staging")
+        self.assertFalse(self.op.items.get(unused["id"]))
+        self.assertEqual(self.visible["staging"][0]["name"], DOMAIN + "-staging")
+        self.op.vaults.pop()
+        before = self.state()
+        with self.assertRaisesRegex(local.Stop, "staging vault"):
+            self.execute("setup", "--staging")
+        self.assertEqual(before, self.state())
+
+    def test_interrupted_setup_reuses_pinned_zone_before_first_vault_write(self):
+        self.path.write_text("upstream.example\n", encoding="utf-8")
+        self.zones.append(dict(self.zones[0], name="other.test", id="b"*32))
+        self.prompt.side_effect = [DOMAIN.upper(), "yes"]
+        with patch.object(wizard, "save_domain", side_effect=OSError), self.assertRaises(OSError):
+            self.execute("setup")
+        self.assertEqual(self.repo_vars, {"LAB_DOMAIN": DOMAIN})
+        self.assertFalse(self.op.writes)
+        self.assertEqual(self.path.read_text(), "upstream.example\n")
+        self.prompt.side_effect = None
+        self.prompt.reset_mock()
+        self.execute("setup")
+        self.assertEqual(self.path.read_text(), DOMAIN + "\n")
+        self.assertFalse(any("domain name" in c.args[0] for c in self.prompt.call_args_list))
+
+    def test_second_page_choice_and_changed_cloudflare_identity(self):
+        original = self.zones[0]
+        self.zones = [dict(original, name=f"another-{i}.example", id=f"{i:032x}") for i in range(50)] + [original]
+        self.prompt.side_effect = lambda message: "51" if "domain name" in message else "yes"
+        self.assertEqual(cloudflare.choose_domain(), (DOMAIN, original["id"]))
+        before = self.state()
+        with patch.object(cloudflare, "choose_domain", return_value=(DOMAIN, "d"*32)):
+            with self.assertRaisesRegex(local.Stop, "zone changed"):
+                self.execute("setup")
+        self.assertEqual(before, self.state())
+
+    def test_protected_verification_requires_matching_domain_and_environment_vault(self):
+        self.execute("setup", "--staging")
+        for target, setting in (("production", "OP_VAULT"), ("staging", "STAGING_VAULT")):
+            vault_id = self.visible[target][0]["id"]
+            item = self.op("item", "get", vault.METADATA, "--vault", vault_id)
+            ticket = json.loads(vault.read_field(item, "homelab-check"))["ticket"]
+            inputs = {"target": target, "ticket": ticket}
+            self.job(inputs)
+            with patch.dict(self.repo_vars, LAB_DOMAIN="another.example"), self.assertRaises(local.Stop):
+                self.job(inputs)
+            variables = self.envs[target]["variables"]
+            with patch.dict(variables, {setting: ""}), self.assertRaises(local.Stop):
+                self.job(inputs)
 
     def test_lost_vault_create_reply_resumes_without_duplicate_token(self):
         self.op.lost = "cloudflare"
@@ -420,7 +603,7 @@ class Providers(unittest.TestCase):
         self.execute("setup", "--staging")
         accounts = [c[1] for c in self.changes if c[0] == "service"]
         self.assertEqual(len(accounts), 2)
-        self.assertEqual(accounts[0][3:], ("--raw", "--vault", "homelab-staging:read_items"))
+        self.assertEqual(accounts[0][3:], ("--raw", "--vault", DOMAIN + "-staging:read_items"))
         self.assertEqual(accounts[1][3:], ("--raw", "--vault", DOMAIN + ":read_items",
                                            "--vault", DOMAIN + "-recovery:read_items,write_items"))
         with patch("credentials.rollout.guide") as guide:

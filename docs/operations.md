@@ -17,11 +17,13 @@ restored an encrypted VM from Google Drive after replacing its host and PBS
 cache. This was a small test on virtual hardware. The physical lab also
 needs a separate recovery vault as described below.
 
-To copy the setup, use the item and field names below in your own vault. Set the domain in
-[`config/domain`](../config/domain). GitHub can override it with `LAB_DOMAIN`, and local commands with `DOMAIN`.
-Set `OP_VAULT` if the vault differs from `skaria.cloud`. Put the listed
-non-secret service settings in the GitHub environment. Use repository
-variables for the switches evaluated before a job enters that environment.
+On a fresh fork the wizard asks you to choose your Cloudflare domain.
+It sets the GitHub repository variable `LAB_DOMAIN` and synchronizes the
+local [`config/domain`](../config/domain). Local commands also accept
+`DOMAIN`. Production jobs use `OP_VAULT`, defaulting to the lab domain.
+Run setup in a new clone before using local commands. Keep the listed
+non-secret service settings in the GitHub environment and use repository
+variables for switches evaluated before a job enters that environment.
 
 | Service | Vault item and fields | Provider setup and GitHub variables |
 | --- | --- | --- |
@@ -186,9 +188,10 @@ and approval to accept the declared host. A new or restored store stays closed
 until you reconcile its records. Keep the bearer token out of arguments and logs.
 
 ```bash
-token=$(op read "op://${OP_VAULT:-skaria.cloud}/deploy-token/password") &&
+domain=${DOMAIN:-$(<config/domain)}
+token=$(op read "op://${OP_VAULT:-$domain}/deploy-token/password") &&
   printf 'Authorization: Bearer %s\n' "$token" |
-  curl -fsS -X POST -H @- "https://enroll.${DOMAIN:-$(<config/domain)}/open"
+  curl -fsS -X POST -H @- "https://enroll.$domain/open"
 unset token
 ```
 
@@ -234,9 +237,9 @@ Declare one new host in [`hosts.json`](../hosts.json) and merge the change.
 Keep `node01` permanent. To rename the machine for people, edit only `alias`
 and deploy. Use a unique lowercase DNS label. This changes the Tailscale name
 (`ssh root@studio` with MagicDNS) and the Cloudflare CNAME
-(`studio.skaria.cloud`). Removing the alias restores the node ID on Tailscale
+(`studio.example.com`). Removing the alias restores the node ID on Tailscale
 and removes the managed CNAME. Allow for DNS caching. Use the permanent
-`node01.skaria.cloud` for Proxmox HTTPS, certificates and recovery records.
+`node01.example.com` for Proxmox HTTPS, certificates and recovery records.
 The status page shows the requested alias alongside the ID.
 Reserve `enroll`, `home`, `management`, `trial` and `backup` for platform access and tests.
 An address record must carry its full name as the Cloudflare comment before
@@ -434,7 +437,7 @@ its generation and installed system intact.
 The host installs, reboots from its
 disk, registers its SSH host keys and CA, joins Tailscale with a single-use key, and
 the Worker starts the deploy workflow. That workflow verifies the host, adds
-`<name>.skaria.cloud`, applies the declared configuration, and retires the install
+`<name>.<domain>`, applies the declared configuration, and retires the install
 credential. Then `ssh root@<name>` works over Tailscale SSH. Over the LAN, the recovery
 key logs in as root.
 
@@ -638,11 +641,12 @@ A hard stop can prevent final collection. If the entire workflow stops,
 run `bash tests/live/cleanup.sh RUN_ID-ATTEMPT` with the same Cloudflare
 credentials, account ID, zone ID and DOMAIN. Check Drive and R2 separately.
 
-Open `https://enroll.skaria.cloud/status` as `lab`. Derive the read-only password
+Open `https://enroll.<domain>/status` as `lab`. Derive the read-only password
 locally in Bash with 1Password unlocked. Never enter the deploy token in a browser.
 
 ```bash
-token=$(op read op://skaria.cloud/deploy-token/password) &&
+domain=${DOMAIN:-$(<config/domain)}
+token=$(op read "op://${OP_VAULT:-$domain}/deploy-token/password") &&
   printf '%s' "$token:status" | sha256sum | cut -d' ' -f1
 unset token
 ```

@@ -4,11 +4,12 @@ import hashlib
 import json
 import re
 
-from . import issuance
+from . import issuance, local
 from .local import check, decoded, run
 
 
 IDENTIFIER = r"[0-9a-f]{32}"
+DOMAIN = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"
 BUCKETS = {"homelab-recovery", "homelab-state"}
 SLOTS = {
     "deploy": ("cloudflare", ("api-token",)),
@@ -24,10 +25,45 @@ def cf(*args, account=None):
     raw = run("cf", *args, env={"CLOUDFLARE_ACCOUNT_ID": account} if account else {}, reason=reason)
     result = decoded(raw, reason)
     if isinstance(result, dict) and "result" in result:
-        check(result.get("success", True) and (result.get("result_info") or {}).get("total_pages", 1) <= 1,
+        paging = args[:2] == ("zones", "list") and "--page" in args
+        check(result.get("success", True) and (paging or (result.get("result_info") or {}).get("total_pages", 1) <= 1),
               "Incomplete Cloudflare result. Check the selected account.")
         return result["result"]
     return result
+
+
+def choose_domain():
+    """Only use the owner's active zones. A fork's checked-in name is not a default."""
+    zones = {}
+    page = 1
+    while True:
+        rows = cf("zones", "list", "--status", "active", "--order", "name",
+                  "--per-page", "50", "--page", str(page))
+        check(isinstance(rows, list) and len(rows) <= 50, "Unexpected Cloudflare zone list.")
+        for row in rows:
+            if row["status"] != "active":
+                continue
+            name = row["name"]
+            check(re.fullmatch(DOMAIN, name) and name not in zones and re.fullmatch(IDENTIFIER, row["id"]),
+                  "Ambiguous or invalid Cloudflare zones. Check the selected cf profile.")
+            zones[name] = row["id"]
+        if len(rows) < 50:
+            break
+        page += 1
+    check(zones, "No active Cloudflare domains. Add a zone or select another cf profile and rerun setup.")
+    choices = sorted(zones)
+    if len(choices) == 1:
+        name = choices[0]
+        print(f"  One active Cloudflare domain found  {name}")
+    else:
+        print("\nWhich Cloudflare domain should this lab use?")
+        for number, name in enumerate(choices, 1):
+            print(f"  {number}. {name}")
+        name = local.prompt("Enter a number or the full domain name.").lower()
+        if name.isdecimal() and len(name) <= len(str(len(choices))) and 1 <= int(name) <= len(choices):
+            name = choices[int(name) - 1]
+        check(name in zones, "Select one of the listed Cloudflare domains. No changes made.")
+    return name, zones[name]
 
 
 class Cloudflare:
