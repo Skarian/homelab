@@ -26,6 +26,20 @@ beforeEach(async () => {
   expect((await call('writer/first', admin, writer)).status).toBe(200)
 })
 
+test('retirement can check the current writer before stopping a VM without exposing its identity', async () => {
+  const status = async () => (await (await call('hosts', admin)).json()).hosts.first.backup
+  expect(await status()).toEqual({ kind: 'vm', writerReady: true })
+  await session(store => { store.env.HOSTS = '{"first":{"generation":2}}' })
+  expect((await status()).writerReady).toBe(false)
+  await session(store => {
+    store.kv.put('host:first', { state: 'verified', name: 'first', generation: 2,
+      backup: { kind: 'vm', writerReady: true } })
+  })
+  expect((await status()).writerReady).toBe(false)
+  await session(store => store.kv.delete('writer:first'))
+  expect((await status()).writerReady).toBe(false)
+})
+
 test('validated partial backup points and retirements share private history without satisfying the timer', async () => {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(admin + ':vm-backup:first:1'))
   const reporter = new Uint8Array(hash).toHex()

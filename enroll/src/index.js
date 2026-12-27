@@ -353,7 +353,17 @@ ordering = "network-online"
 
   hosts() {
     const hosts = {}
-    for (const [key, { nonce, authkey, ...record }] of this.kv.list({ prefix: 'host:' })) hosts[key.slice(5)] = record
+    const desired = JSON.parse(this.env.HOSTS ?? '{}')
+    for (const [key, { nonce, authkey, ...record }] of this.kv.list({ prefix: 'host:' })) {
+      const name = key.slice(5)
+      if (record.backup?.kind === 'vm') {
+        // This is derived at read time. An imported host record cannot
+        // vouch for a writer that was never commissioned on this generation.
+        record.backup = { ...record.backup, writerReady: record.state === 'verified' &&
+          desired[name]?.generation === record.generation && this.kv.get('writer:' + name)?.generation === record.generation }
+      }
+      hosts[name] = record
+    }
     return Response.json({ open: Boolean(this.kv.get('open')), worker_commit: this.env.WORKER_COMMIT, hosts })
   }
 

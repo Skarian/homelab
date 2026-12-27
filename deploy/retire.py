@@ -52,7 +52,7 @@ def apply(path):
     generation = int(env["HOMELAB_GENERATION"])
     record = enrollment(domain, token, "/hosts")["hosts"][node]
     require(record["state"] == "verified" and record["name"] == node and record["generation"] == generation
-            and record["backup"]["kind"] == "vm")
+            and record["backup"]["kind"] == "vm" and record["backup"].get("writerReady") is True)
     fields = {"generation": generation, "commit": env["GITHUB_SHA"], "run": env["GITHUB_RUN_ID"]}
 
     def record_point(point, result):

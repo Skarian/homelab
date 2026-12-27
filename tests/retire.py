@@ -21,7 +21,8 @@ PLAN = {"resource_changes": [REMOVAL]}
 ENV = {"LAB_VM_BACKUP": "true", "GITHUB_REF": "refs/heads/main", "HOMELAB_NODE": "first",
        "HOMELAB_GENERATION": "1", "DOMAIN": "lab.test", "DEPLOY_TOKEN": "only-on-runner",
        "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "456"}
-HOST = {"hosts": {"first": {"name": "first", "state": "verified", "generation": 1, "backup": {"kind": "vm"}}}}
+HOST = {"hosts": {"first": {"name": "first", "state": "verified", "generation": 1,
+                            "backup": {"kind": "vm", "writerReady": True}}}}
 CONFIG = {"namespace": "first", "storage": "homelab-pbs", "recovery_fingerprint": "key"}
 LIVE = {"name": "delphi", "digest": "same", "scsi0": "homelab:vm-302-disk-0,size=20G"}
 
@@ -89,6 +90,11 @@ class Retirement(unittest.TestCase):
     @patch("retire.capture", return_value=POINT)
     @patch("retire.subprocess.run")
     def test_no_delete_after_backup_or_recording_failure(self, tf, capture, api, read):
+        for backup_status in ({"kind": "vm"}, {"kind": "vm", "writerReady": False}):
+            api.return_value = {"hosts": {"first": {**HOST["hosts"]["first"], "backup": backup_status}}}
+            with self.assertRaises(ValueError):
+                retire.apply(Path("plan"))
+        capture.assert_not_called()
         api.side_effect = [HOST, RuntimeError("offline")]
         with self.assertRaises(RuntimeError):
             retire.apply(Path("plan"))
