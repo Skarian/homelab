@@ -131,14 +131,13 @@ access = {"server": "127.0.0.1", "fingerprint": fixture("fingerprint"), "token":
           "key": base64.b64encode((work / "recovery-key").read_bytes()).decode()}
 deliver(["ssh", "-T", "-F", os.environ["HOMELAB_SSH_CONFIG"], "pve1"], job, access)
 PY
-node bash -se <<'PVE'
-  test "$(qm status 402)" = 'status: stopped'
-  pvesh get /nodes/pve1/qemu/402/config --output-format json | jq -e '
-    .name == "restore-402" and (.onboot // 0) == 0 and .tags == "homelab-restore" and
-    all(keys[]; test("^(net|hostpci|usb|virtiofs)[0-9]+$") | not)'
-  pvesh get /storage --output-format json | jq -e 'all(.[]; .storage | startswith("recover-") | not)'
-  test -z "$(find /etc/pve/priv/storage -name 'recover-*' -print -quit)"
-PVE
+# The stock PVE image has pvesh. Parse its JSON on the runner with jq.
+node qm status 402 | grep -Fx 'status: stopped'
+node pvesh get /nodes/pve1/qemu/402/config --output-format json |
+  jq -e '.name == "restore-402" and (.onboot // 0) == 0 and .tags == "homelab-restore" and
+    all(keys[]; test("^(net|hostpci|usb|virtiofs|parallel)[0-9]+$") | not)'
+node pvesh get /storage --output-format json | jq -e 'all(.[]; .storage | startswith("recover-") | not)'
+node 'for file in /etc/pve/priv/storage/recover-*; do test ! -e "$file" || exit 1; done'
 echo 'Verified agent recovery has no NIC, startup or temporary credentials'
 # Only the test harness promotes the copy onto its empty, isolated bridge.
 node qm set 402 --net0 "$saved_net" --name delphi --tags guest-delphi
