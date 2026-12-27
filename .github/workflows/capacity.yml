@@ -21,7 +21,6 @@ jobs:
       statuses: write
     env:
       PR_HEAD: ${{ github.event.workflow_run.head_sha }}
-      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
       AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
       AWS_DEFAULT_REGION: auto
     steps:
@@ -48,6 +47,12 @@ jobs:
       - name: Check both revisions and the archive before loading credentials
         id: proposal
         run: python3 -B deploy/review.py "$RUNNER_TEMP/request.zip" --check >> "$GITHUB_OUTPUT"
+      - name: Resolve the lab domain and production vault
+        env:
+          LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}
+          OP_VAULT: ${{ vars.OP_VAULT }}
+        run: bash config/production.sh
+        if: steps.proposal.outputs.needed == 'true'
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         if: steps.proposal.outputs.needed == 'true'
         with:
@@ -66,13 +71,11 @@ jobs:
       - name: Compare the request to verified state and fresh allocations
         id: comparison
         if: steps.proposal.outputs.needed == 'true'
-        env:
-          DOMAIN: ${{ vars.LAB_DOMAIN }}
         run: |
           set -euo pipefail
           umask 077
           trap 'rm -f "$RUNNER_TEMP/records" "$RUNNER_TEMP/shortfall"' EXIT
-          curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "https://enroll.${DOMAIN:-$(<config/domain)}/hosts" > "$RUNNER_TEMP/records"
+          curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "https://enroll.$DOMAIN/hosts" > "$RUNNER_TEMP/records"
           unset DEPLOY_TOKEN
           if ! python3 -B deploy/review.py "$RUNNER_TEMP/request.zip" "$RUNNER_TEMP/records" >"$RUNNER_TEMP/decision" 2>"$RUNNER_TEMP/shortfall"; then
             aws s3api put-object --bucket homelab-state --key "diagnostics/capacity/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \

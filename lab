@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Run the local lab wizard from a trusted checkout."""
+import sys
+
+sys.dont_write_bytecode = True
+if sys.version_info < (3, 11):
+    sys.exit("Lab needs Python 3.11 or later. Install Python and retry.")
+
+from credentials.wizard import main
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -43,13 +43,16 @@ jobs:
     permissions:
       contents: read
       issues: write
-    env:
-      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
-      DOMAIN: ${{ vars.LAB_DOMAIN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Resolve the lab domain and production vault
+        env:
+          LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}
+          OP_VAULT: ${{ vars.OP_VAULT }}
+        run: bash config/production.sh
+        if: vars.LAB_ENABLED == 'true' && vars.LAB_MONITORING == 'true'
       - id: monitoring
         if: vars.LAB_ENABLED == 'true' && vars.LAB_MONITORING == 'true'
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
@@ -66,7 +69,7 @@ jobs:
         env:
           OPERATIONS_TOKEN: ${{ steps.monitoring.outputs.OPERATIONS_TOKEN }}
         run: |
-          url="https://enroll.${DOMAIN:-$(<config/domain)}/alerts"
+          url="https://enroll.$DOMAIN/alerts"
           fleet=$(printf 'Authorization: Bearer %s\n' "${OPERATIONS_TOKEN:?}" |
             curl -fsS -H @- "$url" | jq -er --argjson now "$(date +%s%3N)" -f maintenance/fleet.jq)
           echo "status=$fleet" >> "$GITHUB_OUTPUT"
@@ -82,7 +85,7 @@ jobs:
           DEPLOY_TOKEN: ${{ steps.monitoring.outputs.DEPLOY_TOKEN }}
           OK: ${{ job.status == 'success' }}
         run: |
-          url="https://enroll.${DOMAIN:-$(<config/domain)}/event/maintenance"
+          url="https://enroll.$DOMAIN/event/maintenance"
           printf 'Authorization: Bearer %s\n' "${DEPLOY_TOKEN:?}" |
             curl -fsS -H @- -o /dev/null "$url" \
               --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID}')"

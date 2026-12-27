@@ -58,7 +58,7 @@ publish_enrollment() {
   INSTALL_TOTP=${seed:?} jq -ne --slurpfile declared "$HOSTS_FILE" --slurpfile roots "${RECOVERY_HASHES:?}" '
     if ($roots | length) != 1 or ($roots[0] | map_values(.generation)) != ($declared[0] | map_values(.generation))
       then error("Check recovery login generations") else . end |
-    {INSTALL_TOTP:env.INSTALL_TOTP, ROOT_HASHES:($roots[0] | tojson),
+    {INSTALL_TOTP:env.INSTALL_TOTP, ROOT_HASHES:($roots[0] | map_values(del(.previous)) | tojson),
      OPERATIONS_TOKEN:env.OPERATIONS_TOKEN, ALERT_TO:env.ALERT_TO,
      DEPLOY_TOKEN:env.DEPLOY_TOKEN, TAILSCALE_CLIENT_ID:env.TAILSCALE_CLIENT_ID,
      TAILSCALE_CLIENT_SECRET:env.TAILSCALE_CLIENT_SECRET, GITHUB_TOKEN:env.DISPATCH_TOKEN} |
@@ -106,7 +106,7 @@ if [[ ( ${LAB_PLATFORM:-} == true || ${LAB_VM_BACKUP:-} == true || ${LAB_DASHBOA
   handoff=true
 elif [[ ${LAB_PLATFORM:-} == true || ${LAB_VM_BACKUP:-} == true || ${LAB_DASHBOARDS:-} == true ]]; then
   log_event "No running platform VMs in this rollout. Registration waits for the next full Deploy."
-  if [[ ${LAB_VM_BACKUP:-} == true && -s $work/hosts.tsv && ! -s $work/scoped ]]; then
+  if [[ -n ${CREDENTIAL_ROTATION:-} || ( ${LAB_VM_BACKUP:-} == true && -s $work/hosts.tsv && ! -s $work/scoped ) ]]; then
     echo "A full rollout with VM backups enabled needs the backup VM" >&2
     exit 1
   fi

@@ -99,6 +99,28 @@ PY
   ssh -F "$guest" backup sudo bash -se < "$repo/tests/proxmox/writer.sh"
   MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
   cmp issued db.json
+  # Change both console logins and all API credentials in place. Interrupt
+  # before promotion, then repeat with a read-only vault. Existing encrypted
+  # points must remain readable through the same PBS namespace and key.
+  export PLATFORM_ROTATION=0123456789abcdef0123456789abcdef ROTATION_ITEMS="$PWD/rotation-items"
+  python3 -B "$repo/deploy/commission.py" "$PWD"
+  python3 -B "$repo/tests/proxmox/gateway.py"
+  cp db.json pending
+  MODE=readonly python3 -B "$repo/deploy/commission.py" "$PWD"
+  MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
+  cmp pending db.json
+  python3 -B "$repo/deploy/rotation.py" confirm
+  unset PLATFORM_ROTATION ROTATION_ITEMS
+  jq -e --slurpfile before issued '
+    . as $after | length == 7 and .[6] == $before[0][6] and all(range(6); . as $i |
+      $after[$i].id == $before[0][$i].id and
+      $after[$i].fields[1].value != $before[0][$i].fields[1].value)' db.json
+  MODE=readonly python3 -B "$repo/deploy/commission.py" "$PWD"
+  MODE=readonly python3 -B "$repo/tests/proxmox/gateway.py"
+  node pvesh get /nodes/pve1/storage/homelab-pbs/content --vmid 9197 --output-format json |
+    jq -e '[.[] | select(.format == "pbs-vm" and .encrypted)] | length == 2'
+  cp db.json issued
+  echo 'Verified rotation without changing login IDs, namespace or recovery key'
   # Reinstalling a host rotates its secret, not the PBS group owner or key.
   jq '.hosts.pve1.generation = 2' records.json > next.json
   mv next.json records.json

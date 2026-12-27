@@ -50,9 +50,15 @@ elif args[1] == "edit":
     if mode in ("readonly", "before-save"):
         sys.exit("secret error text")
     old = next(i for i in data if i["id"] == item["id"])
-    assert old["version"] == item["version"] == 1
-    assert old["fields"][1]["value"] == "pending:homelab"
-    old.update(item, version=2)
+    assert old["version"] == item["version"]
+    if os.environ.get("PLATFORM_ROTATION"):
+        for f in item["fields"]:
+            if "id" not in f:
+                f["id"] = f["label"]
+            assert f["value"] not in " ".join(args)
+    else:
+        assert old["version"] == 1 and old["fields"][1]["value"] == "pending:homelab"
+    old.update(item, version=item["version"]+1)
     db.write_text(json.dumps(data))
     if mode == "lost-edit":
         sys.exit("secret error text")

@@ -52,6 +52,30 @@ token = {"access_token":"old","refresh_token":"constant"}
             with self.assertRaises(ValueError):
                 gateway.drive_identity(unsafe)
 
+    @patch("gateway.CONFIG")
+    @patch("gateway.remote")
+    @patch("gateway.run")
+    def test_new_drive_grant_must_reach_original_writer_before_restarting(self, run, remote, config):
+        original = ("[gdrive]\ntype = drive\nscope = drive.file\nclient_id = test\nclient_secret = test\n"
+                    'token = {"refresh_token":"old"}\n')
+        next_grant = original.replace("old", "new")
+        config.exists.return_value = True
+        run.return_value = original
+        for unsafe, running in ((next_grant.replace("test", "changed"), []), (next_grant, ["verification"])):
+            with self.assertRaises(ValueError):
+                gateway.renew_drive(lambda _: running, unsafe, "a" * 26, MACHINE)
+        remote.assert_not_called()
+        run.return_value = "/tmp/grant"
+        run.side_effect = lambda *args, **kw: original if "cat" in args else "/tmp/grant"
+        remote.side_effect = ValueError("unrecognized marker")
+        with self.assertRaises(ValueError):
+            gateway.renew_drive(lambda _: [], next_grant, "a" * 26, MACHINE)
+        self.assertFalse(any("stop" in c.args or "mv" in c.args for c in run.call_args_list))
+        remote.side_effect = None
+        gateway.renew_drive(lambda _: [], next_grant, "a" * 26, MACHINE)
+        remote.assert_called_with("gdrive:homelab-vm-" + "a" * 26, "verify", True, MACHINE, config="/tmp/grant")
+        self.assertEqual([c.args[1] for c in run.call_args_list if c.args[0] == "systemctl"], ["stop", "start"])
+
     @patch("gateway.run")
     def test_missing_remote_and_lost_marker_do_not_create_an_empty_store(self, run):
         for mode, attached in (("verify", True), ("verify", False), ("initialize", True), ("recover-fenced", False)):

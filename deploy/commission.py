@@ -9,7 +9,7 @@ import shlex
 import subprocess
 import sys
 
-from recovery import find, login
+from recovery import find, login, previous
 from enrollment import enrollment
 
 
@@ -114,7 +114,7 @@ def manage(machine, hosts, domain, vault):
     for name, (host, generation) in hosts.items():
         print(f"Verifying dashboard access to {name} generation {generation}", flush=True)
         remotes[name] = pve_access(host, generation, domain, vault)
-    result = dashboard("configure", remotes=remotes, agent=agent)
+    result = dashboard("configure", remotes=remotes, agent=agent, refresh=bool(os.environ.get("PLATFORM_ROTATION")))
     counts = result["counts"]
     require(counts.keys() == hosts.keys() and all(counts.values()), "Incomplete management inventory")
     print(f"Verified fresh inventory for {len(counts)} hosts. Updated {len(result['updated'])} remotes.")
@@ -155,6 +155,7 @@ def backups(work, machine, hosts, domain, vault, *, fingerprint=None):
         return machine.script("gateway.py", password=password, action=action, **fields)
 
     ready = gateway("prepare", store_id=store_id, drive=os.environ["RCLONE_DRIVE_CONFIG"],
+                    renew=bool(os.environ.get("DRIVE_ROTATION")),
                     mode=os.environ.get("BACKUP_SETUP") or "verify")
     require(ready["ready"], "Backup storage unavailable")
     for name, (host, generation) in hosts.items():
@@ -195,6 +196,16 @@ def commission(work):
     hosts, services = connections(work)
     domain = os.environ["DOMAIN"]
     vault = os.environ["RECOVERY_VAULT_ID"]
+    if os.environ.get("CREDENTIAL_ROTATION"):
+        placed = {role for name in hosts for role in
+                  json.loads((work / "nodes" / name / "platform.json").read_text())}
+        require(placed == services.keys(), "Start the placed platform VMs before rotating their credentials")
+        require(os.environ.get("LAB_PLATFORM") != "true" or "management" in services, "Missing management VM")
+        if os.environ.get("LAB_VM_BACKUP") == "true":
+            for host, _ in hosts.values():
+                host.run("flock -n /run/homelab-vm-backup.lock true")
+    if os.environ.get("PLATFORM_ROTATION"):
+        rotate_consoles(services, vault)
     if os.environ.get("LAB_DASHBOARDS") == "true":
         from dashboards import connect
         require(re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", domain), "Unexpected domain")
@@ -211,6 +222,16 @@ def commission(work):
         from dashboards import single_sign_on
         require(os.environ.get("LAB_DASHBOARDS") == "true", "Private endpoints required")
         single_sign_on(services, domain, vault)
+
+
+def rotate_consoles(services, vault):
+    for role, machine in services.items():
+        title = f"Proxmox {role} console"
+        _, password = login(vault, title)
+        old = previous(title)
+        if old:
+            result = machine.script("dashboard.py", action="rotate", role=role, previous=old, password=password)
+            require(result == {"verified": role}, "Could not verify dashboard login")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # homelab
 
-Infrastructure as code for a Proxmox home lab at skaria.cloud. Hosts install
+Infrastructure as code for a Proxmox home lab on your own domain. Hosts install
 themselves from a reusable USB, enroll through a small Cloudflare Worker, and are
 configured from `main` by GitHub Actions.
 
@@ -19,9 +19,15 @@ configured from `main` by GitHub Actions.
 
 ## Start here
 
-1. [Walk through the first host, a VM change and recovery](docs/first-host.md).
-2. [Configure the providers and installer](docs/operations.md).
-3. [Check the virtual tests](tests/proxmox/README.md) and [rehearse a restore](backups/vm/README.md).
+1. Fork this repository into your personal GitHub account, enable Actions
+   and clone your fork. Use its trusted `main` branch.
+2. [Sign in to the provider CLIs](docs/credentials.md#what-you-need-once).
+   Run `.\lab.ps1 setup` on Windows or `./lab setup` on Linux or macOS.
+   Pick your Cloudflare domain and review the vault names before approving.
+   Add `--staging` if you want a separate staging environment.
+3. [Walk through the first host, a VM change and recovery](docs/first-host.md).
+   [Check the virtual tests](tests/proxmox/README.md) and
+   [rehearse a restore](backups/vm/README.md) before enabling the lab.
 
 See [monitoring](docs/monitoring.md), [maintenance](maintenance/README.md)
 and [interactive staging](docs/staging.md) for day-to-day work.

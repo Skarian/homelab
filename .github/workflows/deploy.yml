@@ -1,5 +1,5 @@
 name: Deploy
-run-name: ${{ inputs.check_dispatch && 'Enrollment dispatch check' || '' }}
+run-name: ${{ inputs.check_dispatch && 'Enrollment dispatch check' || inputs.credential_rotation && format('Credential rollout {0}', inputs.receipt) || '' }}
 
 on:
   push:
@@ -30,6 +30,12 @@ on:
       reason:
         description: Why this deployment was requested
         required: false
+      credential_rotation:
+        description: Pending owner request ID from lab rotate
+        type: string
+      receipt:
+        description: Public attempt ID from lab rotate
+        type: string
 
 permissions:
   contents: read
@@ -50,8 +56,6 @@ jobs:
     runs-on: ubuntu-24.04
     environment: production
     env:
-      VAULT: ${{ vars.OP_VAULT || 'skaria.cloud' }}
-      DOMAIN: ${{ vars.LAB_DOMAIN }}
       LIVE_TEST: ${{ inputs.live_test && '1' || '' }}
       TRIAL: ${{ inputs.trial }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -76,9 +80,15 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
           persist-credentials: false
+      - &production
+        name: Resolve the lab domain and production vault
+        env:
+          LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}
+          OP_VAULT: ${{ vars.OP_VAULT }}
+        run: bash config/production.sh
 
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
-        if: ${{ !inputs.live_test }}
+        if: ${{ !inputs.live_test && !inputs.credential_rotation }}
         with:
           terraform_version: 1.14.0
           terraform_wrapper: false
@@ -111,11 +121,26 @@ jobs:
         with:
           version: 2.41.1
 
+      - name: Check for a pending owner credential rollout
+        id: rotation
+        if: ${{ !inputs.live_test && !inputs.trial }}
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          REQUEST: ${{ inputs.credential_rotation }}
+          RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+          RECEIPT: ${{ inputs.receipt }}
+          BACKUP_SETUP: ${{ inputs.backup_setup }}
+        run: |
+          export ROTATION_ITEMS="$RUNNER_TEMP/rotation-items"
+          echo "ROTATION_ITEMS=$ROTATION_ITEMS" >> "$GITHUB_ENV"
+          python3 -B deploy/rotation.py authorize
+
       - name: Generate or reuse one verified recovery login per host and generation
         if: ${{ !inputs.live_test && !inputs.trial }}
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+          PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
         run: |
           jq -se -f config/validate-hosts.jq hosts.json >/dev/null
           python3 deploy/recovery.py "$RUNNER_TEMP/recovery.json" < hosts.json
@@ -173,6 +198,8 @@ jobs:
           LAB_PLATFORM: ${{ vars.LAB_PLATFORM }}
           LAB_VM_BACKUP: ${{ vars.LAB_VM_BACKUP }}
           RECOVERY_HASHES: ${{ runner.temp }}/recovery.json
+          CREDENTIAL_ROTATION: ${{ steps.rotation.outputs.request }}
+          PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
           LAB_MONITORING: ${{ vars.LAB_MONITORING }}
           PUSH_BASE: ${{ github.event.before }}
           TRIAL_PASS: ${{ matrix.pass }}
@@ -234,17 +261,25 @@ jobs:
           LAB_VM_BACKUP: ${{ vars.LAB_VM_BACKUP }}
           BACKUP_SETUP: ${{ inputs.backup_setup }}
           RCLONE_DRIVE_CONFIG: ${{ steps.vm_drive.outputs.VM_DRIVE }}
+          CREDENTIAL_ROTATION: ${{ steps.rotation.outputs.request }}
+          PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
+          DRIVE_ROTATION: ${{ steps.rotation.outputs.drive }}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
-        run: |
-          export DOMAIN=${DOMAIN:-$(<config/domain)}
-          python3 -B deploy/commission.py "$PLATFORM_WORK"
+        run: python3 -B deploy/commission.py "$PLATFORM_WORK"
+      - name: Confirm verified platform credentials in the recovery vault
+        if: steps.rotation.outputs.platform
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+          PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
+        run: python3 -B deploy/rotation.py confirm
       - name: Remove temporary recovery hashes
         if: always() && !inputs.live_test && !inputs.trial
         env:
           PLATFORM_WORK: ${{ steps.hosts.outputs.platform_work }}
         run: |
-          rm -f -- "$RUNNER_TEMP/recovery.json"
+          rm -f -- "$RUNNER_TEMP/recovery.json" "$RUNNER_TEMP/rotation-items"
           if [[ $PLATFORM_WORK =~ ^/tmp/homelab-[a-zA-Z0-9]{10}$ ]]; then rm -rf -- "$PLATFORM_WORK"; fi
 
   report-deployment:
@@ -258,29 +293,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: config/domain
+          sparse-checkout: |
+            /config/domain
+            /config/production.sh
           sparse-checkout-cone-mode: false
+      - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         id: reporting
         with:
           export-env: false
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          DEPLOY_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/deploy-token/password
+          DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
       - name: Report the complete outcome including runner setup
         shell: bash
         env:
-          DOMAIN: ${{ vars.LAB_DOMAIN }}
           DEPLOY_TOKEN: ${{ steps.reporting.outputs.DEPLOY_TOKEN }}
           OK: ${{ needs.deploy.result == 'success' }}
         run: |
-          url="https://enroll.${DOMAIN:-$(<config/domain)}/event/deployment"
+          url="https://enroll.$DOMAIN/event/deployment"
           printf 'Authorization: Bearer %s\n' "${DEPLOY_TOKEN:?}" |
             curl --retry 3 --retry-connrefused -fsS -H @- -o /dev/null "$url" \
               --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID}')"
 
   public-tunnel:
-    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.trial && (inputs.tunnels_only || inputs.live_test || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan')
+    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.trial && !inputs.credential_rotation && (inputs.tunnels_only || inputs.live_test || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan')
     runs-on: ubuntu-24.04
     environment: production
     concurrency:
@@ -288,8 +325,6 @@ jobs:
       queue: max
     permissions:
       contents: read
-    env:
-      LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}
     steps:
       - name: Check tunnel-only dispatch settings
         if: inputs.tunnels_only && (inputs.live_test || (vars.LAB_TUNNELS != 'true' && vars.LAB_TUNNELS != 'plan') || inputs.backup_setup != 'verify')
@@ -302,8 +337,10 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /config/domain
+            /config/production.sh
             /config/tunnels.json
             /deploy/tunnels.py
+      - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         if: vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan'
         id: tunnels
@@ -311,11 +348,12 @@ jobs:
           export-env: false
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          CF_TUNNEL_API_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/cloudflare/tunnels-token
+          CF_TUNNEL_API_TOKEN: op://${{ env.VAULT }}/cloudflare/tunnels-token
       - name: Reconcile the declared Cloudflare tunnels, routes and DNS
         if: steps.tunnels.outcome == 'success'
         env:
           CF_TUNNEL_API_TOKEN: ${{ steps.tunnels.outputs.CF_TUNNEL_API_TOKEN }}
+          LAB_DOMAIN: ${{ env.DOMAIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
           CLOUDFLARE_TUNNEL_IDS: ${{ vars.CLOUDFLARE_TUNNEL_IDS }}
@@ -335,14 +373,12 @@ jobs:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          TUNNEL_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/trial-tunnel/password
+          TUNNEL_TOKEN: op://${{ env.VAULT }}/trial-tunnel/password
       - name: Check the named tunnel outside the tailnet
         if: inputs.live_test
         shell: bash
         run: |
-          domain=${LAB_DOMAIN:-$(<config/domain)}
-          [[ $domain =~ ^[a-z0-9.-]+$ ]]
-          URL=https://trial.$domain
+          URL=https://trial.$DOMAIN
           path=/api2/json/access/domains
           origin=$(docker run -d --rm busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 \
             sh -ec 'mkdir -p "/www${2%/*}"; echo "$1" > /www/index.html; echo private > "/www$2"; exec httpd -f -p 8080 -h /www' sh "$GITHUB_RUN_ID" "$path")
@@ -369,15 +405,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          CLOUDFLARE_API_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/cloudflare/api-token
+          CLOUDFLARE_API_TOKEN: op://${{ env.VAULT }}/cloudflare/api-token
       - name: Remove trial DNS and Worker from a fresh runner
         env:
-          DOMAIN: ${{ vars.LAB_DOMAIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
         run: |
@@ -387,15 +423,15 @@ jobs:
           done
           exit "$status"
       - name: Load the state credential for the final trial check
-        if: always()
+        if: always() && env.VAULT != ''
         id: trial_state
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
           export-env: false
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          ACCESS: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/terraform/access-key-id
-          SECRET: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/terraform/secret-access-key
+          ACCESS: op://${{ env.VAULT }}/terraform/access-key-id
+          SECRET: op://${{ env.VAULT }}/terraform/secret-access-key
       - name: Verify trial state removal after the parent runner has stopped
         if: always() && steps.trial_state.outcome == 'success'
         env:

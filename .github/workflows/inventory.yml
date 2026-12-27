@@ -4,9 +4,16 @@ on:
   pull_request:
     paths:
       - .gitattributes
+      - lab
+      - lab.ps1
+      - credentials/**
+      - tests/test_credentials*.py
+      - .github/workflows/credentials.yml
       - hosts.json
       - terraform/hosts/**
       - config/domain
+      - config/production.sh
+      - tests/production-config.sh
       - config/tunnels.json
       - tests/tunnels.py
       - config/validate-hosts.jq
@@ -52,6 +59,7 @@ jobs:
       - run: bash tests/validate-plan.sh
       - run: bash tests/live/guards.sh
       - run: bash tests/preflight.sh
+      - run: bash tests/production-config.sh
       - name: Check tunnel convergence and safe route withdrawal
         run: |
           if git cat-file -e HEAD^:config/tunnels.json 2>/dev/null; then
@@ -61,6 +69,8 @@ jobs:
           python3 -B tests/tunnels.py
       - run: python3 -B tests/capacity.py
       - run: python3 -B tests/recovery.py
+      - name: Exercise guided setup, repeat runs and interrupted rotations without accounts
+        run: python3 -B -m unittest discover -s tests -p 'test_credentials*.py'
       - run: python3 -B tests/commission.py
       - run: python3 -B tests/power.py
       - run: python3 -B tests/retire.py

@@ -6,9 +6,12 @@ doesn't have to take a running VM or its backups down with it.
 
 ## Before using the USB
 
-1. Review [provider setup](operations.md#one-time-setup) together. Check the
+1. Run [guided setup](credentials.md) in your own fork and review
+   [provider setup](operations.md#one-time-setup) together. Check the
    repository, the protected main-only environment, job permissions, vault
-   access, tailnet policy and ownership of the DNS names. Keep `LAB_ENABLED`
+   access, tailnet policy and ownership of the DNS names. Verify that
+   `config/domain` matches the domain shown by setup before building media.
+   Keep `LAB_ENABLED`
    off while testing. A successful pull request or a manual rehearsal
    doesn't authorize a production install.
 2. Verify you can open the installer Login on your phone and the recovery

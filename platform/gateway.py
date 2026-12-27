@@ -41,6 +41,33 @@ def drive_identity(config):
     return {k: v for k, v in drive.items() if k != "token"} | {"refresh": json.loads(drive["token"])["refresh_token"]}
 
 
+def renew_drive(api, config, store_id, machine):
+    """Accept fresh consent only for the same application, store and writer."""
+    require(re.fullmatch("[a-z0-9]{26}", store_id) and CONFIG.exists(), "Missing original Drive setup")
+    current = drive_identity(run("runuser", "-u", BRIDGE, "--", "cat", CONFIG))
+    candidate = drive_identity(config)
+    require({k: v for k, v in current.items() if k != "refresh"} ==
+            {k: v for k, v in candidate.items() if k != "refresh"}, "Refusing a different backup client")
+    if current != candidate:
+        require(not api("nodes/localhost/tasks?running=true"), "Wait for running backup tasks")
+        # Validate the new grant against the existing data before stopping the active bridge.
+        user = ("runuser", "-u", BRIDGE, "--")
+        new = run(*user, "mktemp", str(STATE / "consent.XXXXXXXX"))
+        try:
+            run(*user, "sh", "-ec", 'cat > "$1"', "sh", new, data=config)
+            remote("gdrive:homelab-vm-" + store_id, "verify", True, machine, config=new)
+            run("systemctl", "stop", BRIDGE)
+            try:
+                run(*user, "mv", "-T", "--", new, CONFIG)
+            finally:
+                run("systemctl", "start", BRIDGE)
+        finally:
+            run(*user, "rm", "-f", "--", new)
+    else:
+        # A prior attempt may have installed the new grant but lost the restart.
+        run("systemctl", "start", BRIDGE)
+
+
 def configure_bridge(config, store_id):
     require(re.fullmatch("[a-z0-9]{26}", store_id), "Invalid vault identity")
     root = "gdrive:homelab-vm-" + store_id
@@ -94,11 +121,11 @@ def start_bridge():
             time.sleep(1)
 
 
-def remote(root, mode, existing, machine):
+def remote(root, mode, existing, machine, *, config=CONFIG):
     require(re.fullmatch("[0-9a-f]{32}", machine), "Missing backup machine identity")
 
     def rclone(command, suffix, *args, **kwargs):
-        return run("runuser", "-u", BRIDGE, "--", "/usr/local/bin/homelab-rclone", "--config", CONFIG,
+        return run("runuser", "-u", BRIDGE, "--", "/usr/local/bin/homelab-rclone", "--config", config,
                    command, root + suffix, *args, **kwargs)
 
     try:
@@ -152,8 +179,12 @@ def datastore(api, request):
     path = str(CACHE / "store")
     if existing:
         require(existing["path"] == path and existing["backend"] == BACKEND, "Unmanaged datastore")
+    machine = Path("/etc/machine-id").read_text().strip()
+    if request.get("renew"):
+        require(existing and mode == "verify", "Only an existing datastore can renew its Drive grant")
+        renew_drive(api, request["drive"], request["store_id"], machine)
     root, secret, fingerprint = configure_bridge(request["drive"], request["store_id"])
-    remote(root, mode, existing, Path("/etc/machine-id").read_text().strip())
+    remote(root, mode, existing, machine)
     start_bridge()
     s3 = {"id": "homelab", "access-key": "homelab", "endpoint": "127.0.0.1", "port": 9443,
           "fingerprint": fingerprint, "path-style": True, "region": "us-east-1"}

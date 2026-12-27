@@ -86,7 +86,12 @@ def start(request, issuer):
         client = registration(request["domain"], role, request["clients"][role])
         clients[client["client_id"]] = client
     if CLIENTS.exists():
-        require(json.loads(CLIENTS.read_text()) == clients, "Check existing dashboard clients")
+        current = json.loads(CLIENTS.read_text())
+        if current != clients:
+            old = request.get("previous")
+            require(old and current == {"homelab-" + role: registration(request["domain"], role, old[role])
+                                        for role in ROLES}, "Check existing dashboard clients")
+            install(CLIENTS, json.dumps(clients))
     else:
         install(CLIENTS, json.dumps(clients))
 
@@ -106,7 +111,8 @@ def start(request, issuer):
         if key:
             install(KEY, key, "homelab-idp")
         subprocess.run(["systemctl", "enable", UNIT], check=True, timeout=30, capture_output=True)
-        subprocess.run(["systemctl", "restart" if key else "start", UNIT], check=True, timeout=60)
+        action = "restart" if key or request.get("previous") else "start"
+        subprocess.run(["systemctl", action, UNIT], check=True, timeout=60)
         deadline = time.monotonic() + 140
         while time.monotonic() < deadline:
             device = peer()
@@ -122,7 +128,7 @@ def start(request, issuer):
         KEY.unlink(missing_ok=True)
 
 
-def realm(api, role, issuer, owner, secret):
+def realm(api, role, issuer, owner, secret, previous=None):
     require(re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", owner), "Invalid owner login")
     require(re.fullmatch(r"[a-zA-Z0-9]{32}", secret), "Invalid client secret")
     path = "config/access/openid"
@@ -132,6 +138,12 @@ def realm(api, role, issuer, owner, secret):
         require(not any(item["realm"] == REALM for item in api("access/domains")), "Conflicting login realm")
         api(path, "POST", spec)
     config = api(path + "/" + REALM)
+    if previous and config.get("client-key") != secret:
+        prior = {**spec, "client-key": previous}
+        require(all(config.get(k) == v for k, v in prior.items()) and not config.get("audiences"),
+                "Refusing to replace an unrelated OpenID client")
+        api(path + "/" + REALM, "PUT", {"client-key": secret})
+        config = api(path + "/" + REALM)
     require(all(config.get(k) == v for k, v in spec.items()) and not config.get("audiences"),
             "Unexpected Tailscale login configuration")
     uid = f"{owner}@{REALM}"
@@ -169,7 +181,7 @@ def configure(request):
     role = request["role"]
     dashboard = Dashboard(role)
     dashboard.admin(request["password"])
-    return realm(dashboard.api, role, issuer, request["owner"], request["secret"])
+    return realm(dashboard.api, role, issuer, request["owner"], request["secret"], request.get("previous"))
 
 
 if __name__ == "__main__":

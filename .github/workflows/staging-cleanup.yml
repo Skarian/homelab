@@ -35,7 +35,7 @@ jobs:
           export-env: false
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.STAGING_VAULT_TOKEN }}
-          DRIVE: op://homelab-staging/backup/rclone-config
+          DRIVE: op://${{ vars.STAGING_VAULT || 'homelab-staging' }}/backup/rclone-config
       - name: Check only the cancelled or failed run and verify removal
         env:
           PREVIOUS: ${{ github.event.workflow_run.id }}

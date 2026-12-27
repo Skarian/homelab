@@ -39,6 +39,10 @@ KVM, memory, scratch space or time, the session fails before advertisement.
 Obtain approval for these account and network changes first. Keep
 `LAB_STAGING` unset until the following checks pass.
 
+Use [guided setup](credentials.md) with `--staging` to provision the
+separate vault, GitHub environment, grants, marker, service and certificate.
+Review the tailnet policy and perform the live checks below.
+
 - Create an Actions environment named `staging` that permits deployments
   from `main` only. Keep all production secrets out of this environment
   and repository-wide secrets. Only the staging jobs use its credentials.
@@ -61,7 +65,10 @@ Obtain approval for these account and network changes first. Keep
   return 404, so this check supplements the client, account and scope checks.
   Never share production files with the staging app. Both apps consume the
   same storage and upload budget when they share a Google account.
-- Create a separate `homelab-staging` 1Password vault. Store the remote
+- Run [`lab setup --staging`](credentials.md) to create the separate
+  `<domain>-staging` 1Password vault. The wizard records its name in
+  `STAGING_VAULT` and preserves existing `homelab-staging` links.
+  The staging and cleanup jobs share this setting. Store the remote
   in `backup/rclone-config`, a random password of at least 32 characters
   without line breaks in `backup/password` and a dedicated trusted TLS
   certificate for just `backup.staging.<domain>` in `tls/chain-base64`
@@ -98,7 +105,7 @@ substituting the actual test identity.
 ```
 
 Set the two secrets `STAGING_DENIED_FILE` and `STAGING_VAULT_TOKEN` in the
-staging environment. Set the five `STAGING_` variables above there too.
+staging environment. Set the six `STAGING_` variables above there too.
 Enable the repository variable `LAB_STAGING=true` last. The owner can
 dispatch from `main`. Use a new run for each session. A rerun of the
 original staging job skips provisioning.
