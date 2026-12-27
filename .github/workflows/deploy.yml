@@ -11,6 +11,10 @@ on:
         description: Test the enrollment Worker's permission to start this workflow. Skip every job.
         type: boolean
         default: false
+      tunnels_only:
+        description: Run only the Cloudflare tunnel job in the configured plan or apply mode
+        type: boolean
+        default: false
       backup_setup:
         description: Verify VM backups, initialize empty storage once or reattach after fencing the old server
         type: choice
@@ -42,7 +46,7 @@ jobs:
       max-parallel: 1
       matrix:
         pass: ${{ fromJSON(inputs.trial && '["interrupt","resume"]' || '["deploy"]') }}
-    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
+    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.tunnels_only && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
     runs-on: ubuntu-24.04
     environment: production
     env:
@@ -276,7 +280,7 @@ jobs:
               --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID}')"
 
   public-tunnel:
-    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.trial && (inputs.live_test || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan')
+    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.trial && (inputs.tunnels_only || inputs.live_test || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan')
     runs-on: ubuntu-24.04
     environment: production
     concurrency:
@@ -287,6 +291,11 @@ jobs:
     env:
       LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}
     steps:
+      - name: Check tunnel-only dispatch settings
+        if: inputs.tunnels_only && (inputs.live_test || (vars.LAB_TUNNELS != 'true' && vars.LAB_TUNNELS != 'plan') || inputs.backup_setup != 'verify')
+        run: |
+          echo 'Use tunnels_only with LAB_TUNNELS set to plan or true, without live_test or datastore setup.' >&2
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -351,7 +360,7 @@ jobs:
 
   cleanup:
     needs: deploy
-    if: always() && !inputs.check_dispatch && inputs.live_test && github.ref == 'refs/heads/main'
+    if: always() && !inputs.check_dispatch && !inputs.tunnels_only && inputs.live_test && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: production
     permissions:

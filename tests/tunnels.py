@@ -1,9 +1,13 @@
 """Offline Cloudflare reconciliation tests. Never connect to the real account."""
 from copy import deepcopy
+from io import StringIO
 import json
+import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs
 
 root = Path(__file__).resolve().parents[1]
@@ -98,6 +102,56 @@ class Tunnels(unittest.TestCase):
         self.api.dns.clear()
         self.assertEqual(self.sync(), (["trial DNS"], ids))
         self.assertEqual(self.sync(), ([], ids))
+
+    def test_lost_responses_at_every_create_boundary_converge(self):
+        for step in (1, 2, 3):
+            api = Cloudflare()
+            def interrupted(path, method="GET", body=None):
+                response = api(path, method, body)
+                if method != "GET" and len(api.writes) == step:
+                    raise TimeoutError("write committed, response lost")
+                return response
+            with self.assertRaises(TimeoutError):
+                cf.reconcile(interrupted, self.specs, account, zone, {}, True)
+            cf.reconcile(api, self.specs, account, zone, {}, True)
+            self.assertEqual(cf.reconcile(api, self.specs, account, zone, {}, True)[0], [])
+            self.assertEqual((len(api.writes), len(api.tunnels), len(api.dns)), (3, 1, 1))
+
+    def test_entrypoint_plans_all_before_writing_and_live_test_only_touches_trial(self):
+        self.specs["extra"] = {"ingress": [
+            {"hostname": "extra.test.invalid", "service": "http://localhost:8000"}, {"service": "http_status:404"}]}
+        foreign = {"id": "c" * 32, "type": "A", "name": "extra.test.invalid", "content": "192.0.2.1"}
+        self.api.dns[foreign["id"]] = foreign
+        calls = []
+        def provider(path, method="GET", body=None):
+            calls.append(path)
+            if path.endswith("/token"):
+                return {"result": "T" * 64}
+            return self.api(path, method, body)
+        with TemporaryDirectory() as tmp, patch.object(cf, "request", provider), \
+                patch.object(sys, "stdout", new_callable=StringIO), patch.object(Path, "read_text",
+                return_value=json.dumps(self.specs)), patch.dict(os.environ, {
+                    "GITHUB_REF": "refs/heads/main", "LAB_DOMAIN": domain, "CLOUDFLARE_ACCOUNT_ID": account,
+                    "CLOUDFLARE_ZONE_ID": zone, "GITHUB_ENV": str(Path(tmp) / "env")}, clear=True):
+            with patch.object(sys, "argv", ["tunnels", "--apply"]), self.assertRaisesRegex(ValueError, "conflict"):
+                cf.main()
+            self.assertFalse(self.api.writes)
+            with patch.object(sys, "argv", ["tunnels", "--apply", "--trial-connector"]):
+                cf.main()
+                cf.main()
+            self.assertEqual(len(self.api.writes), 3)
+            self.assertEqual([c for c in calls if c.endswith("/token")],
+                             [base + "/" + next(iter(self.api.tunnels)) + "/token"] * 2)
+            self.assertEqual(self.api.dns[foreign["id"]], foreign)
+            del self.api.dns[foreign["id"]]
+            with patch.object(sys, "argv", ["tunnels"]):
+                cf.main()
+            self.assertEqual(len(self.api.writes), 3)
+            with patch.object(sys, "argv", ["tunnels", "--apply"]):
+                cf.main()
+                cf.main()
+            self.assertEqual((len(self.api.tunnels), len(self.api.writes)), (2, 6))
+            self.assertEqual(sum(c.endswith("/token") for c in calls), 2)
 
     def test_migration_requires_existing_uuid(self):
         _, ids = self.sync()

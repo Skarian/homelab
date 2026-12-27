@@ -336,9 +336,16 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
   git add README.md
   git -c user.name=test -c user.email=test@example.invalid commit -qm docs
   if bash deploy/changed-targets.sh "$base"; then exit 1; fi
+  echo '{}' > config/tunnels.json
+  git add config/tunnels.json
+  git -c user.name=test -c user.email=test@example.invalid commit -qm tunnel
+  bash deploy/changed-targets.sh "$base" | jq -e '. == []'
+  echo '{"first":{"generation":1,"canary_order":1},"second":{"generation":1}}' > hosts.json
+  : > plans
+  GITHUB_EVENT_NAME=push bash deploy/hosts.sh
+  test ! -s plans
   echo 'locals { size = 24 }' > terraform/hosts/second.tf
   git -c user.name=test -c user.email=test@example.invalid commit -qam update
-  echo '{"first":{"generation":1,"canary_order":1},"second":{"generation":1}}' > hosts.json
   bash deploy/changed-targets.sh "$base" | jq -e '. == ["second"]'
   : > plans
   GITHUB_EVENT_NAME=push bash deploy/hosts.sh

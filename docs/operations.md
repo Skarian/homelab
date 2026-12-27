@@ -93,9 +93,9 @@ The connector provides the connection. The API job owns the tunnel itself.
    An unmarked existing CNAME must already point to the pinned tunnel.
    Keep the pin for a legacy name. New installations can leave the map empty.
 2. Set the repository variable `LAB_TUNNELS=plan`. Dispatch **Deploy** on main
-   with the usual settings to check all declarations. This switch is
-   independent of `LAB_ENABLED`. If host deployment is already enabled, a
-   normal dispatch will reconcile hosts too. Check the plan before enabling
+   with `tunnels_only` to check all declarations without touching hosts,
+   enrollment or backups. This switch is independent of `LAB_ENABLED`.
+   Check the plan before enabling
    writes with `LAB_TUNNELS=true`. Pushes and normal dispatches then apply
    all declarations. Disabled or plan-only live tests use the legacy
    connector. There is no fallback after managed reconciliation fails.
@@ -106,7 +106,9 @@ The connector provides the connection. The API job owns the tunnel itself.
    matching, marked CNAMEs after updating ingress. To retire all routes,
    leave only the 404 entry. Removing the entire key relinquishes control
    and does not delete a tunnel. The presence of a tunnel elsewhere in the
-   account never opts it in.
+   account never opts it in. Repeating `tunnels_only` proves convergence.
+   A route-only push skips hosts with a verified baseline. Bundling a
+   route change with a VM edit preserves the host scope of that edit.
 
 `home` and `backup` use private Tailscale addresses and Serve. The enrollment
 Worker uses a custom domain. Interactive staging uses a private Tailscale
