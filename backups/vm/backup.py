@@ -2,6 +2,7 @@
 """Run one serialized backup pass on a Proxmox VE host."""
 
 import fcntl
+from contextlib import redirect_stdout
 from http.client import HTTPSConnection
 import json
 import os
@@ -75,7 +76,8 @@ def backup(node, storage, namespace, repo, fingerprint, vmid):
     require(not config.get("lock"), f"VM {vmid} is busy")
     expected = disks(config)
     before = points()
-    subprocess.run(["vzdump", str(vmid), "--storage", storage, "--mode", "snapshot", "--remove", "0"], check=True)
+    subprocess.run(["vzdump", str(vmid), "--storage", storage, "--mode", "snapshot", "--remove", "0"],
+                   stdout=sys.stdout, check=True)
     after = points()
     added = after.keys() - before.keys()
     require(len(added) == 1, f"Expected one completed backup for VM {vmid}")
@@ -88,6 +90,38 @@ def backup(node, storage, namespace, repo, fingerprint, vmid):
     check_files(entries, expected)
     require(get(path)["digest"] == config["digest"], f"VM {vmid} changed during backup")
     print(f"Confirmed encrypted configuration and {len(expected)} disk(s) in {snapshot}", flush=True)
+    return snapshot
+
+
+def retire(config, request):
+    """Capture the final quiescent point before a saved Terraform delete."""
+    vmid, name = request["vmid"], request["name"]
+    node = socket.gethostname().split(".")[0]
+    require(config["namespace"] == request["node"] == node, "Wrong retirement host")
+    require(type(vmid) is int and 100 <= vmid <= 999999999 and vmid not in (9001, 9002, 9003, 9101, 9102)
+            and vmid not in config.get("platform", []), "Reserved VM")
+    require(name and name not in ("management", "backup"), "Invalid workload name")
+    path = f"/nodes/{node}/qemu/{vmid}"
+    current = get(path + "/config")
+    require(current.get("name") == name and not current.get("lock") and not current.get("template")
+            and not current.get("protection") and
+            not {"homelab-platform", "homelab-restore"}.intersection(current.get("tags", "").split(";")),
+            "Retirement identity or protection changed")
+    disks(current)
+    require(all(s["name"] == "current" for s in get(path + "/snapshot")),
+            "Resolve local snapshots before retirement")
+    storage = config["storage"]
+    repo, fingerprint = repository(storage, node, config["recovery_fingerprint"])
+    # Confirm access before stopping a writer. Do not hard-stop on a timeout.
+    get(f"/nodes/{node}/storage/{storage}/content", "--vmid", str(vmid))
+    status = lambda: get(path + "/status/current")["status"]
+    if status() == "running":
+        subprocess.run(["qm", "shutdown", str(vmid), "--timeout", "180"], stdout=sys.stdout, check=True)
+    require(status() == "stopped" and get(path + "/config")["digest"] == current["digest"],
+            "VM is still running or its configuration changed")
+    point = backup("/nodes/" + node, storage, node, repo, fingerprint, vmid)
+    require(status() == "stopped", "VM restarted during retirement")
+    return point
 
 
 def workloads(node, platform):
@@ -98,11 +132,14 @@ def workloads(node, platform):
         if "homelab-platform" in vm.get("tags", "").split(";"):
             require(vm["vmid"] in platform, "Unrecognized platform VM")
             continue
+        if vm.get("tags") == "homelab-restore" and vm.get("name") == f"restore-{vm['vmid']}" and vm["status"] == "stopped":
+            # Forensic copies are neither production workloads nor replacement writers.
+            continue
         guests.add(vm["vmid"])
     return guests
 
 
-def run(storage, namespace, recovery_fingerprint, platform):
+def run(storage, namespace, recovery_fingerprint, platform, points):
     node = "/nodes/" + socket.gethostname().split(".")[0]
     repo, fingerprint = repository(storage, namespace, recovery_fingerprint)
     guests = workloads(node, platform)
@@ -112,7 +149,7 @@ def run(storage, namespace, recovery_fingerprint, platform):
     failures = []
     for vmid in sorted(guests):
         try:
-            backup(node, storage, namespace, repo, fingerprint, vmid)
+            points.append(backup(node, storage, namespace, repo, fingerprint, vmid))
         except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError) as exc:
             print(f"VM {vmid} backup failed. {exc}", file=sys.stderr)
             failures.append(vmid)
@@ -135,16 +172,27 @@ def report(config, result):
 
 def main(config):
     result = "failed"
+    points = []
     try:
-        completed = run(config["storage"], config["namespace"], config["recovery_fingerprint"], config.get("platform", []))
+        completed = run(config["storage"], config["namespace"], config["recovery_fingerprint"],
+                        config.get("platform", []), points)
         result = "success" if completed else None
     finally:
         if result and "report" in config:
-            report(config["report"], result)
+            report(config["report"], json.dumps({"result": result, "points": points}))
 
 
 if __name__ == "__main__":
     with open("/run/homelab-vm-backup.lock", "w") as lock:
         # Wait for any in-progress credential handoff. The timer unit bounds the wait.
         fcntl.flock(lock, fcntl.LOCK_EX)
-        main(json.loads(Path("/etc/homelab/vm-backup.json").read_text()))
+        config = json.loads(Path("/etc/homelab/vm-backup.json").read_text())
+        if sys.argv[1:] == ["--retire"]:
+            # Only return the confirmed snapshot to the trusted caller.
+            with redirect_stdout(sys.stderr):
+                point = retire(config, json.load(sys.stdin))
+            print(json.dumps({"snapshot": point}))
+        elif len(sys.argv) == 1:
+            main(config)
+        else:
+            sys.exit("Unknown backup operation")

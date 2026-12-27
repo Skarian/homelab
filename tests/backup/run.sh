@@ -60,7 +60,9 @@ phase() {
 cleanup() {
   local status=$?
   if [[ $tunnel ]]; then ssh -F "$HOMELAB_SSH_CONFIG" -S "$tunnel" -O exit pve1 || true; fi
-  if [[ $server ]]; then docker stop "$server" >/dev/null || true; fi
+  # docker stop can return while the background docker run --rm still
+  # holds the fixture volume. Reap it before releasing that volume.
+  if [[ $server ]] && docker stop "$server" >/dev/null; then wait "$pid" || true; fi
   if ! docker volume rm "$volume" >/dev/null && (( status == 0 )); then status=1; fi
   exit "$status"
 }

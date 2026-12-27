@@ -92,7 +92,7 @@ if [[ ${GITHUB_EVENT_NAME:-} == push ]] &&
    bash deploy/changed-targets.sh "${PUSH_BASE:-}" >/dev/null &&
    previous=$(curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" | jq -er '.worker_commit') &&
    bash deploy/changed-targets.sh "$previous" >/dev/null; then
-  progress "Keeping enrollment Worker at $previous for VM-only changes"
+  progress "Keeping enrollment Worker at $previous for VM or tunnel changes"
 else
   publish_enrollment
 fi

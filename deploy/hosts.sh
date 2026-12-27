@@ -94,13 +94,17 @@ deploy_node() (
     cp "$tf/hosts/$node.tf" "$TF_DIR/host.tf"
     tf=$TF_DIR
   fi
-  progress "Configuring DNS for $node.$domain"
   printf '[proxmox]\n%s ansible_host=%s\n' "$node" "$node" > "$work/inventory.ini"
-  publish_address "$node.$domain" "$address"
+  if [[ -z ${WORKLOAD_ONLY:-} ]]; then
+    progress "Configuring DNS for $node.$domain"
+    publish_address "$node.$domain" "$address"
+  fi
   if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
     printf '%s %s\n' "$address" "$node.$domain" | sudo tee -a /etc/hosts >/dev/null
   fi
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
+  HOMELAB_GENERATION=$(jq -er --arg h "$node" '.hosts[$h].generation' "$records")
+  export HOMELAB_GENERATION
   export PVE_CA_FILE=$work/pve-ca.pem TF_VAR_pve_endpoint=https://$node.$domain:8006/ TF_VAR_node_name=$node
   status=0
   "$repo/deploy/node.sh" || status=$?
@@ -135,10 +139,10 @@ deploy_node() (
     ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" \
       ansible-playbook -i "$HOMELAB_INVENTORY" "$repo/proxmox/health/configure.yml"
   fi
-  if (( multiple )); then
+  if (( verify_vms )); then
     progress "Rechecking access after deployment on $node"
     check_access "$node" "$address" "$work"
-    progress "Verifying managed VMs on $node before continuing rollout"
+    progress "Verifying managed VMs on $node"
     bash "$repo/deploy/verify-vms.sh" "$tf" "$node"
   fi
   backups=false
@@ -148,12 +152,13 @@ deploy_node() (
       jq -er --slurpfile platform "$work/platform.json" '
         ($platform[0] | [.[]]) as $reserved |
         [.[] | select((.template // 0) == 0) |
+          select((.tags == "homelab-restore" and .name == "restore-\(.vmid)" and .status == "stopped") | not) |
           select(.vmid as $id | ($reserved | index($id)) == null)] | length')
     if (( workload_count )); then backups='"vm"'; fi
   fi
   progress "Recording verified deployment on $node"
   enroll "verified/$node" -X POST --data "{\"commit\":\"$commit\",\"backups\":$backups}" > /dev/null
-  if [[ -z ${TEST_HOST:-} ]]; then
+  if [[ -z ${TEST_HOST:-}${WORKLOAD_ONLY:-} ]]; then
     set +e
     (
       set -e
@@ -193,36 +198,96 @@ while read -r name <&3; do
     echo "$name" >> "$work/skipped"
   fi
 done 3< "$work/desired.tsv"
-jq -r --slurpfile desired "$desired" --rawfile skipped "$work/skipped" -f "$repo/deploy/order-hosts.jq" \
+jq -r --slurpfile desired "$desired" --rawfile skipped "$work/skipped" --rawfile scoped "$work/scoped" -f "$repo/deploy/order-hosts.jq" \
   "$work/records.json" > "$work/hosts.tsv"
 if [[ ! -s $work/hosts.tsv ]]; then log_event "No enrolled targets need deployment"; exit 0; fi
 
 multiple=$(( $(wc -l < "$work/hosts.tsv") > 1 ))
-if (( multiple )); then
-  [[ -z ${TEST_HOST:-} ]] || { echo "A live trial uses a single host workspace" >&2; exit 1; }
-  log_event "Rollout order: $(cut -f1 "$work/hosts.tsv" | paste -sd ' ')"
+if (( multiple )) && [[ -n ${TEST_HOST:-} ]]; then echo "A live trial uses a single host workspace" >&2; exit 1; fi
+verify_vms=$multiple
+if (( ! multiple )) && [[ -z ${TEST_HOST:-} ]]; then
+  read -r only _ < "$work/hosts.tsv"
+  # The first VM can arrive with the enrollment. Verify it before marking
+  # this node ready even when there are no further hosts in the rollout.
+  if [[ -f $tf/hosts/$only.tf ]] && jq -e --arg n "$only" '.hosts[$n].state == "joined"' "$work/records.json" >/dev/null; then
+    verify_vms=1
+  fi
 fi
-(
-  trap 'if (( $? )); then log_event "Access check failed for $name. All selected hosts remain untouched."; fi' EXIT
-  while read -r name address <&3; do
-    dir=$work/nodes/$name
-    if [[ -n ${TEST_HOST:-} ]]; then dir=$work; fi
-    prepare_access "$name" "$address" "$dir"
-    if (( multiple )); then
-      progress "Checking access to $name before rollout"
-      check_access "$name" "$address" "$dir"
-      HOMELAB_SSH_CONFIG=$dir/ssh_config HOMELAB_NODE=$name HOMELAB_WORKDIR=$dir \
-        bash "$repo/deploy/verify-vms.sh" --before "$name"
-    fi
-    if [[ -n ${RECOVERY_HASHES:-} ]]; then
-      expected=$(jq -er --arg node "$name" '.[$node].hash' "$RECOVERY_HASHES" | sha256sum)
-      installed=$(ssh -n -F "$dir/ssh_config" -o BatchMode=yes "$name" 'getent shadow root | cut -d: -f2 | sha256sum')
-      [[ $installed == "$expected" ]] || { echo "Emergency login mismatch on $name" >&2; exit 1; }
-    fi
-  done 3< "$work/hosts.tsv"
-)
+
+preflight() {
+  local name=$1 address=$2 dir=$work/nodes/$1 expected installed
+  if [[ -n ${TEST_HOST:-} ]]; then dir=$work; fi
+  prepare_access "$name" "$address" "$dir"
+  if (( verify_vms )); then
+    progress "Checking access to $name before rollout"
+    check_access "$name" "$address" "$dir"
+    HOMELAB_SSH_CONFIG=$dir/ssh_config HOMELAB_NODE=$name HOMELAB_WORKDIR=$dir \
+      bash "$repo/deploy/verify-vms.sh" --before "$name"
+  fi
+  if [[ -n ${RECOVERY_HASHES:-} ]]; then
+    expected=$(jq -er --arg node "$name" '.[$node].hash' "$RECOVERY_HASHES" | sha256sum)
+    installed=$(ssh -n -F "$dir/ssh_config" -o BatchMode=yes "$name" 'getent shadow root | cut -d: -f2 | sha256sum')
+    [[ $installed == "$expected" ]] || { echo "Emergency login mismatch on $name" >&2; exit 1; }
+  fi
+}
+
+record_result() {
+  local name=$1 status=$2
+  if (( status )); then
+    failed=$status
+    if [[ -z ${TEST_HOST:-} ]]; then cp "$work/nodes/$name/stage" "$work/stage"; fi
+  fi
+  echo "- $name at ${commit:0:12} exited $status" >> "$report"
+}
 
 failed=0
+# Independent only when every selected host has a verified baseline and
+# its entire outstanding diff consists of native, host-local VM roots.
+if (( multiple )) && [[ -s $work/scoped ]] &&
+    awk -F '\t' 'NR==FNR {seen[$1]=1; next} !($1 in seen) {exit 1}' "$work/scoped" "$work/hosts.tsv"; then
+  log_event "Applying independent VM changes concurrently, one plan per host"
+  declare -A jobs
+  while read -r name address <&3; do
+    mkdir -p "$work/nodes/$name"
+    (
+      set -e
+      export HOMELAB_WORKDIR=$work/nodes/$name
+      export GITHUB_STEP_SUMMARY=$HOMELAB_WORKDIR/summary
+      : > "$GITHUB_STEP_SUMMARY"
+      progress "Preparing independent VM changes on $name"
+      preflight "$name" "$address"
+      deploy_node "$name" "$address"
+    ) 3<&- &
+    jobs[$name]=$!
+  done 3< "$work/hosts.tsv"
+  while read -r name _ <&3; do
+    status=0
+    wait "${jobs[$name]}" || status=$?
+    cat "$work/nodes/$name/summary" >> "$report"
+    record_result "$name" "$status"
+  done 3< "$work/hosts.tsv"
+  if (( ! failed )); then progress "Verified all selected targets"; fi
+  exit "$failed"
+fi
+
+(
+  trap 'if (( $? )); then log_event "Access check failed for $name. All selected hosts remain untouched."; fi' EXIT
+  while read -r name address <&3; do preflight "$name" "$address"; done 3< "$work/hosts.tsv"
+)
+if (( multiple )); then
+  # Use the same live snapshots that protect against stops during bootstrap.
+  # Keep an existing explicit preference for compatibility with older inventories.
+  while read -r name address <&3; do
+    jq -r --arg name "$name" --arg address "$address" --slurpfile desired "$desired" '
+      [($desired[0][$name].canary_order // 1e16),
+       (if any(.[]; .vmid == 9101 or .vmid == 9102) then 1 else 0 end),
+       ([.[] | select(.status == "running")] | length), length, $name, $address] | @tsv' \
+      "$work/nodes/$name/before-vms.json" || exit 1
+  done 3< "$work/hosts.tsv" | LC_ALL=C sort -k1,1g -k2,2n -k3,3n -k4,4n -k5,5 | cut -f5- > "$work/ranked"
+  [[ $(wc -l < "$work/hosts.tsv") == "$(wc -l < "$work/ranked")" ]]
+  mv "$work/ranked" "$work/hosts.tsv"
+  log_event "Rollout order: $(cut -f1 "$work/hosts.tsv" | paste -sd ' ')"
+fi
 while read -r name address <&3; do
   if (( failed )); then
     log_event "Skipping $name after a failed deployment. No changes attempted."
@@ -232,11 +297,7 @@ while read -r name address <&3; do
   deploy_node "$name" "$address"
   status=$?
   set -e
-  if (( status )); then
-    failed=$status
-    if [[ -z ${TEST_HOST:-} ]]; then cp "$work/nodes/$name/stage" "$work/stage"; fi
-  fi
-  echo "- $name at ${commit:0:12} exited $status" >> "$report"
+  record_result "$name" "$status"
 done 3< "$work/hosts.tsv"
 if (( ! failed )); then progress "Verified all selected targets"; fi
 exit "$failed"

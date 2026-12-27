@@ -14,13 +14,29 @@ def withdrawal:
     .pool_id == "homelab-console" and .type == "vm" and (.vm_id | type) == "number" and
     .id == "homelab-console/vm/\(.vm_id)");
 
+# A direct removal of a workload is retired by node.sh before apply.
+# A replacement and a missing moved block must never look like retirement.
+def retirement($changes):
+  .mode == "managed" and .type == "proxmox_virtual_environment_vm" and
+  .provider_name == "registry.terraform.io/bpg/proxmox" and
+  (.address | startswith("proxmox_virtual_environment_vm.platform[") | not) and
+  .change.actions == ["delete"] and .change.after == null and
+  (.change.before as $vm | $vm |
+    (.node_name | type == "string" and length > 0) and (.name | type == "string" and length > 0) and
+    (.vm_id | type == "number" and . >= 100 and . <= 999999999 and . == floor) and
+    ([9001,9002,9003,9101,9102] | index($vm.vm_id) == null) and
+    .name != "management" and .name != "backup" and (.protection | not) and (.template | not) and
+    all(.tags[]?; . != "homelab-platform" and . != "homelab-restore") and
+    all($changes[] | select(.type == "proxmox_virtual_environment_vm" and (.change.actions | index("create")));
+        .change.after.name != $vm.name and .change.after.vm_id != $vm.vm_id));
+
 (.resource_changes // []) as $changes |
-([$changes[] | select(.change.actions | index("delete")) | select(withdrawal | not) | .address] -
-  ($allowed | split(" "))) as $deletes |
+[$changes[] | select(.change.actions | index("delete")) |
+  select(withdrawal or retirement($changes) | not) | .address] as $deletes |
 [$changes[] | select(.type == "proxmox_virtual_environment_vm" and .mode != "data")] as $vms |
 if any($vms[]; (.address | startswith("proxmox_virtual_environment_vm.platform[") | not) and
         (.change.after | .name == "management" or .name == "backup" or .vm_id == 9101 or .vm_id == 9102 or
-          any(.tags[]?; . == "homelab-platform" or . == "guest-management" or . == "guest-backup")))
+          any(.tags[]?; . == "homelab-platform" or . == "homelab-restore" or . == "guest-management" or . == "guest-backup")))
 then error("Platform VM identities are reserved")
 elif any($vms[]; (.change.after.pool_id | console_pool) and
        ((.address | startswith("proxmox_virtual_environment_vm.platform[")) or

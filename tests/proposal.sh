@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+review_modules=$PWD/deploy
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/terraform/hosts" "$work"/{deploy,config}
@@ -76,6 +77,14 @@ jq -e '
   (.hosts[1].resources[0].after | .clone[0].vm_id==9001 and .disk[0].size==20 and
     .initialization[0].datastore_id=="local-lvm")' both >/dev/null
 echo 'Checked shared changes against both host files'
+PYTHONPATH="$review_modules" python3 -B - <<'PY'
+import json
+from pathlib import Path
+from review import first_guest
+
+first_guest(json.loads(Path("both").read_text())["hosts"][1])
+print("The provider's first local clone can be declared before enrollment")
+PY
 
 # A host without a workload file can own infrastructure.
 rm terraform/hosts/{first,second}.tf

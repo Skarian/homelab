@@ -93,9 +93,9 @@ The connector provides the connection. The API job owns the tunnel itself.
    An unmarked existing CNAME must already point to the pinned tunnel.
    Keep the pin for a legacy name. New installations can leave the map empty.
 2. Set the repository variable `LAB_TUNNELS=plan`. Dispatch **Deploy** on main
-   with the usual settings to check all declarations. This switch is
-   independent of `LAB_ENABLED`. If host deployment is already enabled, a
-   normal dispatch will reconcile hosts too. Check the plan before enabling
+   with `tunnels_only` to check all declarations without touching hosts,
+   enrollment or backups. This switch is independent of `LAB_ENABLED`.
+   Check the plan before enabling
    writes with `LAB_TUNNELS=true`. Pushes and normal dispatches then apply
    all declarations. Disabled or plan-only live tests use the legacy
    connector. There is no fallback after managed reconciliation fails.
@@ -104,9 +104,15 @@ The connector provides the connection. The API job owns the tunnel itself.
    Each service owner runs its own connector. To withdraw a route, remove
    its hostname while keeping the tunnel declared. The job withdraws only
    matching, marked CNAMEs after updating ingress. To retire all routes,
-   leave only the 404 entry. Removing the entire key relinquishes control
-   and does not delete a tunnel. The presence of a tunnel elsewhere in the
-   account never opts it in.
+   leave only the 404 entry and deploy it. The PR check rejects removal
+   of a key with live hostnames. Deploy also checks the zone for orphaned
+   marked records in case a previous withdrawal failed. Restore the key
+   with the 404 entry and rerun before removing it in a second PR. That
+   last step relinquishes control and leaves the tunnel itself in place.
+   Remove any matching ID pin then too. Unrelated account tunnels stay
+   untouched. Repeat `tunnels_only` to confirm zero further writes.
+   A route-only push skips hosts with a verified baseline. Bundling a
+   route change with a VM edit preserves the host scope of that edit.
 
 `home` and `backup` use private Tailscale addresses and Serve. The enrollment
 Worker uses a custom domain. Interactive staging uses a private Tailscale
@@ -227,7 +233,7 @@ and deploy. Use a unique lowercase DNS label. This changes the Tailscale name
 and removes the managed CNAME. Allow for DNS caching. Use the permanent
 `node01.skaria.cloud` for Proxmox HTTPS, certificates and recovery records.
 The status page shows the requested alias alongside the ID.
-Reserve `enroll`, `home`, `management` and `backup` for enrollment, management and backups.
+Reserve `enroll`, `home`, `management`, `trial` and `backup` for platform access and tests.
 An address record must carry its full name as the Cloudflare comment before
 Deploy can update it. Review any existing record before marking it as managed.
 Aliases use `homelab-<node>` and must point at the permanent node name.
@@ -238,24 +244,63 @@ reinstall, retire the old device in Tailscale after confirming its identity.
 To retire a host, remove its alias and deploy while the host is still reachable.
 Removing the inventory entry alone leaves its DNS and Tailscale names behind.
 
-With multiple hosts, set `"canary_order": 1` on a low-impact first host in
-`hosts.json`. Give another host a higher number if it should lead a rollout
-that excludes the first. Only the lowest numbered target goes first. A
-single-target change skips this selection.
+When only `terraform/hosts/<node>.tf` files changed since each host’s verified
+deployment, one push can update multiple hosts concurrently. Each host has
+its own preflight, state lock, plan, capacity check, apply and verification.
+Failure on one leaves the others running. GitHub still reports failure for
+the run. Two VMs on one host share a plan and apply. Separate pushes queue
+in order to protect shared deployment state and recovery credentials.
 
-Deploy checks SSH and HTTPS on every selected host before a multi-host
-rollout and records VM power before bootstrap. An unexpected stop between
+A shared change, a full dispatch, a new enrollment or an uncertain previous
+deployment uses the conservative path. If two or more targets need this
+rollout, Deploy checks all their SSH and HTTPS endpoints and captures VM
+power before mutation. It automatically prefers hosts without the two
+platform machines, then fewer running VMs, fewer total VMs and finally
+host name. No canary declaration is required. Existing positive unique
+`canary_order` values still take precedence for shared rollouts. A missing
+explicitly designated first host stops that rollout. Remove old preferences
+to use automatic selection. A single target needs no selection.
+
+An unexpected stop between
 that check and the Terraform plan blocks rollout. After each apply, Deploy
 rechecks access and compares VM IDs, names and power states with the plan,
 including on a no-change retry. It pings enabled agents on running VMs.
 The summary flags stopped VMs as unverified. A VM already off at preflight
 stays off with `ignore_changes = [started]`. Check the Proxmox task log to
 distinguish a deliberate stop from an earlier crash. Application health
-stays inside the guest. A failed check leaves later hosts untouched. Fix the
+stays inside the guest. A failed shared check leaves later hosts untouched. Fix the
 first failure in the Actions summary and rerun Deploy.
 
 Adding another host does not move a VM. Superseded enrollment records stay
 available for recovery.
+
+### Delete a workload
+
+Remove the VM from its host Terraform file and review the deletion in Git.
+For a rename use a `moved` block. To hand off ownership without deleting data,
+use Terraform's `removed` block with `destroy = false`. A workload removal
+on a commissioned host with `LAB_VM_BACKUP=true` triggers a graceful shutdown
+and a fresh encrypted backup. Deploy records the namespace and point in
+[private history](../backups/vm/README.md#agent-recovery) before applying
+the saved plan. The PR sizing check has no live Terraform backend and cannot
+authorize a deletion. A VM already removed from the host has no live disk to
+capture. Keep the old VM online or stopped until Deploy retires it.
+
+All removals in a host plan need a confirmed encrypted point first.
+Unresolved snapshots, detached disks, incomplete coverage, protection, a
+wrong host or VM, and failed backup or history writes stop the delete.
+A stopped VM may stay stopped after a failure. Check its status before
+retrying. A `prepared` history entry confirms the backup only. `deleted`
+means the apply succeeded. On interruption or `unconfirmed` inspect Proxmox
+and Terraform before retrying. The final backup uses normal PBS retention.
+
+This applies only to direct workload deletes. Replacements, recreating
+the same name or ID during a removal, template and platform deletes, disk
+shrink, detach and moves still stop. Other destructive resource changes
+stop too, except withdrawing a known guest console membership. Removing
+a host inventory entry does not delete its VMs.
+
+### Capacity and VM changes
 
 Before applying a VM create or update, Deploy checks the saved Terraform plan
 against the host's current Proxmox API. Reserve 2 GiB of RAM for Proxmox, at
@@ -281,8 +326,8 @@ With `LAB_ENABLED=true`, a separate workflow on `main` checks same-repository
 proposals. It reads the deployed state and queries the verified Tailscale host
 with `pvesh get` over pinned SSH. It never runs pull request code. A missing
 state file, stale base commit, changed generation or offline target at review
-time blocks that review. Enroll and verify an empty host before adding workloads. Refresh
-the PR against main if the base has moved.
+time blocks that review for existing hosts. Refresh the PR against main
+if the base has moved.
 
 Once enabled, wait for **Live capacity** on VM changes. Other PRs can skip
 this workflow. Avoid requiring a path-filtered check for every PR. Exact
@@ -293,6 +338,33 @@ and gives no credit for pending deletes. For a first clone it reserves
 plan and fresh measurements remain authoritative, including on a manual
 reconciliation. The PR supplies its own resource requests. Approval reflects
 the measurements and base at review time only, and reserves no capacity.
+
+### First VM on enrollment
+
+To avoid a second PR, add the generation-one host and its
+`terraform/hosts/<name>.tf` together. Use one ordinary VM from a pinned
+local template, `local-lvm` for all its storage, `vmbr0` for networking
+and no passthrough. Use an owner public key and enable the guest agent.
+For the physical pilot use a disposable guest. The backup service may
+still need commissioning.
+
+With live capacity checks enabled, the trusted workflow verifies that
+the name is new to main, absent from the enrollment ledger and has no
+state or lock under its R2 prefix. The status explicitly says hardware
+measurements are deferred. An existing offline host, missing state for
+a known host or a replacement cannot take this path. When the lab is
+disabled, only the ordinary offline checks run.
+
+After the machine joins, Deploy checks the actual [resource limits](resource-policy.md)
+before preparing the template and again before applying. Insufficient
+capacity stops VM creation. If this happens before any VM was created,
+remove the first guest declaration, let Deploy verify the empty node, then
+resubmit a smaller request against live capacity. No reinstall is needed.
+Before confirming enrollment, Deploy checks the VM's
+identity and power and pings its enabled agent. For spare storage, custom
+networks or hardware assignment, start empty and add the VM after discovery.
+
+### Selecting the installation target
 
 - Keep enrolled names in Git and add exactly one new name at a time. The next new
   machine confirmed at the console claims that name. The installer reports its NIC MACs;

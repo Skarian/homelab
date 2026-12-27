@@ -11,7 +11,9 @@ guest keeps its allocation.
 A same-repository pull request supplies a limited Terraform proposal, with
 no live credentials. The trusted capacity workflow compares it to private
 Terraform state and live `pvesh` reads over pinned SSH. That is an early
-estimate. Deploy checks the saved plan against fresh Proxmox HTTPS API
+estimate. For a [first guest on a new host](operations.md#first-vm-on-enrollment)
+there is no hardware to measure yet. The live review marks the check deferred
+until the node joins. Deploy checks the saved plan against fresh Proxmox HTTPS API
 responses with its temporary token under the deploy lock. It checks again
 after preparing images. No CPU, RAM, or drive-size inventory needs maintaining
 in Git. PDM can help find the host. The node supplies the authoritative

@@ -76,6 +76,17 @@ TF
   node qm create 9197 --name verify-test --onboot 0 --memory 128 --scsi0 local-lvm:1
   node bash -se < "$repo/tests/backup/timer.sh" |
     grep -F 'Confirmed encrypted configuration and 1 disk(s) in vm/9197/'
+  # Run the very same pinned-SSH capture used by a reviewed Terraform removal.
+  # The disposable guest is still present and stopped until capture succeeds.
+  HOMELAB_SSH_CONFIG="$PWD/nodes/pve1/ssh_config" python3 -B - <<'PY'
+import retire
+point = retire.capture({"node": "pve1", "name": "verify-test", "vmid": 9197})
+assert point.startswith("vm/9197/")
+print("Verified an encrypted final retirement point through the commissioned writer")
+PY
+  node qm status 9197 | grep -Fx 'status: stopped'
+  node pvesh get /nodes/pve1/storage/homelab-pbs/content --vmid 9197 --output-format json |
+    jq -e '[.[] | select(.format == "pbs-vm" and .encrypted)] | length == 2'
   node qm destroy 9197
   dashboard backup 'sudo proxmox-backup-manager verify-job list --output-format json' |
     jq -e 'any(.[]; .id == "homelab" and ."outdated-after" == 21)'

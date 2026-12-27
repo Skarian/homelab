@@ -1,0 +1,111 @@
+"""A failed or ambiguous backup never authorizes a Terraform delete."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "deploy"), str(ROOT / "backups/vm")]
+import backup
+import retire
+
+POINT = "vm/302/2026-12-23T02:32:41Z"
+VM = {"name": "delphi", "node_name": "first", "vm_id": 302}
+REQUEST = {"name": "delphi", "node": "first", "vmid": 302}
+REMOVAL = {"mode": "managed", "type": "proxmox_virtual_environment_vm",
+           "change": {"actions": ["delete"], "before": VM, "after": None}}
+PLAN = {"resource_changes": [REMOVAL]}
+ENV = {"LAB_VM_BACKUP": "true", "GITHUB_REF": "refs/heads/main", "HOMELAB_NODE": "first",
+       "HOMELAB_GENERATION": "1", "DOMAIN": "lab.test", "DEPLOY_TOKEN": "only-on-runner",
+       "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "456"}
+HOST = {"hosts": {"first": {"name": "first", "state": "verified", "generation": 1,
+                            "backup": {"kind": "vm", "writerReady": True}}}}
+CONFIG = {"namespace": "first", "storage": "homelab-pbs", "recovery_fingerprint": "key"}
+LIVE = {"name": "delphi", "digest": "same", "scsi0": "homelab:vm-302-disk-0,size=20G"}
+
+
+class Retirement(unittest.TestCase):
+    @patch("backup.socket.gethostname", return_value="first.lab.test")
+    @patch("backup.get")
+    @patch("backup.repository", return_value=({}, "key"))
+    @patch("backup.backup", return_value=POINT)
+    @patch("backup.subprocess.run")
+    def test_graceful_stop_then_covered_point(self, run, capture, repository, get, hostname):
+        get.side_effect = [LIVE, [{"name": "current"}], [], {"status": "running"}, {"status": "stopped"},
+                           LIVE, {"status": "stopped"}]
+        self.assertEqual(backup.retire(CONFIG, REQUEST), POINT)
+        self.assertEqual(run.call_args.args[0], ["qm", "shutdown", "302", "--timeout", "180"])
+        capture.assert_called_once_with("/nodes/first", "homelab-pbs", "first", {}, "key", 302)
+        get.side_effect = [LIVE, [], [], {"status": "running"}, {"status": "running"}]
+        with self.assertRaisesRegex(RuntimeError, "still running"):
+            backup.retire(CONFIG, REQUEST)
+        capture.assert_called_once()
+
+    @patch("backup.socket.gethostname", return_value="first")
+    @patch("backup.get")
+    @patch("backup.subprocess.run")
+    def test_identity_protection_and_coverage_precede_shutdown(self, run, get, hostname):
+        for changes in [{"name": "other"}, {"template": 1}, {"lock": "backup"}, {"protection": 1},
+                        {"tags": "foo;homelab-platform"}, {"scsi0": "homelab:disk,backup=0"}]:
+            get.return_value = {**LIVE, **changes}
+            with self.assertRaises(RuntimeError):
+                backup.retire(CONFIG, REQUEST)
+        get.side_effect = [LIVE, [{"name": "before-upgrade"}]]
+        with self.assertRaisesRegex(RuntimeError, "local snapshots"):
+            backup.retire(CONFIG, REQUEST)
+        for changes in [{"vmid": 9101}, {"node": "other"}, {"vmid": 9002}]:
+            with self.assertRaises(RuntimeError):
+                backup.retire(CONFIG, {**REQUEST, **changes})
+        run.assert_not_called()
+
+    def test_not_a_replacement_or_wrong_target(self):
+        self.assertEqual(retire.targets(PLAN, "first"), [REQUEST])
+        for change in [{**REMOVAL["change"], "actions": ["delete", "create"]},
+                       {**REMOVAL["change"], "before": {**VM, "node_name": "second"}}]:
+            with self.assertRaises(ValueError):
+                retire.targets({"resource_changes": [{**REMOVAL, "change": change}]}, "first")
+
+    @patch.dict(os.environ, ENV, clear=True)
+    @patch.object(Path, "read_text", return_value=json.dumps(PLAN))
+    @patch("retire.enrollment")
+    @patch("retire.capture", return_value=POINT)
+    @patch("retire.subprocess.run")
+    def test_saved_plan_and_separate_history(self, tf, capture, api, read):
+        api.return_value = HOST
+        retire.apply(Path("plan"))
+        capture.assert_called_once_with(REQUEST)
+        self.assertEqual(tf.call_args.args[0], ["terraform", "apply", "-input=false", "-no-color", "plan"])
+        self.assertEqual([c.args[3]["result"] for c in api.call_args_list[1:]], ["prepared", "deleted"])
+        tf.side_effect = subprocess.CalledProcessError(1, "terraform")
+        with self.assertRaises(subprocess.CalledProcessError):
+            retire.apply(Path("plan"))
+        self.assertEqual(api.call_args.args[3]["result"], "unconfirmed")
+
+    @patch.dict(os.environ, ENV, clear=True)
+    @patch.object(Path, "read_text", return_value=json.dumps(PLAN))
+    @patch("retire.enrollment")
+    @patch("retire.capture", return_value=POINT)
+    @patch("retire.subprocess.run")
+    def test_no_delete_after_backup_or_recording_failure(self, tf, capture, api, read):
+        for backup_status in ({"kind": "vm"}, {"kind": "vm", "writerReady": False}):
+            api.return_value = {"hosts": {"first": {**HOST["hosts"]["first"], "backup": backup_status}}}
+            with self.assertRaises(ValueError):
+                retire.apply(Path("plan"))
+        capture.assert_not_called()
+        api.side_effect = [HOST, RuntimeError("offline")]
+        with self.assertRaises(RuntimeError):
+            retire.apply(Path("plan"))
+        api.side_effect = [HOST]
+        capture.side_effect = RuntimeError("backup missing")
+        with self.assertRaises(RuntimeError):
+            retire.apply(Path("plan"))
+        with patch.dict(os.environ, LAB_VM_BACKUP="false"), self.assertRaises(ValueError):
+            retire.apply(Path("plan"))
+        tf.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -103,6 +103,8 @@ guest 'grep -Fx saved marker'
 proxbase stop trial
 
 # Also prove that the same point can boot under a new VMID on a different store.
+saved_net=$(node qm config 302 | sed -n 's/^net0: //p')
+[[ $saved_net =~ ^virtio=[0-9A-Fa-f:]+,bridge=vmbr8(,|$) ]]
 (
   pve_token "$HOMELAB_NODE"
   export SSL_CERT_FILE=$work/ca-bundle.pem
@@ -113,13 +115,32 @@ node 'test ! -e /etc/pve/qemu-server/302.conf'
 selected=$(cat "$work/selected")
 [[ $selected =~ ^trial-first:backup/vm/302/[0-9TZ:-]+$ ]]
 node pvesm set local --content images,iso,vztmpl,backup,snippets
-node qmrestore "$selected" 402 --storage local
-node bash -se <<'PVE'
-  test "$(qm status 402)" = 'status: stopped'
-  qm set 402 --onboot 0
-  qm config 402 | grep -E '^net0: .*bridge=vmbr8(,|$)'
-  pvesm remove trial-first
-PVE
+node pvesm remove trial-first
+# Use the identical bundle, credential handoff, temporary registration and
+# isolated restore as the trusted action. No production vault or Worker.
+PYTHONPATH="$repo/deploy" python3 -B - "$work" "$server" <<'PY'
+import base64, os, secrets, subprocess, sys
+from pathlib import Path
+from restore import deliver
+work = Path(sys.argv[1])
+def fixture(name):
+    return subprocess.check_output(["docker", "exec", sys.argv[2], "cat", "/tmp/" + name], text=True).strip()
+job = {"id": secrets.token_hex(16), "source": "first", "destination": "pve1", "target": 402,
+       "storage": "local", "snapshot": (work / "selected").read_text().strip().split(":backup/")[1]}
+access = {"server": "127.0.0.1", "fingerprint": fixture("fingerprint"), "token": fixture("first"),
+          "key": base64.b64encode((work / "recovery-key").read_bytes()).decode()}
+deliver(["ssh", "-T", "-F", os.environ["HOMELAB_SSH_CONFIG"], "pve1"], job, access)
+PY
+# The stock PVE image has pvesh. Parse its JSON on the runner with jq.
+node qm status 402 | grep -Fx 'status: stopped'
+node pvesh get /nodes/pve1/qemu/402/config --output-format json |
+  jq -e '.name == "restore-402" and (.onboot // 0) == 0 and .tags == "homelab-restore" and
+    all(keys[]; test("^(net|hostpci|usb|virtiofs|parallel)[0-9]+$") | not)'
+node pvesh get /storage --output-format json | jq -e 'all(.[]; .storage | startswith("recover-") | not)'
+node 'for file in /etc/pve/priv/storage/recover-*; do test ! -e "$file" || exit 1; done'
+echo 'Verified agent recovery has no NIC, startup or temporary credentials'
+# Only the test harness promotes the copy onto its empty, isolated bridge.
+node qm set 402 --net0 "$saved_net" --name delphi --tags guest-delphi
 boot 402
 guest 'sha256sum -c - && grep -Fx saved marker' < "$work/saved"
 attach second

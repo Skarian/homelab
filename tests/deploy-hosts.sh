@@ -110,6 +110,14 @@ if [[ -n ${sample_vm:-} && $HOMELAB_NODE == first ]]; then
 else echo '{"resource_changes":[]}' > "$HOMELAB_WORKDIR/plan.json"; fi
 [[ $# == 0 && ! -v TF_VAR_guests && ! -v RCLONE_DRIVE_CONFIG ]] || exit 1
 echo "$TF_CLI_ARGS_init" >> "$tmp/plans"
+if [[ -n ${barrier:-} ]]; then
+  [[ $WORKLOAD_ONLY == 1 ]] || exit 2
+  touch "$tmp/in-flight-$HOMELAB_NODE"
+  until [[ -e $tmp/in-flight-first && -e $tmp/in-flight-second ]]; do
+    if (( SECONDS > 12 )); then echo "VM jobs did not overlap" >&2; exit 3; fi
+    sleep 0.1
+  done
+fi
 if [[ -f $tmp/terraform/hosts/$HOMELAB_NODE.tf ]]; then
   cmp "$tmp/terraform/hosts/$HOMELAB_NODE.tf" "$TF_DIR/host.tf" || exit 1
   [[ -f $TF_DIR/.terraform.lock.hcl && -f $TF_DIR/backend.tf && ! -d $TF_DIR/hosts ]] || exit 1
@@ -134,7 +142,7 @@ chmod +x deploy/node.sh
 )
 echo '{"first":{"name":"first","generation":1},"second":{"name":"second","generation":1}}' > records.json.in
 echo '{"first":{"generation":1,"canary_order":1},"second":{"generation":1}}' > hosts.json
-for invalid in 'del(.first.canary_order)' '.first.canary_order=0' '.second.canary_order=1' '.first.canary_order="first"'; do
+for invalid in '.first.canary_order=0' '.second.canary_order=1' '.first.canary_order="first"'; do
   jq "$invalid" hosts.json > invalid.json
   if HOSTS_FILE=$tmp/invalid.json bash deploy/hosts.sh; then exit 1; fi
 done
@@ -145,6 +153,26 @@ echo '{"first":{"hash":"installed"},"second":{"hash":"changed"}}' > check-login.
 if RECOVERY_HASHES=$tmp/check-login.json bash deploy/hosts.sh 2>refusal; then exit 1; fi
 grep -F 'Emergency login mismatch on second' refusal
 test ! -s plans
+(
+  # A predeclared first guest has no other host to protect with a canary,
+  # but still needs a working agent before enrollment is marked verified.
+  jq 'del(.second)' hosts.json > first-only.json
+  mkdir -p terraform/hosts
+  touch terraform/hosts/first.tf terraform/{backend.tf,.terraform.lock.hcl}
+  export HOSTS_FILE=$tmp/first-only.json success=true
+  : > verified
+  if sample_vm=broken-agent bash deploy/hosts.sh 2>refusal; then exit 1; fi
+  grep -F 'VM 321 guest agent did not respond' refusal
+  test ! -s verified
+  sample_vm=new bash deploy/hosts.sh
+  grep -F '/verified/first' verified
+  grep -F 'qm guest cmd 321 ping' ssh.log
+  rm terraform/hosts/first.tf
+  : > verified
+  : > plans
+  : > native
+  : > dns
+)
 (
   cp records.json.in saved.json
   jq '.second.backup={lastSuccess:"legacy"}' saved.json > records.json.in
@@ -253,9 +281,16 @@ grep -q '/verified/second' verified
   jq 'del(.first.canary_order) | .third.canary_order=1' three.json > canary.json
   mv plans before
   if HOSTS_FILE=$tmp/canary.json bash deploy/hosts.sh; then exit 1; fi
-  test "$(cut -f1 hosts.tsv | paste -sd ' ')" = 'third first second'
+  test "$(cut -f1 hosts.tsv | paste -sd ' ')" = 'third second first'
   test "$(wc -l < plans)" = 1
   grep -F 'production/third/' plans
+  # No canary setting is needed. Pick the host with no running VMs
+  # ahead of the busier first node and the platform node.
+  jq 'del(.first.canary_order)' three.json > auto.json
+  : > plans
+  HOSTS_FILE=$tmp/auto.json success=true bash deploy/hosts.sh
+  test "$(cut -f1 hosts.tsv | paste -sd ' ')" = 'second first third'
+  test "$(wc -l < plans)" = 3
   mv before plans
   mv original.json records.json.in
 )
@@ -300,7 +335,7 @@ grep -F 'dns_records/ours -X DELETE' dns
 : > ssh.log
 aliases='[]' bash deploy/hosts.sh
 tail -1 ssh.log | grep -F 'second tailscale set --hostname=second'
-for bad in second 'bad.name' 'bad-' '' home backup enroll; do
+for bad in second 'bad.name' 'bad-' '' home backup enroll trial; do
   jq -n --arg a "$bad" '{second:{generation:1,alias:$a}}' > hosts.json
   if bash deploy/hosts.sh; then exit 1; fi
 done
@@ -321,9 +356,16 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
   git add README.md
   git -c user.name=test -c user.email=test@example.invalid commit -qm docs
   if bash deploy/changed-targets.sh "$base"; then exit 1; fi
+  echo '{}' > config/tunnels.json
+  git add config/tunnels.json
+  git -c user.name=test -c user.email=test@example.invalid commit -qm tunnel
+  bash deploy/changed-targets.sh "$base" | jq -e '. == []'
+  echo '{"first":{"generation":1,"canary_order":1},"second":{"generation":1}}' > hosts.json
+  : > plans
+  GITHUB_EVENT_NAME=push bash deploy/hosts.sh
+  test ! -s plans
   echo 'locals { size = 24 }' > terraform/hosts/second.tf
   git -c user.name=test -c user.email=test@example.invalid commit -qam update
-  echo '{"first":{"generation":1,"canary_order":1},"second":{"generation":1}}' > hosts.json
   bash deploy/changed-targets.sh "$base" | jq -e '. == ["second"]'
   : > plans
   GITHUB_EVENT_NAME=push bash deploy/hosts.sh
@@ -339,9 +381,11 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
     jq '.third=.second' hosts.json > subset.json
     export HOSTS_FILE=$tmp/subset.json GITHUB_EVENT_NAME=push
     : > plans
-    if bash deploy/hosts.sh 2>refusal; then exit 1; fi
-    grep -F 'No named canary' refusal
-    test ! -s plans
+    success=true bash deploy/hosts.sh
+    head -1 plans | grep -F 'production/second/'
+    tail -1 plans | grep -F 'production/third/'
+    test "$(wc -l < plans)" = 2
+    : > plans
     jq '.third.canary_order=2' subset.json > alternate.json
     HOSTS_FILE=$tmp/alternate.json success=true bash deploy/hosts.sh
     head -1 plans | grep -F 'production/third/'
@@ -376,6 +420,29 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
     test "$(cat native)" = first
     test "$(cat scope)" = 1
     test "$(wc -l < plans)" = 1
+    cp verified.json records.json.in
+    : > plans
+    : > verified
+    : > dns
+    barrier=1 success=true GITHUB_EVENT_NAME=push bash deploy/hosts.sh
+    test "$(wc -l < plans)" = 2
+    test "$(wc -l < verified)" = 2
+    test ! -s dns
+    grep -F 'Applying independent VM changes concurrently' summary
+    # Failure during one apply or even during its access check cannot
+    # prevent the other independently scoped host from deploying.
+    for cause in apply access; do
+      : > plans
+      : > verified
+      if [[ $cause == access ]]; then export offline=first; fi
+      if GITHUB_EVENT_NAME=push bash deploy/hosts.sh; then exit 1; fi
+      unset offline
+      grep -F 'production/second/' plans
+      grep -F '/verified/second' verified
+      test "$(wc -l < verified)" = 1
+      if [[ $cause == apply ]]; then test "$(wc -l < plans)" = 2
+      else test "$(wc -l < plans)" = 1; fi
+    done
     git mv terraform/hosts/{first,third}.tf
     git -c user.name=test -c user.email=test@example.invalid commit -qm rename
     bash deploy/changed-targets.sh "$(git rev-parse HEAD~1)" | jq -e '. == ["first","third"]'

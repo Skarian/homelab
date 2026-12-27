@@ -4,6 +4,8 @@ from copy import deepcopy
 import io
 import json
 import re
+import tempfile
+from contextlib import redirect_stdout
 from unittest.mock import patch
 import zipfile
 from pathlib import Path
@@ -12,7 +14,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
 from capacity import GiB, MiB, admit, validate, verify_growth
-from review import assess, proposal, read_host
+from review import assess, main as compare_proposal, pending_enrollment, proposal, read_host
 import devices
 
 
@@ -395,14 +397,14 @@ class Review(unittest.TestCase):
             if extra:
                 z.writestr("../review.py", "unexpected")
         archive.seek(0)
-        return proposal(archive, "main", "abc")
+        return archive
 
     def test_archive_bound_to_both_commits(self):
-        self.assertEqual(self.artifact(), [self.host])
+        self.assertEqual(proposal(self.artifact(), "main", "abc"), [self.host])
         for arg in (dict(extra=True), dict(head="stale"), dict(base="stale"), dict(body=" " * 1048577),
                     dict(hosts=[self.host, self.host]), dict(hosts=[dict(self.host, node="../broken")])):
             with self.assertRaises(ValueError):
-                self.artifact(**arg)
+                proposal(self.artifact(**arg), "main", "abc")
 
     def assess(self):
         assess(self.host, self.state, lambda key: deepcopy(self.api.api[key]))
@@ -412,6 +414,68 @@ class Review(unittest.TestCase):
         self.host["resources"][0]["after"]["disk"][0]["size"] = 27
         with self.assertRaisesRegex(ValueError, "1073741824 bytes"):
             self.assess()
+
+    @patch("review.subprocess.check_output")
+    def test_initial_vm_only_when_inventory_ledger_and_state_are_all_new(self, aws):
+        vm = self.host["resources"][0]["after"]
+        vm["disk"][0]["datastore_id"] = "local-lvm"
+        vm["clone"] = [{"vm_id": 9001}]
+        vm["network_device"] = [{"bridge": "vmbr0"}]
+        # A real ledger record always goes through the normal live reader.
+        self.assertFalse(pending_enrollment(self.host, {}, {"trial": {"state": "joined"}}))
+        with self.assertRaisesRegex(ValueError, "known host"):
+            pending_enrollment(self.host, {"trial": {"generation": 1}}, {})
+        with self.assertRaisesRegex(ValueError, "known host"):
+            pending_enrollment(dict(self.host, generation=2), {}, {})
+        aws.assert_not_called()
+        for listing in ({"KeyCount": 1, "IsTruncated": False}, {"KeyCount": 0, "IsTruncated": True},
+                        {"KeyCount": 0, "IsTruncated": False, "Contents": [{"Key": "old"}]}):
+            aws.return_value = json.dumps(listing)
+            with self.assertRaisesRegex(ValueError, "Existing host state"):
+                pending_enrollment(self.host, {}, {})
+        aws.return_value = '{"KeyCount":0,"IsTruncated":false}'
+        self.assertTrue(pending_enrollment(self.host, {}, {}))
+        self.assertIn("production/trial/", aws.call_args.args[0])
+
+    @patch("review.subprocess.check_output")
+    def test_first_vm_requires_a_known_image_and_local_storage_without_passthrough(self, aws):
+        vm = self.host["resources"][0]["after"]
+        vm["clone"] = [{"vm_id": 9001}]
+        with self.assertRaisesRegex(ValueError, "additional drives"):
+            pending_enrollment(self.host, {}, {})
+        vm["disk"][0]["datastore_id"] = "local-lvm"
+        for delta in ({"node_name": "other"}, {"vm_id": 9102}, {"clone": []}, {"clone": [{"vm_id": 500}]},
+                      {"usb": [{"host": "1-1"}]}, {"hostpci": [{"id": "0000:01:00.0"}]},
+                      {"memory": [{"dedicated": 0}]}, {"network_device": [{"bridge": "vmbr1"}]}):
+            with patch.dict(vm, delta), self.assertRaises(ValueError):
+                pending_enrollment(self.host, {}, {})
+        self.host["resources"].append(deepcopy(self.host["resources"][0]))
+        with self.assertRaisesRegex(ValueError, "one ordinary guest"):
+            pending_enrollment(self.host, {}, {})
+        aws.assert_not_called()
+
+    @patch("review.subprocess.check_output", return_value=b'{"KeyCount":0,"IsTruncated":false}')
+    @patch("review.read_host", side_effect=ValueError("Existing host unavailable"))
+    def test_deferred_result_does_not_hide_an_existing_failure(self, read, aws):
+        vm = self.host["resources"][0]["after"]
+        vm["clone"] = [{"vm_id": 9001}]
+        vm["disk"][0]["datastore_id"] = "local-lvm"
+        with tempfile.TemporaryDirectory() as tmp, patch("review.__file__", str(Path(tmp) / "deploy/review.py")), \
+                patch.dict("os.environ", GITHUB_SHA="main", PR_HEAD="abc"):
+            (Path(tmp) / "hosts.json").write_text('{"existing":{"generation":1}}')
+            records = Path(tmp) / "records"
+            records.write_text('{"hosts":{"existing":{"state":"verified"}}}')
+            with redirect_stdout(io.StringIO()) as result:
+                compare_proposal(self.artifact(), records)
+            self.assertEqual(result.getvalue(), "deferred=true\n")
+            read.assert_not_called()
+            for other, message in (("existing", "unavailable"), ("next", "only one")):
+                second = deepcopy(self.host)
+                second["node"] = second["resources"][0]["after"]["node_name"] = other
+                with redirect_stdout(io.StringIO()) as result, self.assertRaisesRegex(ValueError, message):
+                    compare_proposal(self.artifact(hosts=[self.host, second]), records)
+                self.assertEqual(result.getvalue(), "")
+            read.assert_called_once()
 
     def test_only_matched_state_earns_resize_credit(self):
         old = dict(create(10)["change"]["after"], vm_id=201, name="existing")
