@@ -32,11 +32,16 @@ while :; do
   previous=$message
   sleep 5
 done
-blank= selection=
+fresh='' candidate='' selection='' reuse=''
 if [ "$(cat "$reply")" = ready ]; then
-  report 'Checking internal disks for a completely blank install target'
-  blank=$(/usr/bin/select-disk) || blank=
-  [ -n "$blank" ] || { report 'No blank internal disk. Existing data preserved.'; exit 1; }
+  fresh=yes
+  candidate=$(/usr/bin/select-disk) || candidate=
+  if [ -n "$candidate" ]; then
+    report "Suggested disk /dev/${candidate%% *}. Only the edges were checked. It may contain data."
+  else
+    report 'No unpartitioned candidate. Existing data preserved unless you explicitly choose reuse.'
+  fi
+  report 'To select an old internal disk, enter reuse instead of the code.'
 fi
 while :; do
   stty -echo icanon <&3
@@ -45,9 +50,27 @@ while :; do
   stty "$settings" <&3
   case "$code" in
     '') report 'Cancelled'; exit 1;;
+    reuse)
+      [ -n "$fresh" ] && [ -z "$selection" ] || { report 'Reuse unavailable on a retry or reinstall'; exit 1; }
+      available=$(/usr/bin/select-disk '' '' '' list) ||
+        { report 'No eligible internal disk for reuse'; exit 1; }
+      while read -r disk _; do
+        report "Reuse candidate $disk"
+        report "$(identity)"
+      done <<EOF
+$available
+EOF
+      report 'Type the device name to reuse, such as sda, or Enter to cancel'
+      IFS= read -r reuse <&3 || exit 1
+      case "$reuse" in ''|list|*[!a-zA-Z0-9_-]*) report 'Cancelled'; exit 1;; esac
+      candidate=$(/usr/bin/select-disk '' '' '' "$reuse") || { report 'Disk unavailable for reuse'; exit 1; }
+      printf '%s\n' "$available" | grep -Fxq "$candidate" || { report 'Disk changed'; exit 1; }
+      report "Selected /dev/$reuse for complete replacement. Check your exports before proceeding."
+      continue;;
     [0-9][0-9][0-9][0-9][0-9][0-9]) ;;
     *) report 'Enter six digits'; continue;;
   esac
+  [ -z "$fresh" ] || [ -n "$candidate" ] || { report 'Enter reuse to choose an existing disk'; continue; }
   status=$(request authorize "$code") || status=000
   unset code
   case "$status" in
@@ -64,8 +87,8 @@ while :; do
   if [ -n "$partition$retry" ]; then
     selection=$(/usr/bin/select-disk "$partition" "$selection" "$retry") || selection=
     [ -n "$selection" ] || { report 'Recorded system disk missing, changed or ambiguous'; exit 1; }
-  elif [ -n "$blank" ]; then
-    selection=$blank
+  elif [ -n "$candidate" ]; then
+    selection=$candidate
   else
     report 'Install target changed. Reboot from USB.'
     exit 1
@@ -79,14 +102,19 @@ while :; do
   report 'Type erase to install or Enter to cancel'
   IFS= read -r confirmation <&3 || { report 'Console input closed'; exit 1; }
   [ "$confirmation" = erase ] || { report 'Cancelled'; exit 1; }
-  [ "$selection" = "$(/usr/bin/select-disk "$partition" "$selection" "$retry")" ] &&
+  [ "$selection" = "$(/usr/bin/select-disk "$partition" "$selection" "$retry" "$reuse")" ] &&
     [ "$target" = "$(identity)" ] || { report 'Disk changed'; exit 1; }
   interfaces=$(printf %s "$interfaces" | json -c --arg disk "${selection##* }" '.install_disk=$disk')
   grant=$(json -er .token "$reply")
   status=$(request answer "$grant") || status=000
   unset grant
   case "$status" in
-    200) answer=$(cat "$reply"); report 'Authorized'; break;;
+    200)
+      # Returned to the sourcing fetch-answer script.
+      # shellcheck disable=SC2034
+      answer=$(cat "$reply")
+      report 'Authorized'
+      break;;
     401) report 'Grant expired. Enter a fresh code';;
     *) report 'Check enrollment status before retrying'; exit 1;;
   esac

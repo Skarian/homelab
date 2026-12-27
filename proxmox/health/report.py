@@ -188,8 +188,19 @@ def appliance(role, vmid, config):
         return None
 
 
+def spare_scan():
+    try:
+        status = subprocess.check_output(
+            ["systemctl", "show", "-p", "ActiveState", "--value", "homelab-storage.service"],
+            text=True, timeout=10).strip()
+        return {"inactive": "ok", "activating": "pending", "failed": "failed"}.get(status, "unknown")
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
 def collect(config):
     report = summary(read("storage"), read("disks/lvmthin"), read("disks/list"), updates())
+    report["spareScan"] = spare_scan()
     report["appliances"] = {role: appliance(role, vmid, config)
                             for role, vmid in config.get("platform", {}).items() if role in ("management", "backup")}
     return report

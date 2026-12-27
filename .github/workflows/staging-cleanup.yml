@@ -40,13 +40,14 @@ jobs:
         env:
           PREVIOUS: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          STAGING_DRIVE_CLIENT_ID: ${{ vars.STAGING_DRIVE_CLIENT_ID }}
           STAGING_ACCOUNT: ${{ vars.STAGING_DRIVE_ACCOUNT }}
           DENIED_FILE: ${{ secrets.STAGING_DENIED_FILE }}
           DRIVE: ${{ steps.stage.outputs.DRIVE }}
         run: |
           set -euo pipefail
           [[ $PREVIOUS =~ ^[1-9][0-9]*$ && $ATTEMPT == 1 ]]
-          printf %s "${DRIVE:?}" | docker run --rm --init -i --env STAGING_ACCOUNT --env DENIED_FILE \
+          printf %s "${DRIVE:?}" | docker run --rm --init -i --env STAGING_DRIVE_CLIENT_ID --env STAGING_ACCOUNT --env DENIED_FILE \
             --mount "type=bind,source=$PWD/tests/backup,target=/test,readonly" \
             homelab-pbs-trial:4.2.16 staging-clean "homelab-pbs-$PREVIOUS-$ATTEMPT-"
           echo "Confirmed no marked staging backup remains for run $PREVIOUS." >> "$GITHUB_STEP_SUMMARY"

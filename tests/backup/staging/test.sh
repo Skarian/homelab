@@ -31,6 +31,7 @@ issue 'DNS:backup.staging.lab.test,DNS:*.lab.test'
 if STAGING_DIR=/tmp/wildcard bash /test/staging/prepare.sh; then exit 1; fi
 unset SSL_CERT_FILE STAGING_PASSWORD STAGING_KEY STAGING_CHAIN
 
+export STAGING_DRIVE_CLIENT_ID=fixture.apps.googleusercontent.com
 export STAGING_ACCOUNT=example-user DENIED_FILE=unreadable-object RCLONE_CONFIG=/tmp/rclone.conf
 rclone() {
   if [[ $1 == about ]]; then return; fi
@@ -54,7 +55,8 @@ bash /test/staging/storage.sh
 if SCOPE=drive bash /test/staging/storage.sh; then exit 1; fi
 if GRANT=drive bash /test/staging/storage.sh; then exit 1; fi
 if ISSUED_TO=another.apps.googleusercontent.com bash /test/staging/storage.sh; then exit 1; fi
-if STAGING_ACCOUNT=production bash /test/staging/storage.sh; then exit 1; fi
+if STAGING_DRIVE_CLIENT_ID=another.apps.googleusercontent.com bash /test/staging/storage.sh; then exit 1; fi
+if STAGING_ACCOUNT=another-user bash /test/staging/storage.sh; then exit 1; fi
 for code in 200 401 403 429 500; do
   if DENIED_STATUS=$code bash /test/staging/storage.sh 2>/dev/null; then exit 1; fi
 done

@@ -91,6 +91,7 @@ jobs:
       - name: Verify encrypted recovery before admitting the staging user
         env:
           RCLONE_DRIVE_CONFIG: ${{ steps.stage.outputs.DRIVE }}
+          STAGING_DRIVE_CLIENT_ID: ${{ vars.STAGING_DRIVE_CLIENT_ID }}
           STAGING_ACCOUNT: ${{ vars.STAGING_DRIVE_ACCOUNT }}
           DENIED_FILE: ${{ secrets.STAGING_DENIED_FILE }}
         run: |
@@ -114,6 +115,7 @@ jobs:
         timeout-minutes: 17
         env:
           RCLONE_DRIVE_CONFIG: ${{ steps.stage.outputs.DRIVE }}
+          STAGING_DRIVE_CLIENT_ID: ${{ vars.STAGING_DRIVE_CLIENT_ID }}
           STAGING_ACCOUNT: ${{ vars.STAGING_DRIVE_ACCOUNT }}
           DENIED_FILE: ${{ secrets.STAGING_DENIED_FILE }}
         run: |

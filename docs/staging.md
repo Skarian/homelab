@@ -44,11 +44,13 @@ Obtain approval for these account and network changes first. Keep
   and repository-wide secrets. Only the staging jobs use its credentials.
   Confirm production federation requires the exact production environment
   subject and has no wildcard trust.
-- Use a dedicated Google account and its own published OAuth application
+- Use the same Google One account if desired. Create a staging-only Google Cloud
+  project with its own published OAuth application
   with only [per-file Drive access](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).
   Save a single `[gdrive]` rclone remote with `type = drive`, `scope = drive.file`,
   its own `client_id`, `client_secret` and `token`. No shared drive, alternate
-  remote or production account. Record the staging user's
+  remote or production token. Pin the staging client ID in
+  `STAGING_DRIVE_CLIENT_ID` independently of the credential. Record the user’s
   [Drive permission ID](https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get)
   in `STAGING_DRIVE_ACCOUNT`. Google must report the same OAuth client
   and only `drive.file` on the live access token. Use the ID of a harmless
@@ -56,7 +58,9 @@ Obtain approval for these account and network changes first. Keep
   `STAGING_DENIED_FILE`. Confirm that production can still read that
   file when commissioning and after changes.
   Staging must get 404 for its metadata. A missing sentinel would also
-  return 404, so this check supplements the account and scope checks.
+  return 404, so this check supplements the client, account and scope checks.
+  Never share production files with the staging app. Both apps consume the
+  same storage and upload budget when they share a Google account.
 - Create a separate `homelab-staging` 1Password vault. Store the remote
   in `backup/rclone-config`, a random password of at least 32 characters
   without line breaks in `backup/password` and a dedicated trusted TLS
@@ -94,7 +98,7 @@ substituting the actual test identity.
 ```
 
 Set the two secrets `STAGING_DENIED_FILE` and `STAGING_VAULT_TOKEN` in the
-staging environment. Set the four `STAGING_` variables above there too.
+staging environment. Set the five `STAGING_` variables above there too.
 Enable the repository variable `LAB_STAGING=true` last. The owner can
 dispatch from `main`. Use a new run for each session. A rerun of the
 original staging job skips provisioning.

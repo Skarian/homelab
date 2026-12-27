@@ -38,8 +38,8 @@ phase() {
   if [[ ${STAGING_DIR:-} ]]; then
     [[ $mode == local && ${STAGING_LOCAL:-} == true || $mode == drive || $mode == clean ]]
     if [[ $mode != local ]]; then
-      [[ -n ${STAGING_ACCOUNT:?} && -n ${DENIED_FILE:?} ]]
-      extra+=(--env STAGING_CHECK=true --env STAGING_ACCOUNT --env DENIED_FILE)
+      [[ -n ${STAGING_DRIVE_CLIENT_ID:?} && -n ${STAGING_ACCOUNT:?} && -n ${DENIED_FILE:?} ]]
+      extra+=(--env STAGING_CHECK=true --env STAGING_DRIVE_CLIENT_ID --env STAGING_ACCOUNT --env DENIED_FILE)
     fi
     if [[ $1 == recover && ${2:-} == vm ]]; then
       extra+=(--mount "type=bind,source=$STAGING_DIR,target=/run/staging,readonly")

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import ssl
+import subprocess
 import sys
 from urllib.parse import quote, urlsplit
 
@@ -16,6 +17,10 @@ GiB = 1024**3
 HOST_MEMORY = 2 * GiB
 PINNED_TEMPLATES = {9001, 9002, 9003}
 DISK_UNITS = {"": 1, "K": 1024, "M": MiB, "G": GiB, "T": 1024 * GiB}
+
+
+class PoolShortage(ValueError):
+    """The background spare check could supply the missing storage."""
 
 
 def require(condition, message):
@@ -148,6 +153,8 @@ def inventory(get, node, stores):
         definitions.get(s, {}).get("type") == "lvmthin" for s in stores) else []
     disks = {}
     for name in stores:
+        if name == "homelab" and (name not in available or name not in definitions):
+            raise PoolShortage("Missing datastore homelab")
         require(name in available and name in definitions, f"Missing datastore {name}")
         store, definition = available[name], definitions[name]
         require(store["active"] and "images" in store["content"].split(","), f"Inactive image store {name}")
@@ -271,7 +278,11 @@ def check(edits, demands, current):
         free = free_bytes(name, current["stores"][name], guests)
         if size > free:
             short.append(f"{size - free} bytes on {name}")
-    require(not short, "Insufficient capacity. Short by " + ", ".join(short))
+    if short:
+        message = "Insufficient capacity. Short by " + ", ".join(short)
+        if len(short) == 1 and short[0].endswith(" bytes on homelab"):
+            raise PoolShortage(message)
+        raise ValueError(message)
 
 
 def assess(changeset, node, get, preparing=False):
@@ -304,6 +315,23 @@ def validate(plan, get, preparing=False):
         assess(changeset, plan["variables"]["node_name"]["value"], get, preparing)
 
 
+def admit(plan, get, preparing):
+    # Most VMs never wait. When the new space is essential, allow a short
+    # scan to finish and remeasure everything. Larger scans survive the job.
+    try:
+        validate(plan, get, preparing)
+    except PoolShortage as exc:
+        print("Checking whether the host is still provisioning homelab storage", file=sys.stderr)
+        try:
+            subprocess.run(["ssh", "-n", "-F", os.environ["HOMELAB_SSH_CONFIG"], os.environ["HOMELAB_NODE"],
+                            "set -e; while :; do s=$(systemctl show -p ActiveState --value homelab-storage.service); "
+                            'case "$s" in activating) sleep 3;; inactive|active) break;; *) exit 1;; esac; done'],
+                           check=True, timeout=180)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            raise ValueError(f"{exc}. Check homelab-storage.service and retry when ready") from None
+        validate(plan, get, preparing)
+
+
 if __name__ == "__main__":
     after = "--verify-growth" in sys.argv[2:]
     try:
@@ -312,7 +340,7 @@ if __name__ == "__main__":
         if after:
             verify_growth(plan, reader())
         else:
-            validate(plan, reader(), preparing="--prepare" in sys.argv[2:])
+            admit(plan, reader(), preparing="--prepare" in sys.argv[2:])
     except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError) as exc:
         if after:
             sys.exit(f"Disk growth unconfirmed after apply. {exc}")

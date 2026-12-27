@@ -3,6 +3,7 @@
 from copy import deepcopy
 import io
 import json
+import re
 from unittest.mock import patch
 import zipfile
 from pathlib import Path
@@ -10,7 +11,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
-from capacity import GiB, MiB, validate, verify_growth
+from capacity import GiB, MiB, admit, validate, verify_growth
 from review import assess, proposal, read_host
 import devices
 
@@ -54,6 +55,33 @@ class Capacity(unittest.TestCase):
         self.after["disk"][0]["size"] += 1
         with self.assertRaisesRegex(ValueError, f"{GiB} bytes on pool"):
             self.check()
+
+    @patch.dict("os.environ", HOMELAB_SSH_CONFIG="ssh_config", HOMELAB_NODE="trial")
+    @patch("capacity.subprocess.run")
+    def test_wait_only_if_plan_needs_new_pool_capacity(self, ssh):
+        get = lambda path: deepcopy(self.api[path])
+        admit(self.plan, get, False)
+        self.after["disk"][0]["size"] += 1
+        with self.assertRaisesRegex(ValueError, "bytes on pool"):
+            admit(self.plan, get, False)
+        ssh.assert_not_called()
+        self.after["disk"][0]["datastore_id"] = "homelab"
+
+        def finish(*args, **kwargs):
+            self.api = json.loads(re.sub(r"\bpool\b", "homelab", json.dumps(self.api)))
+        ssh.side_effect = finish
+        with self.assertRaisesRegex(ValueError, "bytes on homelab"):
+            admit(self.plan, get, False)
+        ssh.assert_called_once()
+        ssh.reset_mock()
+        self.after["disk"][0]["size"] -= 1
+        admit(self.plan, get, False)
+        ssh.assert_not_called()
+        self.api["nodes/trial/storage"] = []
+        ssh.side_effect = lambda *a, **k: self.api["nodes/trial/storage"].append(
+            dict(self.store, storage="homelab"))
+        admit(self.plan, get, False)
+        ssh.assert_called_once()
 
     def test_stopped_unmanaged_and_all_changes_count(self):
         self.plan["resource_changes"].append(create(1))

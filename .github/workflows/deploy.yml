@@ -275,40 +275,65 @@ jobs:
             curl --retry 3 --retry-connrefused -fsS -H @- -o /dev/null "$url" \
               --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID}')"
 
-  tunnel-domain:
-    if: inputs.live_test && !inputs.check_dispatch && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    outputs:
-      domain: ${{ steps.read.outputs.domain }}
-    steps:
-      - id: read
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          domain=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/config/domain?ref=$GITHUB_SHA")
-          [[ $domain =~ ^[a-z0-9.-]+$ ]]
-          echo "domain=$domain" >> "$GITHUB_OUTPUT"
-
   public-tunnel:
-    needs: tunnel-domain
-    if: inputs.live_test && !inputs.check_dispatch && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.trial && (inputs.live_test || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan')
     runs-on: ubuntu-24.04
     environment: production
-    permissions: {}
+    concurrency:
+      group: cloudflare-tunnels
+      queue: max
+    permissions:
+      contents: read
+    env:
+      LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /config/domain
+            /config/tunnels.json
+            /deploy/tunnels.py
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        if: vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan'
+        id: tunnels
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          CF_TUNNEL_API_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/cloudflare/tunnels-token
+      - name: Reconcile the declared Cloudflare tunnels, routes and DNS
+        if: steps.tunnels.outcome == 'success'
+        env:
+          CF_TUNNEL_API_TOKEN: ${{ steps.tunnels.outputs.CF_TUNNEL_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_TUNNEL_IDS: ${{ vars.CLOUDFLARE_TUNNEL_IDS }}
+          APPLY: ${{ vars.LAB_TUNNELS == 'true' }}
+          LIVE: ${{ inputs.live_test }}
+        run: |
+          args=()
+          if [[ $APPLY == true ]]; then
+            args+=(--apply)
+            if [[ $LIVE == true ]]; then args+=(--trial-connector); fi
+          fi
+          python3 -B deploy/tunnels.py "${args[@]}"
+      - name: Load the pre-migration connector until management is enabled
+        if: inputs.live_test && vars.LAB_TUNNELS != 'true'
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           TUNNEL_TOKEN: op://${{ vars.OP_VAULT || 'skaria.cloud' }}/trial-tunnel/password
       - name: Check the named tunnel outside the tailnet
+        if: inputs.live_test
         shell: bash
-        env:
-          URL: https://trial.${{ vars.LAB_DOMAIN || needs.tunnel-domain.outputs.domain }}
         run: |
+          domain=${LAB_DOMAIN:-$(<config/domain)}
+          [[ $domain =~ ^[a-z0-9.-]+$ ]]
+          URL=https://trial.$domain
           path=/api2/json/access/domains
           origin=$(docker run -d --rm busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 \
             sh -ec 'mkdir -p "/www${2%/*}"; echo "$1" > /www/index.html; echo private > "/www$2"; exec httpd -f -p 8080 -h /www' sh "$GITHUB_RUN_ID" "$path")

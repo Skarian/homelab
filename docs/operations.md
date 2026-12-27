@@ -21,7 +21,7 @@ variables for the switches evaluated before a job enters that environment.
 | Service | Vault item and fields | Provider setup and GitHub variables |
 | --- | --- | --- |
 | Cloudflare | `cloudflare/api-token` | Worker scripts and routes, custom domains, DNS and R2 edit, bucket `homelab-recovery`. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID`. |
-| Trial tunnel | `trial-tunnel/password` | Connector token for a dedicated remotely managed tunnel. Proxy `trial.<domain>` to `<tunnel-id>.cfargotunnel.com`. Route only that hostname and path `^/$` to `http://127.0.0.1:8080`, then return `http_status:404` for everything else. |
+| Managed tunnels | `cloudflare/tunnels-token` | Dedicated API token for [tunnel provisioning](#cloudflare-tunnels) with Cloudflare Tunnel Write on this account and DNS Edit on this zone. The old `trial-tunnel/password` is needed only for live tests during migration. |
 | Terraform | `terraform/access-key-id`, `terraform/secret-access-key` | Create a private R2 bucket named `homelab-state`. Use the S3 credentials of an R2 Object Read & Write token restricted to that bucket. |
 | Tailscale | `tailscale/client-id`, `tailscale/client-secret` | OAuth client with device read and key creation for both host tags. Federate `tag:ci` only for this repo's trusted workflow on main. Set `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE`. |
 | Rehearsal Drive | `backup/rclone-config` | Use a `gdrive` remote for disposable trials only. Keep the production backup grant separate. |
@@ -72,6 +72,45 @@ The issuer owns both appliance tags and has no network permissions.
 The `homelab-idp` entries are only for [owner sign-in](../platform/README.md#owner-sign-in).
 Leave the issuer's management UI and dynamic client registration capabilities
 ungranted. The workflow manages both registrations.
+
+## Cloudflare tunnels
+
+The **Deploy → public-tunnel** job on trusted main reads
+[config/tunnels.json](../config/tunnels.json). [deploy/tunnels.py](../deploy/tunnels.py)
+calls the [Cloudflare API](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel-api/)
+to create missing remotely managed tunnels, set ordered ingress rules, and
+create or repair proxied CNAMEs. It compares before writing, serializes
+runs and reads back the result. A second run should report no changes.
+Only `trial` is declared initially. A live test reconciles just that tunnel
+and fetches its connector token for the temporary `cloudflared` container.
+The connector provides the connection. The API job owns the tunnel itself.
+
+1. Put the management token in the lab vault. Use the existing account and
+   zone variables. Pin pre-existing tunnels in the production environment
+   variable `CLOUDFLARE_TUNNEL_IDS` as a JSON map from name to tunnel UUID,
+   e.g. `{"trial":"<verified UUID>"}`. Inspect current routes and the ID
+   first. A pin allows replacement of that tunnel’s whole configuration.
+   An unmarked existing CNAME must already point to the pinned tunnel.
+   Keep the pin for a legacy name. New installations can leave the map empty.
+2. Set the repository variable `LAB_TUNNELS=plan`. Dispatch **Deploy** on main
+   with the usual settings to check all declarations. This switch is
+   independent of `LAB_ENABLED`. If host deployment is already enabled, a
+   normal dispatch will reconcile hosts too. Check the plan before enabling
+   writes with `LAB_TUNNELS=true`. Pushes and normal dispatches then apply
+   all declarations. Disabled or plan-only live tests use the legacy
+   connector. There is no fallback after managed reconciliation fails.
+3. Use a unique key for each tunnel and list its public hostnames in native
+   ingress order with a final `http_status:404`. Keep secrets out of Git.
+   Each service owner runs its own connector. To withdraw a route, remove
+   its hostname while keeping the tunnel declared. The job withdraws only
+   matching, marked CNAMEs after updating ingress. To retire all routes,
+   leave only the 404 entry. Removing the entire key relinquishes control
+   and does not delete a tunnel. The presence of a tunnel elsewhere in the
+   account never opts it in.
+
+`home` and `backup` use private Tailscale addresses and Serve. The enrollment
+Worker uses a custom domain. Interactive staging uses a private Tailscale
+service. None requires a public tunnel.
 
 ## Live test
 
@@ -226,6 +265,8 @@ for each snapshot. A thin pool also needs metadata usage below 90%. These are
 conservative admission limits. Other tools can still change the host during
 an apply. Avoid concurrent edits.
 
+See the [complete allocation policy and worked example](resource-policy.md)
+for the CPU, RAM, image, storage, snapshot and hardware checks.
 The trusted deploy job runs `python3 deploy/capacity.py plan.json` using
 its temporary Terraform identity. PVE 9.2 can return a successful but empty
 volume list to PVEAuditor. The guard requires Datastore.Allocate to see
@@ -259,17 +300,31 @@ the measurements and base at review time only, and reserves no capacity.
 - The Worker recognizes any recorded NIC before considering pending names. An
   existing or retired machine cannot take a new name. Missing or duplicate firmware
   identifiers do not matter; a request matching two different NIC bindings is refused.
-- A new machine or replacement needs a completely blank internal disk. The installer
-  checks candidates from smallest to largest before asking for the code. A full
-  zero scan can take a while. USB, removable and partitioned drives are skipped.
+- On a new machine or replacement the installer suggests the smallest writable
+  internal disk with no detected partitions, filesystem or label and zero
+  readings at the first and last 1 MiB. **Data can remain in the middle.**
   Check the model, serial, size and generation before typing `erase`.
+  Disconnect disks whose contents you cannot lose.
+- To reuse an old drive after exporting its data, type `reuse` at the installer
+  code prompt. Choose a listed device by its short name (for example `sda`).
+  Enter the code, check the selected identity again and type `erase`.
+  Enter alone cancels. This authorizes the Proxmox installer to repartition
+  that one OS disk. It does not securely sanitize old blocks or erase
+  additional drives. The menu excludes USB, removable, read-only and mounted
+  devices, disks without a hardware identity, managed data, arrays, LVM,
+  encrypted volumes and unrecognized filesystems. Selection is rechecked
+  including disk sequence and write/discard counters. The menu is unavailable
+  on a bound reinstall or interrupted-install retry.
 - First boot records the system partition UUID. On a reinstall the installer
   requires that partition and the original Proxmox layout. A missing or duplicated
   target, extra partition, device change or write during confirmation stops the install.
-  A legacy registered machine without a recorded partition needs a blank disk.
+  A legacy record without a partition or interrupted-install binding uses
+  the fresh-install checks.
 - If the first boot never registered, bump the generation. The retry must match
-  the confirmed disk's hardware identity and capacity. It accepts a blank disk
-  or the expected installer layout. Missing or duplicate identifiers stop the retry.
+  the confirmed disk's hardware identity and capacity. It accepts an
+  unpartitioned candidate or the expected installer layout. Missing or duplicate
+  identifiers stop the retry. An interrupted reuse that still has the previous
+  partition layout needs inspection. A retry cannot silently change targets.
   Use current media. Earlier installers cannot send the disk confirmation.
 - Omit `network` for automatic installer networking. The [ISO test](https://github.com/Skarian/homelab/actions/runs/49431011496/job/152155846575)
   found `iface vmbr0 inet static` after DHCP installation. First boot now switches
@@ -437,8 +492,18 @@ and reconcile all enrolled hosts.
 
 ## Additional storage
 
-Bootstrap reads unpartitioned internal drives end to end. A nonzero byte or read
-error leaves the disk alone. Large scans can take hours. Blank drives extend the
+Bootstrap reattaches existing storage. Then `homelab-storage.service` reads
+eligible unpartitioned internal drives end to end at low I/O priority in
+the background. Only a drive without signatures, with zero bytes throughout
+and unchanged device identity and write counters qualifies for unattended
+pooling. A nonzero byte or read error preserves the drive. These scans can
+take hours. Put the first VM on `local-lvm` to keep them off its boot path.
+When a plan is short of space on `homelab` alone, Deploy waits at most three
+minutes for an active scan and measures again. A shortage still blocks the
+apply. Retry after the drive is ready. A failed service raises `spare-scan`
+when monitoring is enabled. Use `journalctl -u homelab-storage` for details.
+
+Verified blank drives extend the
 host's `homelab` LVM group. Its `guests` thin pool uses 90% of the group. The
 remaining extents provide space for metadata and repairs. The OS disk stays separate.
 
@@ -470,7 +535,7 @@ grows a Debian ext4 root and checks the boot ID and workload data.
 If a run stops with a missing or foreign volume group, check `pvs`, `vgs -o +vg_tags`
 and `lvs -a -o +devices` before reconnecting any missing drives. A physical volume
 left without a group after an interrupted addition is preserved for inspection.
-An end-to-end scan of a very large drive can exceed the Actions job limit.
+The scan runs on the host even after the Actions job ends.
 
 Existing ext4 drives labeled `homelab-data` remain separate. Bootstrap remounts them
 by UUID after reinstall. Rebuild the USB before using this feature. Older images

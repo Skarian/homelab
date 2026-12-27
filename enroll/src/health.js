@@ -87,6 +87,9 @@ function refresh(store, state, now) {
     if (report.storage >= 90) active.push(name + '/storage')
     if (report.metadata >= 90) active.push(name + '/metadata')
     if (report.diskErrors) active.push(name + '/disk')
+    const scan = name + '/spare-scan'
+    if (['pending', undefined].includes(report.spareScan) ? state.active.includes(scan)
+      : report.spareScan !== 'ok') active.push(scan)
     packages(name + '/', report, state.active, active)
     for (const [role, sample] of Object.entries(report.appliances ?? {})) {
       const prefix = name + '/' + role + '/'
@@ -136,7 +139,8 @@ export async function report(request, name) {
   if (!generation || !await this.reporter(request, name, generation)) return refused()
   const body = await request.json().catch(() => null)
   if (!body) return invalid()
-  const { storage, metadata, diskErrors, diskUnknown, updates, security } = body
+  const { storage, metadata, diskErrors, diskUnknown, updates, security, spareScan } = body
+  if (spareScan !== undefined && !['ok', 'pending', 'failed', 'unknown'].includes(spareScan)) return invalid()
   const at = Date.now()
   if (![storage, metadata].every(percent) || !validCount(diskErrors) ||
       (diskUnknown !== undefined && !validCount(diskUnknown)) ||
@@ -167,7 +171,7 @@ export async function report(request, name) {
   // An older collector cannot confirm recovery. New collectors send {} after removal.
   if (body.appliances === undefined && previous?.generation === generation)
     for (const role of Object.keys(previous.appliances ?? {})) appliances[role] = null
-  state.reports[name] = { at, generation, waiting, storage, metadata, diskErrors, diskUnknown, updates, security, appliances }
+  state.reports[name] = { at, generation, waiting, storage, metadata, diskErrors, diskUnknown, spareScan, updates, security, appliances }
   refresh(this, state, at)
   return new Response('ok')
 }

@@ -124,6 +124,7 @@ boot_test_host() {
   cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$work/vars.fd"
   sudo setfacl -m "u:$(id -u):rw" /dev/kvm
   getfacl -p /dev/kvm
+  local usb_start=$SECONDS
   qemu-system-x86_64 -machine q35,accel=kvm,smm=on -cpu host -smp 3 -m 6G -display none \
     -global driver=cfi.pflash01,property=secure,value=on \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
@@ -136,6 +137,7 @@ boot_test_host() {
   vm_pid=$!
   echo "$vm_pid" > "$vm/pid"
   console_wait "$vm" 'Installer code'
+  progress "Virtual USB boot to installer prompt took $((SECONDS-usb_start)) seconds"
   if [[ $1 == 2 ]]; then expect_old_nic_refused; fi
   enter_code "boot-$1"
   grep -aFx "iso-test:Host $TEST_HOST, generation $1" <(tr -d '\r' < "$vm/serial")
@@ -173,6 +175,7 @@ boot_test_host() {
       curl -fsS -u "lab:$password" "$ENROLL_URL/status" | grep -F "Last verified ${commit:0:12}" >/dev/null
       trial_api hosts |
         jq -e --arg host "$TEST_HOST" --arg commit "$commit" '.hosts[$host].verified_commit == $commit'
+      progress "Generation $1 virtual USB boot to verified VM deployment took $((SECONDS-usb_start)) seconds including interrupt and resume"
       return
     fi
     if jq -e '.dispatch_failed' "$work/enrollment.log" >/dev/null; then

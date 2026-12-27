@@ -2,8 +2,13 @@
 set -euo pipefail
 [[ $(systemd-detect-virt --container) == none ]] || exit 0
 if [[ ${1:-} != --locked ]]; then
-  exec flock --close /run/homelab-storage.lock bash "$0" --locked
+  args=()
+  # A previous scan already remounted existing stores. Don't queue behind it.
+  if [[ ${1:-} == --existing ]]; then args+=(--nonblock --conflict-exit-code 75); fi
+  exec flock --close "${args[@]}" /run/homelab-storage.lock bash "$0" --locked "$@"
 fi
+shift
+[[ $# == 0 || ( $# == 1 && $1 == --existing ) ]] || exit 2
 node=$(hostname -s)
 owner=homelab.$node
 registered=$(pvesh get /storage --output-format json | python3 -c '
@@ -37,6 +42,7 @@ while read -r disk type ro removable; do
   esac
   [[ $(lsblk -nr -o TYPE "$disk") == disk ]] || continue
   if [[ $(lsblk -dnro FSTYPE,LABEL "$disk") != "ext4 homelab-data" ]]; then
+    [[ ${1:-} != --existing ]] || continue
     signatures=$(wipefs --no-act --noheadings --output TYPE "$disk")
     [[ -z $signatures ]] || continue
     sequence=$(cat "/sys/class/block/${disk##*/}/diskseq")
@@ -49,6 +55,7 @@ while read -r disk type ro removable; do
       continue
     fi
     [[ $(cat "/sys/class/block/${disk##*/}/diskseq") == "$sequence" && $(lsblk -nr -o TYPE "$disk") == disk &&
+       $(blockdev --getsize64 "$disk") == "$size" && $(lsblk -nr -o RO,RM "$disk") == "0 0" &&
        $(awk '{print $5, $7, $12, $14}' "/sys/class/block/${disk##*/}/stat") == "$writes" ]] ||
       { echo "Drive $disk changed during the blank check" >&2; exit 1; }
     if (( extents == 0 )); then

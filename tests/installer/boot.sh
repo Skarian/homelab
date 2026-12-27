@@ -101,6 +101,8 @@ api hosts | jq -e '.hosts == {}'
 for disk in "$work/enroll-test"/{large,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
 cmp -s -n $((16*1024*1024*1024)) "$work/enroll-test/tie-nvme.raw" /dev/zero
 echo 'PASS: cancelled before claiming a generation or overwriting disk markers'
+# Select an old exported filesystem on purpose, even with a fresh spare present.
+mkfs.ext4 -q -L exported-old "$work/enroll-test/tie-nvme.raw"
 boot enroll-test 2221 52:54:00:00:00:11
 console_wait "$work/enroll-test" 'Installer code'
 invalid=$(node --input-type=module -e '
@@ -112,6 +114,11 @@ invalid=$(node --input-type=module -e '
 send_keys enroll-test "$invalid" 'Invalid or used code'
 api hosts | jq -e '.hosts == {}'
 echo 'PASS: invalid code did not claim the host'
+send_keys enroll-test reuse 'Type the device name'
+old_disk=$(awk '/iso-test:Reuse candidate / {disk=$NF} /ID_SERIAL=.*TIE-NVME/ {print disk; exit}' "$work/enroll-test/serial" | tr -d '\r')
+[[ $old_disk =~ ^nvme[0-9]+n[0-9]+$ ]]
+send_keys enroll-test "$old_disk" 'Installer code'
+grep -F "Selected /dev/$old_disk for complete replacement" "$work/enroll-test/serial"
 enter_code enroll-test
 grep -F 'Host enroll-test, generation 1' "$work/enroll-test/serial"
 grep -F '16384 MiB' "$work/enroll-test/serial"
@@ -196,6 +203,14 @@ on 2221 "$vm/known_hosts" 'set -e
 check_key
 echo 'PASS: systemd recovered the same key when the Worker became reachable'
 check_recovery 1
+on 2221 "$vm/known_hosts" 'set -eu
+  cat > /run/trial-storage
+  bash /run/trial-storage --existing
+  ! grep -q "^lvmthin: homelab$" /etc/pve/storage.cfg || exit 1
+  grep -Fx before-install /mnt/pve/data-*/original
+  flock /run/homelab-storage.lock bash /run/trial-storage --existing && exit 1
+  test "$?" = 75' < ../proxmox/storage.sh
+echo 'PASS: fast bootstrap reattached existing data without claiming spares or waiting for another scan'
 storage() { on 2221 "$vm/known_hosts" 'cat > /run/trial-storage && bash /run/trial-storage' < ../proxmox/storage.sh; }
 pool_sizes() { on 2221 "$vm/known_hosts" lvs --noheadings --units b --nosuffix -o lv_size,lv_metadata_size,chunk_size homelab/guests; }
 storage

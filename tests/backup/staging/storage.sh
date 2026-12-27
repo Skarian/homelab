@@ -5,12 +5,12 @@ umask 077
 [[ -e /.dockerenv && $RCLONE_CONFIG == /tmp/rclone.conf ]]
 [[ ${STAGING_ACCOUNT:?} =~ ^[a-zA-Z0-9_-]{5,100}$ ]]
 [[ ${DENIED_FILE:?} =~ ^[a-zA-Z0-9_-]{10,200}$ ]]
-# One dedicated OAuth client and Google account. A path or folder setting
-# is not a credential boundary. Reject another remote or token source.
-rclone config dump | jq -e '
+# Pin a dedicated staging OAuth app even if the Google account is shared. A folder
+# alone cannot limit access. Reject another client, remote or token source.
+rclone config dump | jq -e --arg expected "${STAGING_DRIVE_CLIENT_ID:?}" '
   keys == ["gdrive"] and (.gdrive |
     .type == "drive" and .scope == "drive.file" and
-    (.client_id | endswith(".apps.googleusercontent.com")) and
+    (.client_id == $expected and (.client_id | endswith(".apps.googleusercontent.com"))) and
     (.client_secret | length>0) and
     ((keys - ["type","client_id","client_secret","scope","token","team_drive"]) == []) and
     (.team_drive // "") == "")' >/dev/null
@@ -33,4 +33,4 @@ google -f 'https://www.googleapis.com/drive/v3/about?fields=user(permissionId)' 
 # Reject authentication failures, quota errors and network failures too.
 status=$(google "https://www.googleapis.com/drive/v3/files/$DENIED_FILE?fields=id" -o /dev/null -w '%{http_code}')
 [[ $status == 404 ]] || { echo 'Staging Drive isolation not established' >&2; exit 1; }
-echo 'Verified dedicated staging account and denied production sentinel'
+echo 'Verified staging app, Drive account and denied production sentinel'
