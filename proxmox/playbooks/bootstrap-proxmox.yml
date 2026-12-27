@@ -39,6 +39,9 @@
         daemon_reload: "{{ verifier.changed }}"
         state: started
         no_block: true
+      # Enqueuing a oneshot is a check, even on a fully configured host.
+      # Any pool change is recorded by the service in its own journal.
+      changed_when: false
       when: storage.rc == 0
 
     - name: Check existing roles
