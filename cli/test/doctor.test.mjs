@@ -191,6 +191,38 @@ test('a partially configured lab reports the same terminal issue on its first ap
   assert.deepEqual(p.snapshot(), before)
 })
 
+test('vault errors identify the failed read without echoing private data or retrying', async t => {
+  const p = new Checks(t)
+  await p.execute()
+  const before = p.snapshot()
+  const run = p.run.bind(p)
+  for (const [operation, invalid, expected] of [
+    ['vault list', false, /op vault list failed/],
+    ['item list', false, /op item list failed/],
+    ['item get', false, /op item get - \(batch\) failed.*could not resolve an item/],
+    ['vault list', true, /Invalid JSON response.*op vault list/],
+    ['item list', true, /Invalid JSON response.*op item list/],
+    ['item get', true, /Invalid JSON response.*op item get - \(batch\)/],
+  ]) {
+    let failed = false
+    p.run = (tool, args, opts) => {
+      assert.ok(!failed, 'ran another command after a failed read')
+      if (tool !== 'op' || args.at(-1) === '--help' || args.slice(0, 2).join(' ') !== operation)
+        return run(tool, args, opts)
+      failed = true
+      if (invalid) return '{"private":"' + secret
+      throw opts.failure('"' + secret + '" is not an item in the "' + domain + '" vault.')
+    }
+    await assert.rejects(p.execute('init', preview), err => {
+      assert.match(err.message, expected)
+      assert.doesNotMatch(err.message + JSON.stringify(err), /NEVER_ECHO|example\.test/)
+      return true
+    })
+    assert.ok(failed)
+    assert.deepEqual(p.snapshot(), before)
+  }
+})
+
 test('an incomplete identity or a denied prompt stops before vault access without retrying', async t => {
   for (const response of [undefined, { id: secret }, { email: 'me@example.test' }, { id: secret, email: [secret] }]) {
     const p = new Checks(t)

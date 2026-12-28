@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto'
-import { check, decode, hex, IO, type Data, type Strings } from './io.mts'
+import { check, decode, hex, IO, Stop, type Data, type Strings } from './io.mts'
 import { opAccessError } from './sessions.mts'
 
 export const metadata = 'homelab-setup'
@@ -9,13 +9,30 @@ const visible = new Set(['email', 'owner', 'client-id', 'public-key', 'access-ke
 const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 export const password = () => Array.from({ length: 48 }, () => alphabet[randomInt(alphabet.length)]).join('')
 
+// Only fixed operation labels may leave this module. Arguments and provider
+// errors can contain names, identifiers, local paths and secrets.
+const operations = ['vault list', 'vault get', 'vault create', 'item list', 'item get', 'item create', 'item edit']
+
 export function op(io: IO, args: string[], data?: unknown, env?: Strings) {
-  const reason = '1Password refused the operation. Check account access, vault permissions and CLI limits before retrying.'
-  // On an existing lab this may be the first desktop-authorized command.
-  const desktopList = !env && args[0] === 'vault' && args[1] === 'list'
-  const raw = io.run('op', [...args, '--format=json'], { data, env, reason, failure: desktopList ? opAccessError : undefined })
-  if (args[0] === 'item' && args[1] === 'get' && args[2] === '-') return batch(raw)
-  return decode(raw, reason)
+  const command = operations.find(name => name === args[0] + ' ' + args[1])
+  const many = command === 'item get' && args[2] === '-'
+  const label = many ? 'op item get - (batch)' : command ? 'op ' + command : 'operation'
+  const reason = `1Password ${label} failed.`
+  const raw = io.run('op', [...args, '--format=json'], {
+    data, env, reason,
+    failure(stderr, code) {
+      const access = !env && opAccessError(stderr, code)
+      if (access) return new Stop(reason + ' ' + access.message, access.code, access.exit, access.guidance)
+      if (many && /(?:isn['’]t|is not) an item|could(?:n['’]t| not) (?:find|get) item|item not found|invalid item (?:id|reference)/i.test(stderr))
+        return new Stop(reason + ' 1Password could not resolve an item from the vault listing. Check for changed items and CLI input compatibility before retrying.', 'provider')
+      return new Stop(reason + ' Check account access, vault permissions and CLI limits before retrying.', 'provider')
+    },
+  })
+  if (many) return batch(raw)
+  const invalid = `Invalid JSON response from 1Password ${label}.`
+  const value = decode(raw, invalid)
+  check(value && typeof value === 'object' && Array.isArray(value) === (args[1] === 'list'), invalid)
+  return value
 }
 
 // The CLI can return an array or successive, possibly pretty-printed JSON
@@ -23,7 +40,7 @@ export function op(io: IO, args: string[], data?: unknown, env?: Strings) {
 export function batch(raw: string): Data[] {
   const entries: Data[] = []
   let depth = 0, start = 0, quoted = false
-  const error = 'Invalid 1Password batch response.'
+  const error = 'Invalid JSON response from 1Password op item get - (batch).'
   for (let i = 0; i < raw.length; i++) {
     const c = raw[i]
     if (quoted && c === '\\') { i++; continue }
