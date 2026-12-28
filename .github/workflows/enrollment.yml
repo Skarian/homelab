@@ -12,6 +12,11 @@ on:
       - proxmox/storage.sh
       - "!enroll/**/*.md"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this tested generic ISO and checksum as a public GitHub release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,6 +35,41 @@ jobs:
       - run: npx vitest run
       - run: bash test/diagnostics.sh
       - run: bash ../tests/installer/disks.sh
+      - run: dash ../tests/installer/endpoint.sh
+
+  distribution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: /installer/
+          sparse-checkout-cone-mode: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/homelab
+          key: proxmox-ve-9.2-1
+      - name: Build and inspect the public image without a checkout of any lab configuration
+        run: |
+          test ! -e config/domain
+          test ! -e installer/src/test-ca.pem
+          mkdir release
+          bash installer/build-iso.sh release/homelab-installer.iso
+          cd release
+          test "$(stat -c %s homelab-installer.iso)" -lt 2147483648
+          sha256sum homelab-installer.iso > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: >-
+          github.repository == 'Skarian/homelab' && github.ref == 'refs/heads/main' &&
+          github.event_name == 'workflow_dispatch' && inputs.publish
+        with:
+          name: public-usb
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
 
   iso:
     runs-on: ubuntu-24.04
@@ -78,3 +118,37 @@ jobs:
           name: installer-screens
           path: ${{ runner.temp }}/homelab-iso/*/monitor.ppm
           if-no-files-found: ignore
+
+  publish:
+    if: >-
+      github.repository == 'Skarian/homelab' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: [worker, iso, distribution]
+    concurrency: homelab-usb-release
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # No checkout. The isolated QEMU image never enters this artifact.
+      - name: Publish the checked media without changing the CLI latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name public-usb
+          checksum=$(sha256sum homelab-installer.iso)
+          test "$(cat SHA256SUMS)" = "$checksum"
+          tag="homelab-usb-$GITHUB_SHA"
+          if ! gh api "repos/$GH_REPO/releases/tags/$tag" > release.json; then
+            test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+            gh release create "$tag" homelab-installer.iso SHA256SUMS --target "$GITHUB_SHA" --latest=false \
+              --title "Homelab USB installer ${GITHUB_SHA:0:8}" \
+              --notes "Independent Proxmox VE installer for x86-64 hosts. Verify the ISO before flashing. At boot, compare the enrollment address with homelab enrollment status before entering your code. Build sources and instructions https://github.com/$GH_REPO/tree/$GITHUB_SHA/installer"
+            gh api "repos/$GH_REPO/releases/tags/$tag" > release.json
+          fi
+          jq -e --arg digest "sha256:${checksum%% *}" --arg target "$GITHUB_SHA" '
+            .draft == false and .prerelease == false and .target_commitish == $target and
+            ([.assets[] | select(.name == "homelab-installer.iso") | .digest] == [$digest])
+          ' release.json

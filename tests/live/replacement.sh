@@ -107,9 +107,9 @@ EOF
 boot_test_host() {
   local run failure stage='waiting for USB' previous='' saved='' vm=$work/boot-$1
   if [[ $1 == 1 ]]; then
-    progress "Building installer for $TEST_HOST at $ENROLL_URL"
+    progress "Building generic installer with trial console output"
     prepare_test_installer
-    "$work/build/build-iso.sh" "$work/test.iso" "$ENROLL_URL/answer"
+    "$work/build/build-iso.sh" "$work/test.iso" --fixture
   fi
   progress "Waiting for the Worker and opening enrollment"
   until curl -sS -o /dev/null "$ENROLL_URL/hosts"; do sleep 5; done
@@ -136,7 +136,7 @@ boot_test_host() {
     -serial file:"$vm/serial" -qmp unix:"$vm/qmp",server,nowait &
   vm_pid=$!
   echo "$vm_pid" > "$vm/pid"
-  console_wait "$vm" 'Installer code'
+  enter_address "boot-$1" "${ENROLL_URL#https://}" "${ENROLL_URL#https://}" 'Installer code'
   progress "Virtual USB boot to installer prompt took $((SECONDS-usb_start)) seconds"
   if [[ $1 == 2 ]]; then expect_old_nic_refused; fi
   enter_code "boot-$1"

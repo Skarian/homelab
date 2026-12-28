@@ -5,9 +5,15 @@ prepare_test_installer() (
   cd "$project_root/installer"
   mkdir -p "$work/build/src"
   cp build-iso.sh "$work/build/"
-  cp src/{select-disk,fetch-answer}.sh "$work/build/src/"
+  cp src/{select-disk,fetch-answer,endpoint}.sh "$work/build/src/"
   sed '/^report()/r ../tests/installer/console.sh' src/authorize.sh > "$work/build/src/authorize.sh"
 )
+
+enter_address() {
+  console_wait "$work/$1" 'Lab domain'
+  send_keys "$1" "$2" "https://$3"
+  send_keys "$1" yes "$4"
+}
 
 enter_code() {
   local code
@@ -37,7 +43,7 @@ send_keys() {
   local vm=$work/$1 offset
   offset=$(stat -c %s "$vm/serial")
   python3 - "$vm/qmp" "$2" "$console_idle_seconds" <<'PY'
-import json, socket, sys
+import json, socket, sys, time
 with socket.socket(socket.AF_UNIX) as monitor:
     monitor.settimeout(int(sys.argv[3]))
     monitor.connect(sys.argv[1])
@@ -50,10 +56,13 @@ with socket.socket(socket.AF_UNIX) as monitor:
             raise RuntimeError(reply)
     assert 'QMP' in json.loads(stream.readline())
     execute('qmp_capabilities')
-    execute('input-send-event', events=[
-        dict(type='key', data=dict(down=down, key=dict(type='qcode', data=key)))
-        for key in [*sys.argv[2], 'ret'] for down in (True, False)
-    ])
+    for char in [*sys.argv[2], 'ret']:
+        key = {'.': 'dot', '-': 'minus'}.get(char, char)
+        execute('input-send-event', events=[
+            dict(type='key', data=dict(down=down, key=dict(type='qcode', data=key)))
+            for down in (True, False)
+        ])
+        time.sleep(0.035)
 PY
   console_wait "$vm" "$3" "$((offset + 1))"
 }

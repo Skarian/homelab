@@ -1,5 +1,5 @@
 client=/opt/enroll
-url=$(cat "$client/url")
+. "$client/endpoint.sh"
 exec 3<>"/dev/$(cat /sys/class/tty/tty0/active)"
 settings=$(stty -g <&3)
 umask 077
@@ -7,10 +7,14 @@ reply=$(mktemp /run/install.XXXXXX)
 trap 'stty "$settings" <&3; rm -f "$reply"' EXIT
 report() { printf '%s\n' "$1" >&3; }
 json() { LD_LIBRARY_PATH="$client/lib" "$client/jq" "$@"; }
+stty echo icanon <&3
+choose_enrollment
+stty "$settings" <&3
 interfaces=$(cat /sys/class/net/*/address | json -Rn '{network_interfaces: [inputs | {mac: .}]}')
 request() {
   printf 'Authorization: Bearer %s\n' "${2:-}" |
-    LD_LIBRARY_PATH="$client/lib" "$client/curl" -qsS --proto '=https' --cacert /etc/ssl/certs/ca-certificates.crt -H @- \
+    LD_LIBRARY_PATH="$client/lib" "$client/curl" -qsS --proto '=https' --connect-timeout 10 --max-time 45 \
+      --cacert /etc/ssl/certs/ca-certificates.crt -H @- \
       -H 'Content-Type: application/json' --data "$interfaces" -o "$reply" -w '%{http_code}' "$url/$1"
 }
 identity() {
