@@ -22,8 +22,10 @@ does not grant membership of a lab.
    runs just build and test.
 3. The **distribution** job checks out the installer directory alone.
    It checks the base ISO and package signing key, installs the console
-   fetcher, then reads back the final image to check its scripts and CA
-   bundle. The stock assistant receives `https://enroll.invalid/answer`
+   fetcher and writes a fresh ISO so the original installer filesystem
+   takes no extra space. It reads back the BIOS and UEFI boot entries,
+   scripts and CA bundle, then checks the 2 GiB release limit.
+   The stock assistant receives `https://enroll.invalid/answer`
    as an inert placeholder. There is no per-lab URL file.
 4. **iso** boots a different image in QEMU with Secure Boot. That image
    has a test certificate and extra serial output. It types addresses,

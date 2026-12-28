@@ -50,7 +50,7 @@ docker run --rm --platform linux/amd64 --cap-add SYS_ADMIN --mount type=volume,d
     apt-get update -qq && apt-get install -qq -y proxmox-auto-install-assistant xorriso squashfs-tools >/dev/null
     # The replacement fetcher asks on the console. No live fallback or DHCP URL.
     proxmox-auto-install-assistant prepare-iso "/in/$ISO" --fetch-from http --url https://enroll.invalid/answer \
-      --tmp /tmp --output "/out/$OUT"
+      --tmp /tmp --output /tmp/prepared.iso
     xorriso -osirrox on -indev "/in/$ISO" -extract /pve-installer.squashfs /tmp/original.squashfs
     unsquashfs -no-progress -d /tmp/installer /tmp/original.squashfs
     install -m 0755 /src/fetch-answer.sh /tmp/installer/usr/bin/proxmox-fetch-answer
@@ -66,12 +66,18 @@ docker run --rm --platform linux/amd64 --cap-add SYS_ADMIN --mount type=volume,d
     if [ "$FIXTURE" = 1 ] && [ -f /src/test-ca.pem ]; then cat /src/test-ca.pem >> "$bundle"; fi
     mksquashfs /tmp/installer /tmp/pve-installer.squashfs -noappend -no-progress -comp zstd
     uuid=$(xorriso -indev "/in/$ISO" -report_system_area cmd 2>/dev/null | sed -n "s/^-volume_date uuid //p" | tr -d "\047")
-    xorriso -boot_image any keep -volume_date uuid "$uuid" -dev "/out/$OUT" \
-      -map /tmp/pve-installer.squashfs /pve-installer.squashfs
+    # An in-place edit appends another ~726 MiB SquashFS, exceeding the
+    # release asset limit. Write a fresh image and relocate the boot records.
+    xorriso -indev /tmp/prepared.iso -outdev "/out/$OUT" \
+      -map /tmp/pve-installer.squashfs /pve-installer.squashfs \
+      -boot_image any replay -volume_date uuid "$uuid"
 
-    # Read the final image back, including the stock trust store. An appended
-    # session that still boots the old fetcher must not pass as a release.
-    xorriso -osirrox on -indev "/out/$OUT" -extract /pve-installer.squashfs /tmp/result.squashfs
+    # Re-read both boot platforms and the contents of the final image.
+    xorriso -osirrox on -indev "/out/$OUT" -report_el_torito plain \
+      -extract /pve-installer.squashfs /tmp/result.squashfs > /tmp/boot-report
+    cat /tmp/boot-report
+    grep -Eq "^El Torito boot img .* BIOS +y " /tmp/boot-report
+    grep -Eq "^El Torito boot img .* UEFI +y " /tmp/boot-report
     unsquashfs -no-progress -d /tmp/check /tmp/result.squashfs \
       usr/bin/proxmox-fetch-answer usr/bin/select-disk opt/enroll etc/ssl/certs/ca-certificates.crt
     cmp /src/fetch-answer.sh /tmp/check/usr/bin/proxmox-fetch-answer
