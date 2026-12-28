@@ -108,11 +108,12 @@ provider rehearsals and restore tests. Keep those checks before activation.
 
 Setup saves the domain as the GitHub Actions repository variable
 `LAB_DOMAIN` so runners use it immediately. It also updates the local
-[`config/domain`](../config/domain) used by the USB builder and local
+[`config/domain`](../config/domain) used by local
 commands. It leaves your changes to that file alone and never commits
 or pushes. You can commit this one non-secret file through your usual
 review process. Run `homelab init` in a fresh clone to synchronize the local
-file before building media if you have not committed it.
+file if you have not committed it. Public installer media has no lab
+configuration. Compare the address at boot with `homelab enrollment status`.
 
 Later runs reuse the pinned domain. A legacy lab with existing credentials
 and no `LAB_DOMAIN` starts from its checked-in domain. Existing

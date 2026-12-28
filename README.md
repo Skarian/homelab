@@ -9,7 +9,7 @@ configured from `main` by GitHub Actions.
 - [Homelab CLI](docs/cli.md) guides setup and provides the same commands on macOS, Windows and Linux.
 - [Host inventory](hosts.json) assigns machine names and install generations.
 - [Enrollment](enroll/) binds machines to the inventory and tracks health.
-- [Installer](installer/) builds the reusable USB image.
+- [Installer](docs/operations.md#usb-image) prepares a reusable, lab-independent USB image.
 - [Proxmox](proxmox/README.md) bootstraps hosts, roles and local storage.
 - [Images](images/) pins guest templates.
 - [Terraform](terraform/) defines VMs with independent state per host in Cloudflare R2.
@@ -39,6 +39,10 @@ npm install --global --ignore-scripts https://github.com/Skarian/homelab/release
 3. [Walk through the first host, a VM change and recovery](docs/first-host.md).
    [Check the virtual tests](tests/proxmox/README.md) and
    [rehearse a restore](backups/vm/README.md) before enabling the lab.
+4. On Windows or macOS, use [`homelab usb download`](docs/cli.md#usb-and-enrollment)
+   to get and verify the generic installer. The USB asks for your lab address
+   at boot. Only open enrollment for the intended machine, and enter the
+   rotating 1Password code yourself at its console.
 
 After enrollment, run `homelab status` or `homelab health --live`.
 Use `homelab update` to upgrade the CLI. See the [command guide](docs/cli.md),

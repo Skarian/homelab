@@ -1,5 +1,5 @@
 import { isIPv4 } from 'node:net'
-import { check, decode, domainPattern, IO, isId, readDomain, repoPattern, type Data } from './io.mts'
+import { check, decode, domainPattern, IO, isId, readDomain, repoPattern, sha256, type Data } from './io.mts'
 import { GitHub } from './github.mts'
 import { dedicated, metadata, op, opId, readField } from './vault.mts'
 
@@ -95,6 +95,25 @@ export class Lab {
       'The lab domain, repository or vault differs from the private setup receipt.')
     this.binding = { vault: item.vault.id, recovery: receipt.binding.recovery }
     return this.binding
+  }
+
+  enrollmentClient() {
+    const { vault } = this.ownerVaults()
+    const token = this.io.run('op', ['read', `op://${vault}/deploy-token/password`],
+      { reason: 'Unlock 1Password and check the deployment login for this lab.' })
+    check(token && !/\s/.test(token), 'Missing deployment credential.')
+    const host = 'enroll.' + this.domain
+    const status = 'Basic ' + Buffer.from('lab:' + sha256(token + ':status')).toString('base64')
+    return {
+      read: () => this.io.request(host, '/status', {
+        headers: { Accept: 'application/json', Authorization: status },
+        reason: 'Cannot verify enrollment. Check the Worker version, login and lab DNS.',
+      }),
+      set: (open: boolean) => this.io.request(host, open ? '/open' : '/close', {
+        method: 'POST', bearer: token, headers: { Accept: 'application/json' },
+        reason: 'Enrollment change unconfirmed. Check homelab enrollment status before retrying.',
+      }),
+    }
   }
 
   async worker(path: 'alerts' | 'inventory' | 'history' | 'request-restore', data?: Data) {

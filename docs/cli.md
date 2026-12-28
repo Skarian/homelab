@@ -64,6 +64,42 @@ command to resume. See [credential groups and approvals](credentials.md#rotate)
 before changing live credentials. Continue with the [first-host checks](first-host.md#before-using-the-usb)
 before preparing a USB.
 
+## USB and enrollment
+
+These commands work in PowerShell and the macOS terminal. Downloading
+the generic installer needs only the CLI and public GitHub access. You
+can do this outside a checkout, for example in your Downloads directory.
+
+| Command | What happens |
+| --- | --- |
+| `homelab usb download --dry-run` | Read public release metadata and show the file path, size and checksum. |
+| `homelab usb download` | Ask before saving `homelab-installer.iso`. Verify its size and SHA-256 from disk. An existing file is checked and never replaced. |
+| `homelab usb verify "my installer.iso"` | Check a named file against the current public installer. Use another filename to keep a previous version. |
+
+If no installer release exists, the CLI stops. The CLI and USB have
+separate releases. A release checksum checks the download against GitHub.
+It cannot establish trust in whoever published it. Follow the
+[media guide](operations.md#usb-image) to flash the selected USB.
+
+From the trusted lab checkout, after the updated Worker is deployed,
+review the following separately from downloading or flashing media.
+
+| Command | What happens |
+| --- | --- |
+| `homelab enrollment status` | Show the trusted HTTPS address, enrollment gate and each host's declared and recorded generation. |
+| `homelab enrollment open --dry-run` | Preview the change, including whether the gate is locked. |
+| `homelab enrollment open` | Confirm the inventory, open the gate or clear a lockout, then read it back. |
+| `homelab enrollment close` | Close the gate and cancel outstanding grants. A machine that already received its install answer can still finish. |
+
+These owner commands ask before checking GitHub settings and before
+reading the private setup receipt and deployment login in 1Password.
+Status uses a derived read-only password. Opening and closing require
+separate confirmation, and repeating the same state leaves it alone.
+After an uncertain result check `homelab enrollment status` before
+trying again. Scoped operations and inventory credentials cannot open
+enrollment. Keep the rotating installer code between you and the
+verified console.
+
 ## Day-to-day use
 
 Run `homelab help`, `homelab vm` or `homelab backup restore --help` to

@@ -7,6 +7,11 @@ placement, the guest owner manages applications, and backups cover whole VMs.
 The sections below preserve previous milestones, tradeoffs and evidence.
 Earlier candidates and reviews are summarized in [the history](architecture-history.md).
 
+**The USB possession model described in the history has been retired.**
+Current [public media](operations.md#usb-image) prompts for a lab address.
+The Worker requires an open gate, an eligible generation and a rotating
+code before issuing a single-use grant. The image carries no lab secret.
+
 On 2026-12-08 the user asked Opus to implement this plan, keep it lean, and expect
 evaluation on additional lines. Proceed through the build sequence with small,
 tested commits. Technical proposals must still pass their stated tests; missing

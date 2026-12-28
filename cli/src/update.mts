@@ -9,7 +9,7 @@ import type { Result } from './output.mts'
 
 // A lab fork controls its own infrastructure. It is never the update channel
 // of a CLI installed from the upstream project.
-const source = 'Skarian/homelab'
+export const source = 'Skarian/homelab'
 const origin = 'https://github.com/' + source
 const asset = 'homelab.tgz'
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -41,9 +41,9 @@ export function releaseInfo(result: Data, current: string) {
 
 type Release = ReturnType<typeof releaseInfo>
 
-export async function download(release: Release): Promise<Buffer> {
-  const error = 'The GitHub release download failed. Your installation is unchanged.'
-  const signal = AbortSignal.timeout(90_000)
+export async function* releaseBytes(release: { url: string, size: number }, timeout: number) {
+  const error = 'The GitHub release download failed. Check connectivity and retry.'
+  const signal = AbortSignal.timeout(timeout)
   let url = release.url
   for (let count = 0; count < 4; count++) {
     const response = await fetch(url, { signal, redirect: 'manual', credentials: 'omit' })
@@ -56,16 +56,22 @@ export async function download(release: Release): Promise<Buffer> {
       continue
     }
     check(response.status === 200 && response.body, error)
-    const chunks = []
     let size = 0
     for await (const chunk of response.body) {
       size += chunk.length
       check(size <= release.size, error)
-      chunks.push(chunk)
+      yield chunk
     }
-    return Buffer.concat(chunks)
+    check(size === release.size, error)
+    return
   }
   throw new Stop(error)
+}
+
+export async function download(release: Release): Promise<Buffer> {
+  const chunks = []
+  for await (const chunk of releaseBytes(release, 90_000)) chunks.push(chunk)
+  return Buffer.concat(chunks)
 }
 
 function probe(prefix: string, version: string, cwd: string) {

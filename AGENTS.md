@@ -20,6 +20,12 @@
    secrets. Use `--allow-providers` and `--allow-vaults` only for read scopes
    the owner already approved for this run. Show the plan before applying.
    Provider consent, activation and USB preparation are separate decisions.
+5. For USB preparation, preview `homelab usb download --dry-run`. Explain
+   the file download, USB erasure, enrollment and system disk erasure
+   separately. Use `homelab enrollment status` to show the trusted address
+   and declared and recorded generations. Ask before opening or closing
+   enrollment. The owner enters the installer code at the machine itself.
+   Never fetch a code for them or ask for one in chat.
 
 # Work Log
 

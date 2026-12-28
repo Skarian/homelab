@@ -186,43 +186,73 @@ for the exact folder and state key. Use **Backup rehearsal** with
 `retry_cleanup` and the completed parent run ID to retry Drive cleanup.
 These jobs can access real providers. Run only trusted main code.
 
-For the physical lab, open enrollment once after the initial Worker deployment
-and approval to accept the declared host. A new or restored store stays closed
-until you reconcile its records. Keep the bearer token out of arguments and logs.
+For interactive inspection of a restored backup on disposable infrastructure,
+see [Interactive backup rehearsal](staging.md).
 
-```bash
-domain=${DOMAIN:-$(<config/domain)}
-token=$(op read "op://${OP_VAULT:-$domain}/deploy-token/password") &&
-  printf 'Authorization: Bearer %s\n' "$token" |
-  curl -fsS -X POST -H @- "https://enroll.$domain/open"
-unset token
+## Enrollment controls
+
+Deploy the current Worker first. In the trusted checkout on either
+operator machine, run the following before opening the gate.
+
+```sh
+homelab enrollment status
+homelab enrollment open --dry-run
 ```
 
-The global open flag stays set after a claim. A served generation is
-ineligible for another install. Without a pending name, a new machine cannot
-claim one. Reopening also resets failed attempts and preserves code replay
-protection. Disabling Deploy alone does not revoke a published Worker.
+Compare the domain and declared and recorded generations with the intended
+inventory. A new or restored store stays closed until you reconcile its
+records. If a previously installed machine appears to be new, stop and
+recover its records. Run `homelab enrollment open` only after approval.
+Use `homelab enrollment close` after the install. Both recheck the result.
+Keep deployment credentials out of shell arguments and chat.
 
-For interactive inspection of a restored backup on disposable infrastructure,
-see [Interactive backup rehearsal](staging.md). It has a separate environment,
-tailnet identity and Google account.
+The gate is global and stays open after a claim. A served generation
+cannot be claimed again. Reopening after lockout resets failed attempts
+and preserves code replay protection. Closing invalidates any outstanding
+install grant. It cannot undo an install answer, network access or a disk
+erase already authorized. Disabling Deploy alone leaves the Worker online.
 
 ## USB image
 
-In the dedicated vault, use a Login named `installer` with a one-time password
-field named `otp`. Use a random 20-byte Base32 secret (32 characters) in
-`otpauth://totp/Homelab?secret=<seed>` without extra parameters. Keep the default six digits and 30 seconds.
-After rotation, run **Actions → Deploy → Run workflow** on `main` with default
-inputs and verify publication. Keep old password-bearing images private.
+Use the same generic ISO on Windows or macOS, including Apple Silicon.
+The installer boots an x86-64 Proxmox **target**. The operator computer
+only downloads the image and writes a USB drive.
 
-Build with Docker on Linux or in Git Bash with Docker Desktop in Linux mode.
-
-```bash
-bash installer/build-iso.sh homelab-installer.iso
+```sh
+homelab usb download
 ```
 
-The build verifies the pinned Proxmox ISO and embeds the enrollment URL.
-The rotating-code secret stays off the image.
+The CLI verifies the downloaded ISO automatically. To recheck a file, run
+`homelab usb verify homelab-installer.iso`. Stop on a mismatch. See the
+[installer build and release instructions](../installer/README.md) for
+the source and the separate test image.
+
+After approval, open [balenaEtcher](https://etcher.io/), choose **Flash
+from file** and select the verified ISO. Choose the intended USB drive by
+model and capacity, check it again and flash. **This erases that USB drive.**
+Wait for validation and eject it. Decline any OS offer to format the result.
+
+At boot, enter `example.com` or `https://enroll.example.com`, substituting
+your own lab. Compare the displayed HTTPS origin with `homelab enrollment
+status` on your trusted computer. Type `no` to edit, press Enter to cancel,
+or type `yes` to send network card addresses. DHCP can already be active.
+The installer checks TLS and follows no redirects. A different domain can
+have a valid TLS certificate too. Never give a code to an unexpected site,
+a support person or an agent.
+
+The public image has no lab address, enrollment credential or network key.
+Anyone knowing the address can query readiness. With an eligible target,
+five failed code attempts can lock enrollment. An attacker who obtains
+a live code while enrollment is open could claim an eligible machine.
+The server checks the code, host reservation, recovery record and GitHub
+dispatch before issuing a short-lived grant. The typed `erase` protects
+the local disk. The server authenticates the grant separately. A different
+secret in the install answer authorizes first boot and the single-use
+Tailscale key. Protect that answer and first-boot logs.
+
+Guided setup creates `installer/otp` in the lab vault with a random
+20-byte Base32 secret and default six-digit, 30-second codes. After
+rotation verify Worker publication. Keep old password-bearing images private.
 
 ## Onboarding a host
 
@@ -419,7 +449,8 @@ networks or hardware assignment, start empty and add the VM after discovery.
   can use that reinstall authorization. Keep inventory keys stable; renaming a key
   declares a new machine, not an automatic rename of an enrolled host.
 
-Boot the USB before or after merging the declaration. Choose automated installation.
+Boot the USB before or after merging the declaration. Choose automated installation
+and confirm [the trusted enrollment address](#usb-image).
 When prompted, enter the current installer code. Check the host, generation and
 disk before typing `erase`. Enter alone cancels. Confirmation expires after ten
 minutes. Five consecutive bad codes across all clients lock enrollment. Reopen it and reboot the USB.
@@ -644,14 +675,14 @@ A hard stop can prevent final collection. If the entire workflow stops,
 run `bash tests/live/cleanup.sh RUN_ID-ATTEMPT` with the same Cloudflare
 credentials, account ID, zone ID and DOMAIN. Check Drive and R2 separately.
 
-Open `https://enroll.<domain>/status` as `lab`. Derive the read-only password
-locally in Bash with 1Password unlocked. Never enter the deploy token in a browser.
+Run `homelab enrollment status` on either computer to check enrollment
+progress. For the optional browser view open `https://enroll.<domain>/status`
+as `lab`. With the owner's approval derive the read-only password in a
+private terminal on either OS. Replace `LAB_VAULT` with the dedicated
+vault name. Keep the result private. Never paste the deploy token into a browser.
 
-```bash
-domain=${DOMAIN:-$(<config/domain)}
-token=$(op read "op://${OP_VAULT:-$domain}/deploy-token/password") &&
-  printf '%s' "$token:status" | sha256sum | cut -d' ' -f1
-unset token
+```sh
+op read "op://LAB_VAULT/deploy-token/password" | node -e "const t=require('fs').readFileSync(0,'utf8').trim(); if(t) console.log(require('crypto').createHash('sha256').update(t+':status').digest('hex'))"
 ```
 
 The page refreshes every 15 seconds. “Answered” means waiting for first boot.
@@ -672,7 +703,7 @@ backup failure from a lost report. The token covers one host and generation.
   and `ENROLL_URL`, join the tailnet, run `deploy/hosts.sh`, then re-enable the workflow.
 - **Enrollment records:** each deployment saves an export to R2 (`enroll/`). Durable
   Objects also keep 30 days of point-in-time recovery. To restore, POST the export to
-  `/import`, compare its generations with `hosts.json`, then POST `/open`.
+  `/import`, compare its generations with `hosts.json`, then run `homelab enrollment open`.
   Records now use `host:<name>` and include discovered `macs`; old serial-keyed trial
   exports must be reconciled before opening enrollment, never treated as an empty lab.
 - **All NICs replaced** — power off the old host and retire its verified Tailscale device.

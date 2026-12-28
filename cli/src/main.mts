@@ -3,11 +3,13 @@ import { alerts, health } from './health.mts'
 import { approve, backups, power, restore, staging } from './actions.mts'
 import { completion, help, parse, versions } from './commands.mts'
 import { doctor } from './doctor.mts'
+import { enrollment } from './enrollment.mts'
 import { credentials, options } from './setup/wizard.mts'
 import { capacity, devices, hosts, inspectHost, inspectVm, ssh, vms } from './inventory.mts'
 import { hostName, Lab, vmName } from './lab.mts'
 import { instructions, IO, safe, Stop, usage } from './io.mts'
 import { update } from './update.mts'
+import { usb } from './usb.mts'
 import type { Result } from './output.mts'
 
 async function run(io: IO, input: ReturnType<typeof parse>): Promise<Result> {
@@ -19,6 +21,8 @@ async function run(io: IO, input: ReturnType<typeof parse>): Promise<Result> {
   if (name === 'completion') return completion(key)
   if (name === 'update') return update(io, !!args.check)
   if (name === 'doctor') return doctor(io, args)
+  if (area === 'usb') return usb(io, action, key, !!args['dry-run'])
+  if (area === 'enrollment') return enrollment(io, action, args)
   if (name === 'init' || area === 'credentials') return credentials(io, options(name, args, parts))
 
   for (const h of [args.host, args.source, args.to, ...(area === 'host' && key ? [key] : [])])

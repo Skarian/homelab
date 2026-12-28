@@ -52,6 +52,11 @@ interface Command {
 export const commands: Command[] = [
   { name: 'init', summary: 'Set up or reconcile the current fork and its vaults', flags: plan },
   { name: 'doctor', summary: 'Check local tools and checkout. Provider checks are opt-in.', flags: ['tools-only', 'providers', 'allow-providers'] },
+  { name: 'usb download', summary: 'Download and verify the public installer without writing a USB drive', flags: ['dry-run', 'yes'], positional: '[FILE.iso]' },
+  { name: 'usb verify', summary: 'Check an existing ISO against the current public release', flags: [], positional: '[FILE.iso]' },
+  { name: 'enrollment status', summary: 'Show the trusted installer URL, enrollment gate and host generations', flags: [...common, ...reads] },
+  { name: 'enrollment open', summary: 'Allow eligible installs with a fresh code and reset a lockout', flags: [...write, 'dry-run', ...reads] },
+  { name: 'enrollment close', summary: 'Block new installs and cancel unspent grants', flags: [...write, 'dry-run', ...reads] },
   { name: 'status', summary: 'Summarize host reports, jobs and dashboard URLs', flags: [...common, 'live'] },
   { name: 'health', summary: 'Check host health, backups and incidents (exit 4 if unhealthy or unknown)', flags: [...common, 'host', 'live'] },
   { name: 'host list', summary: 'List enrolled and pending hosts', flags: common },
@@ -99,7 +104,9 @@ export function help(name: string): Result {
       fields(Object.fromEntries(entries.map(c => [usageFor(c), c.summary])))]
   if (name === 'credentials rotate') text.push('Groups  ' + rotationGroups.join(', ') + '\nUse --all for all groups and add --staging to include staging.')
   if (name === 'doctor') text.push('Local checks never install or update tools. --providers checks GitHub, Cloudflare, Tailscale and 1Password sign-ins without listing vaults or reading items.')
-  if (match?.flags.includes('allow-vaults')) text.push('Review provider settings, then vault access, then the proposed changes. Even a preview reads managed items. Explain these batches to the owner before using approval flags. Read approvals cannot authorize writes.')
+  if (name.startsWith('usb ')) text.push('Defaults to homelab-installer.iso in the current directory. Uses the public upstream GitHub release. No sign-in or lab checkout required. Never writes to a device.')
+  if (name.startsWith('enrollment ')) text.push('Review GitHub settings, then the 1Password setup receipt and deployment login. Check the domain and generations before opening enrollment. Never give your rotating code to an agent.')
+  else if (match?.flags.includes('allow-vaults')) text.push('Review provider settings, then vault access, then the proposed changes. Even a preview reads managed items. Explain these batches to the owner before using approval flags. Read approvals cannot authorize writes.')
   if (match?.flags.includes('confirm')) text.push('Review --dry-run before changing power. Only the owner can authorize this action.')
   if (name === 'backup restore') text.push('Example  homelab backup restore 302 --source first --snapshot vm/302/2026-12-23T02:32:41Z --to second --id 402 --storage local-lvm')
   if (!name) text.push('Start with homelab doctor. Review each proposed batch with the owner before continuing.\nUse homelab <command> --help for details or homelab --version for the version.')
@@ -134,7 +141,7 @@ export function parse(argv: string[]) {
   const name = group && parts.length ? head + ' ' + parts.shift() : head
   const def = commands.find(c => c.name === name)
   const positional = def?.positional
-  const validCount = positional === '[GROUP ...]' || (positional === '[HOST]' ? parts.length <= 1 :
+  const validCount = positional === '[GROUP ...]' || (positional?.startsWith('[') ? parts.length <= 1 :
     parts.length === (positional ? 1 : 0))
   if (args.help || (!def && (!name || (group && name === head)))) {
     usage(!parts.length || validCount, 'Unexpected help argument.')
