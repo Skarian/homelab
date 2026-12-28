@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { GitHub } from '../dist/github.mjs'
 import { Lab } from '../dist/lab.mjs'
@@ -122,6 +122,29 @@ test('errors use one JSON record and never reflect unknown arguments, credential
   assert.equal(result.status, 1)
   assert.match(JSON.parse(result.stdout).error.message, /HOMELAB_DOMAIN/)
   assert.ok(!result.stdout.includes(forbidden))
+})
+
+test('Unix op receives JSON on a pipe and passes arguments literally', { skip: process.platform === 'win32' }, t => {
+  const dir = temporary(t)
+  const hook = join(dir, 'hook')
+  writeFileSync(hook, 'exit 99\n')
+  writeFileSync(join(dir, 'op'), `#!/usr/bin/env node
+    const fs = require('node:fs')
+    if (!fs.fstatSync(0).isFIFO()) process.exit(2)
+    if (process.argv.length !== 5 || process.argv[4] !== '$(exit 1) *') process.exit(3)
+    if (JSON.parse(fs.readFileSync(0, 'utf8')).value.length !== 131072) process.exit(4)
+    console.log('ok')
+  `, { mode: 0o700 })
+  const path = process.env.PATH
+  try {
+    process.env.PATH = dir
+    const env = { PATH: dirname(process.execPath), BASH_ENV: hook, HOME: dir }
+    const io = new IO()
+    for (const verb of ['get', 'create', 'edit'])
+      assert.equal(io.run('op', ['item', verb, '$(exit 1) *'], {
+        env, isolated: true, data: { value: 'x'.repeat(131072) },
+      }), 'ok')
+  } finally { process.env.PATH = path }
 })
 
 test('external tools receive only the intended credentials', () => {

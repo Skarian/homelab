@@ -169,7 +169,15 @@ export class IO {
   run(tool: string, args: string[], options: RunOptions = {}): string {
     const cmd = executable(tool)
     check(cmd, install[tool])
-    const result = spawnSync(cmd[0], [...cmd.slice(1), ...args], {
+    // On Unix Node supplies a socket for stdin. Give op a real pipe for
+    // JSON input so it recognizes '-' as stdin, including on item writes.
+    // -p ignores shell hooks. exec keeps timeouts directed at op itself.
+    // Only the fixed script is interpreted. No JSON in argv or on disk.
+    const pipe = tool === 'op' && options.data !== undefined && process.platform !== 'win32'
+    const [program, ...argv] = pipe
+      ? ['/bin/bash', '-p', '-c', 'exec "$@" < <(/bin/cat)', 'homelab-op', ...cmd, ...args]
+      : [...cmd, ...args]
+    const result = spawnSync(program, argv, {
       cwd: options.cwd ?? this.cwd, timeout: (options.timeout ?? 90) * 1000,
       windowsHide: true, maxBuffer: 16 * 1024 * 1024, input: body(options.data),
       env: options.isolated ? options.env : childEnv(tool, options.env),

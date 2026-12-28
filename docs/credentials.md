@@ -40,6 +40,13 @@ the same account in that session. Locking the app or leaving the CLI idle
 for ten minutes can trigger another prompt. If prompts repeat on consecutive
 calls, decline the request and check the terminal session before retrying.
 
+If setup reports a failed `op item get - (batch)`, it has already listed
+the vaults and items. The CLI requests only the managed items in one batch
+and stops on failure. Keep the operation name when reporting an error.
+Leave out vault names, item IDs and raw provider output. On macOS and Linux,
+the CLI uses `/bin/bash` and `/bin/cat` to pipe JSON into 1Password without
+putting it in command arguments or temporary files.
+
 If CLI integration is already enabled and the CLI sees no accounts on
 macOS 27, [check the terminal app's permissions](https://www.1password.dev/cli/app-integration).
 In System Settings → Privacy & Security → Files & Folders, find the app that

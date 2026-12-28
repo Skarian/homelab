@@ -1,24 +1,33 @@
 // Explicit CI smoke test. The regular suite never needs provider software.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { join } from 'node:path'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { PassThrough, Writable } from 'node:stream'
+import { Worker } from 'node:worker_threads'
 import { doctor } from '../dist/doctor.mjs'
 import { executable, IO } from '../dist/io.mjs'
 import { verifyKey } from '../dist/setup/access.mjs'
+import { Vault } from '../dist/vault.mjs'
 import { Providers } from './providers.mjs'
 
-test('real op with a clean profile stops doctor and preview without a vault request', async t => {
-  const lab = new Providers(t)
-  const dir = join(lab.cwd, 'empty profile')
+function emptyProfile(cwd) {
+  const dir = join(cwd, 'empty profile')
   mkdirSync(dir, { mode: 0o700 })
-  const env = {
+  return {
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dir, USERPROFILE: dir,
     LOCALAPPDATA: dir, APPDATA: dir, XDG_CONFIG_HOME: dir, OP_CONFIG_DIR: dir,
     OP_BIOMETRIC_UNLOCK_ENABLED: 'false', OP_CACHE: 'false', NO_COLOR: '1',
   }
+}
+
+test('real op with a clean profile stops doctor and preview without a vault request', async t => {
+  const lab = new Providers(t)
+  const env = emptyProfile(lab.cwd)
+  const dir = env.HOME
   const real = new IO()
   real.cwd = dir
   const op = (args, opts) => real.run('op', args, { ...opts, env, isolated: true })
@@ -43,6 +52,37 @@ test('real op with a clean profile stops doctor and preview without a vault requ
   await assert.rejects(lab.execute('init', { 'dry-run': true }), /cannot see an account from this terminal/)
   assert.equal(reads.length, 2)
   assert.deepEqual(lab.writes, [])
+})
+
+test('real op reads eight managed items in one batch from a loopback Connect fixture', async t => {
+  const lab = new Providers(t)
+  const id = 'v'.repeat(26)
+  const rows = Array.from('abcdefgh', letter => ({
+    id: letter.repeat(26), title: 'test-' + letter, vault: { id }, version: 1, category: 'LOGIN',
+  }))
+  // A separate event loop serves the synchronous CLI. Connect supports item get,
+  // so supply the list locally and exercise the actual batch request and parser.
+  const server = new Worker(new URL('./connect.mjs', import.meta.url), { workerData: rows, env: {} })
+  t.after(() => server.terminate())
+  const [port] = await once(server, 'message')
+  const env = { ...emptyProfile(lab.cwd), OP_CONNECT_HOST: 'http://127.0.0.1:' + port, OP_CONNECT_TOKEN: 'fixture' }
+  const real = new IO()
+  real.cwd = env.HOME
+  let reads = 0
+  lab.run = (tool, args, opts) => {
+    assert.equal(tool, 'op')
+    if (args[1] === 'list') return JSON.stringify(rows)
+    assert.deepEqual(args, ['item', 'get', '-', '--vault', id, '--reveal', '--format=json'])
+    assert.equal(++reads, 1)
+    // Compare with the original transport using only the synthetic profile.
+    const [bin] = executable('op')
+    const direct = spawnSync(bin, args, { cwd: real.cwd, env, input: JSON.stringify(opts.data), timeout: 10000 })
+    t.diagnostic('Direct Node stdin control exit status: ' + direct.status)
+    return real.run(tool, args, { ...opts, isolated: true, env, timeout: 10 })
+  }
+  const vault = new Vault(lab, 'fixture', [{ id, name: 'fixture' }], rows.map(row => row.title))
+  assert.equal(reads, 1)
+  for (const row of rows) assert.equal(vault.items[row.title].id, row.id)
 })
 
 test('real OpenSSH accepts the setup stdin format and rejects a malformed public key', () => {
