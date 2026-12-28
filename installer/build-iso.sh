@@ -48,10 +48,8 @@ docker run --rm --platform linux/amd64 --cap-add SYS_ADMIN --mount type=volume,d
     echo "deb [signed-by=/usr/share/keyrings/proxmox.gpg] https://download.proxmox.com/debian/pve trixie pve-no-subscription" \
       > /etc/apt/sources.list.d/pve.list
     apt-get update -qq && apt-get install -qq -y proxmox-auto-install-assistant xorriso squashfs-tools >/dev/null
-    # The replacement fetcher asks on the console. No live fallback or DHCP URL.
-    proxmox-auto-install-assistant prepare-iso "/in/$ISO" --fetch-from http --url https://enroll.invalid/answer \
-      --tmp /tmp --output /tmp/prepared.iso
-    xorriso -osirrox on -indev "/in/$ISO" -extract /pve-installer.squashfs /tmp/original.squashfs
+    xorriso -osirrox on -indev "/in/$ISO" -report_el_torito cmd \
+      -extract /pve-installer.squashfs /tmp/original.squashfs
     unsquashfs -no-progress -d /tmp/installer /tmp/original.squashfs
     install -m 0755 /src/fetch-answer.sh /tmp/installer/usr/bin/proxmox-fetch-answer
     install -m 0755 /src/select-disk.sh /tmp/installer/usr/bin/select-disk
@@ -66,15 +64,22 @@ docker run --rm --platform linux/amd64 --cap-add SYS_ADMIN --mount type=volume,d
     if [ "$FIXTURE" = 1 ] && [ -f /src/test-ca.pem ]; then cat /src/test-ca.pem >> "$bundle"; fi
     mksquashfs /tmp/installer /tmp/pve-installer.squashfs -noappend -no-progress -comp zstd
     uuid=$(xorriso -indev "/in/$ISO" -report_system_area cmd 2>/dev/null | sed -n "s/^-volume_date uuid //p" | tr -d "\047")
-    # An in-place edit appends another ~726 MiB SquashFS, exceeding the
-    # release asset limit. Write a fresh image and relocate the boot records.
-    xorriso -indev /tmp/prepared.iso -outdev "/out/$OUT" \
+    # Replay the unmodified hybrid boot layout. After the assistant appends
+    # its settings the old partition boundaries cannot be replayed safely.
+    # Replacing the large SquashFS here also avoids carrying both copies.
+    xorriso -indev "/in/$ISO" -outdev "/tmp/$ISO" \
       -map /tmp/pve-installer.squashfs /pve-installer.squashfs \
       -boot_image any replay -volume_date uuid "$uuid"
+    # Only the small automated-install configuration is appended in place.
+    # The replacement fetcher asks on the console. No live fallback or DHCP URL.
+    proxmox-auto-install-assistant prepare-iso "/tmp/$ISO" --fetch-from http --url https://enroll.invalid/answer \
+      --tmp /tmp --output "/out/$OUT"
 
     # Re-read both boot platforms and the contents of the final image.
-    xorriso -osirrox on -indev "/out/$OUT" -report_el_torito plain \
+    xorriso -osirrox on -indev "/out/$OUT" -report_el_torito plain -report_system_area plain \
+      -extract /auto-installer-mode.toml /tmp/check-mode.toml \
       -extract /pve-installer.squashfs /tmp/result.squashfs > /tmp/boot-report
+    grep -Fq "https://enroll.invalid/answer" /tmp/check-mode.toml
     cat /tmp/boot-report
     grep -Eq "^El Torito boot img .* BIOS +y " /tmp/boot-report
     grep -Eq "^El Torito boot img .* UEFI +y " /tmp/boot-report
