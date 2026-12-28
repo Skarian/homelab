@@ -16,6 +16,32 @@ import { doctor } from '../dist/doctor.mjs'
 import { installRelease, releaseInfo } from '../dist/update.mjs'
 import { Providers, domain } from './providers.mjs'
 
+const nativeEnv = process.env
+const fixtureKeys = [
+  'HOMELAB_DOMAIN', 'HOMELAB_REPO', 'HOMELAB_OPERATIONS_TOKEN', 'OPERATIONS_TOKEN',
+  'HOMELAB_PVE_READERS', 'HOMELAB_PDM_READER', 'TERM', 'NO_COLOR',
+]
+const initialFixtures = Object.fromEntries(fixtureKeys.map(k => [k, process.env[k]]))
+
+// Mutate only the specified keys on the native process.env object and restore
+// them afterwards, preserving Windows case-insensitive PATH/Path lookups.
+async function withEnv(overrides, fn) {
+  const saved = new Map()
+  for (const [key, value] of Object.entries(overrides)) {
+    saved.set(key, process.env[key])
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  try {
+    return await fn()
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
 async function withTTY(fn) {
   const input = new PassThrough()
   let screen = ''
@@ -104,12 +130,10 @@ test('human formatting helpers and zero-host screens give clear guidance instead
 
   const io = new IO()
   io.json = io.nonInteractive = true
-  const original = { ...process.env }
-  Object.assign(process.env, {
+  await withEnv({
     HOMELAB_DOMAIN: 'example.test', HOMELAB_REPO: 'owner/lab', HOMELAB_OPERATIONS_TOKEN: 'op-token-value',
     HOMELAB_PVE_READERS: JSON.stringify({ 'first:g1': 'reader-token-value-12345678901234567890' }),
-  })
-  try {
+  }, async () => {
     io.request = async (_host, path) => {
       if (path === '/inventory') return { domain: 'example.test', hosts: [] }
       if (path === '/alerts') return { enabled: false, active: [], history: [], jobs: {}, reports: {}, backups: {} }
@@ -140,9 +164,7 @@ test('human formatting helpers and zero-host screens give clear guidance instead
 
     const alertList = await alerts(lab, 'list')
     assert.match(alertList.text, /No alert history recorded yet/)
-  } finally {
-    process.env = original
-  }
+  })
 })
 
 test('power dry-run renders readable guest table while preserving exact confirmation token and human host uptime', async () => {
@@ -150,12 +172,10 @@ test('power dry-run renders readable guest table while preserving exact confirma
   const ca = '-----BEGIN CERTIFICATE-----\nfixture'
   const io = new IO()
   io.json = io.nonInteractive = true
-  const original = { ...process.env }
-  Object.assign(process.env, {
+  await withEnv({
     HOMELAB_DOMAIN: 'example.test', HOMELAB_REPO: 'owner/lab', HOMELAB_OPERATIONS_TOKEN: 'op-token-value',
     HOMELAB_PVE_READERS: JSON.stringify({ 'first:g1': 'reader-token-value-12345678901234567890' }),
-  })
-  try {
+  }, async () => {
     io.request = async (host, path) => {
       if (host === 'enroll.example.test') {
         if (path === '/inventory') return { domain: 'example.test', hosts: [{ name: 'first', generation: 1, state: 'verified', address: '100.64.0.2', ca }] }
@@ -177,21 +197,17 @@ test('power dry-run renders readable guest table while preserving exact confirma
     assert.doesNotMatch(dry.text, /onboot1/)
     assert.deepEqual(dry.data.guests, ['202:delphi:running:onboot1'])
     assert.match(dry.text, /homelab host shutdown first --confirm/)
-  } finally {
-    process.env = original
-  }
+  })
 })
 
 test('interactive backup restore and staging stop use choices instead of requiring manual copy-paste', async () => {
   const ca = '-----BEGIN CERTIFICATE-----\nfixture'
   const GiB = 1024 ** 3
   const io = new IO()
-  const original = { ...process.env }
-  Object.assign(process.env, {
+  await withEnv({
     HOMELAB_DOMAIN: 'example.test', HOMELAB_REPO: 'owner/lab', HOMELAB_OPERATIONS_TOKEN: 'op-token-value',
     HOMELAB_PVE_READERS: JSON.stringify({ 'first:g1': 'reader-token-value-12345678901234567890' }),
-  })
-  try {
+  }, async () => {
     Object.defineProperty(io, 'interactive', { get: () => true })
     const chosen = []
     io.choose = async (msg, opts) => { chosen.push(msg); return opts[0].value }
@@ -231,9 +247,7 @@ test('interactive backup restore and staging stop use choices instead of requiri
     const stopped = await staging(lab, 'stop', {})
     assert.equal(stopped.data.run, 101)
     assert.equal(chosen.some(m => /staging run/i.test(m)), true)
-  } finally {
-    process.env = original
-  }
+  })
 })
 
 test('enrollment zero-host status and USB preview render clear human guidance', async () => {
@@ -249,10 +263,10 @@ test('enrollment zero-host status and USB preview render clear human guidance', 
   assert.match(preview.text, /1\.42 GiB/)
   assert.match(preview.text, /separate step/)
 
-  const orig = process.env
-  process.env = { ...process.env }
-  delete process.env.HOMELAB_DOMAIN
-  try {
+  await withEnv({
+    HOMELAB_DOMAIN: undefined, HOMELAB_OPERATIONS_TOKEN: undefined,
+    OPERATIONS_TOKEN: undefined, HOMELAB_PVE_READERS: undefined, HOMELAB_PDM_READER: undefined,
+  }, async () => {
     const eio = new IO()
     eio.json = true
     const vault = 'v'.repeat(26), recovery = 'r'.repeat(26)
@@ -268,9 +282,7 @@ test('enrollment zero-host status and USB preview render clear human guidance', 
     eio.request = async () => ({ domain: 'example.test', open: false, locked: false, hosts: [] })
     const status = await enrollment(eio, 'status', { repo: 'owner/lab', 'allow-providers': true, 'allow-vaults': true })
     assert.match(status.text, /No hosts are declared in hosts\.json yet/)
-  } finally {
-    process.env = orig
-  }
+  })
 })
 
 test('safe strips all escapes while safeStyled preserves trusted SGR on color TTY without artifacts', async () => {
@@ -279,43 +291,37 @@ test('safe strips all escapes while safeStyled preserves trusted SGR on color TT
   assert.equal(safe('\x1b[31mred\x1b[39m\x1b[2J\x1b]0;title\x07\x1b'), 'red')
 
   const origTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
-  const origTerm = process.env.TERM
-  const origNoColor = process.env.NO_COLOR
-  try {
-    process.env.TERM = 'xterm-256color'
-    delete process.env.NO_COLOR
-    Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
+  await withEnv({ TERM: 'xterm-256color', NO_COLOR: undefined }, async () => {
+    try {
+      Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true })
 
-    const h = safeStyled(heading('Hi', 'sub'))
-    assert.equal(h.includes('\x1b[1mHi\x1b[22m'), true)
-    assert.doesNotMatch(h, /(?:^|[^\x1b])\[1m/)
+      const h = safeStyled(heading('Hi', 'sub'))
+      assert.equal(h.includes('\x1b[1mHi\x1b[22m'), true)
+      assert.doesNotMatch(h, /(?:^|[^\x1b])\[1m/)
 
-    const grid = safeStyled(table(['STATUS', 'MODEL'], [[badge('ready', 'good'), '\x1b[31mEVIL\x1b[39m']]))
-    assert.equal(grid.includes('\x1b[32mready\x1b[39m'), true)
-    assert.equal(grid.includes('\x1b[31m'), false)
-    assert.equal(grid.includes('EVIL'), true)
+      const grid = safeStyled(table(['STATUS', 'MODEL'], [[badge('ready', 'good'), '\x1b[31mEVIL\x1b[39m']]))
+      assert.equal(grid.includes('\x1b[32mready\x1b[39m'), true)
+      assert.equal(grid.includes('\x1b[31m'), false)
+      assert.equal(grid.includes('EVIL'), true)
 
-    const kv = safeStyled(fields({ State: badge('ok', 'good'), Host: '\x1b[31mBAD\x1b[39m' }))
-    assert.equal(kv.includes('\x1b[32mok\x1b[39m'), true)
-    assert.equal(kv.includes('\x1b[31m'), false)
+      const kv = safeStyled(fields({ State: badge('ok', 'good'), Host: '\x1b[31mBAD\x1b[39m' }))
+      assert.equal(kv.includes('\x1b[32mok\x1b[39m'), true)
+      assert.equal(kv.includes('\x1b[31m'), false)
 
-    // doctor.data.next must never contain ANSI escapes even on a color TTY.
-    const doc = await doctor(new IO(), { 'tools-only': true }, () => ['synthetic'])
-    assert.equal(doc.data.next.includes('\x1b'), false)
-    assert.doesNotMatch(doc.data.next, /\[1m/)
+      // doctor.data.next must never contain ANSI escapes even on a color TTY.
+      const doc = await doctor(new IO(), { 'tools-only': true }, () => ['synthetic'])
+      assert.equal(doc.data.next.includes('\x1b'), false)
+      assert.doesNotMatch(doc.data.next, /\[1m/)
 
-    // With NO_COLOR set, neither escapes nor artifacts appear.
-    process.env.NO_COLOR = '1'
-    const plain = safeStyled(heading('Hi'))
-    assert.equal(plain, 'Hi')
-  } finally {
-    if (origTTY) Object.defineProperty(process.stdout, 'isTTY', origTTY)
-    else delete process.stdout.isTTY
-    if (origTerm === undefined) delete process.env.TERM
-    else process.env.TERM = origTerm
-    if (origNoColor === undefined) delete process.env.NO_COLOR
-    else process.env.NO_COLOR = origNoColor
-  }
+      // With NO_COLOR set, neither escapes nor artifacts appear.
+      process.env.NO_COLOR = '1'
+      const plain = safeStyled(heading('Hi'))
+      assert.equal(plain, 'Hi')
+    } finally {
+      if (origTTY) Object.defineProperty(process.stdout, 'isTTY', origTTY)
+      else delete process.stdout.isTTY
+    }
+  })
 
   // Untrusted choice labels and hints are sanitized before reaching Clack.
   await withTTY(async ({ io, send, screen }) => {
@@ -340,12 +346,10 @@ test('all help screens wrap within 80 columns and devices use plain English head
   const GiB = 1024 ** 3
   const io = new IO()
   io.json = io.nonInteractive = true
-  const original = { ...process.env }
-  Object.assign(process.env, {
+  await withEnv({
     HOMELAB_DOMAIN: 'example.test', HOMELAB_REPO: 'owner/lab', HOMELAB_OPERATIONS_TOKEN: 'op-token-value',
     HOMELAB_PVE_READERS: JSON.stringify({ 'first:g1': 'reader-token-value-12345678901234567890' }),
-  })
-  try {
+  }, async () => {
     io.request = async (host, path) => {
       if (host === 'enroll.example.test')
         return { domain: 'example.test', hosts: [{ name: 'first', generation: 1, state: 'verified', address: '100.64.0.2', ca }] }
@@ -360,9 +364,7 @@ test('all help screens wrap within 80 columns and devices use plain English head
     assert.match(res.text, /PCI devices/)
     assert.match(res.text, /USB devices/)
     assert.doesNotMatch(res.text, /\bdevpath\b|\biommugroup\b/)
-  } finally {
-    process.env = original
-  }
+  })
 })
 
 test('dry-run and prepare follow-up commands preserve exact groups, flags and --repo without auto-approving', async t => {
@@ -410,12 +412,10 @@ test('dry-run and prepare follow-up commands preserve exact groups, flags and --
   const GiB = 1024 ** 3
   const io = new IO()
   io.json = io.nonInteractive = true
-  const original = { ...process.env }
-  Object.assign(process.env, {
+  await withEnv({
     HOMELAB_DOMAIN: 'example.test', HOMELAB_OPERATIONS_TOKEN: 'op-token-value',
     HOMELAB_PVE_READERS: JSON.stringify({ 'first:g1': 'reader-token-value-12345678901234567890' }),
-  })
-  try {
+  }, async () => {
     io.request = async (host, path) => {
       if (host === 'enroll.example.test') {
         if (path === '/inventory') return { domain: 'example.test', hosts: [{ name: 'first', generation: 1, state: 'verified', address: '100.64.0.2', ca }] }
@@ -446,9 +446,7 @@ test('dry-run and prepare follow-up commands preserve exact groups, flags and --
       snapshot: 'vm/202/2026-12-23T02:32:41Z', to: 'first', id: '402', storage: 'local-lvm',
     })
     assert.match(rPrep.text, /homelab backup approve b{32} --repo owner\/custom-fork/)
-  } finally {
-    process.env = original
-  }
+  })
 })
 
 test('spinners stop cleanly on thrown errors without leaking timers, and notices are bundled', async () => {
@@ -458,10 +456,10 @@ test('spinners stop cleanly on thrown errors without leaking timers, and notices
   for (const pkg of ['@clack/prompts', 'picocolors', 'cli-table3']) assert.ok(notices.includes(pkg), pkg)
 
   // Enrollment throws inside enrollmentClient() on a TTY -> spinner must fail/stop cleanly.
-  const origEnv = process.env
-  process.env = { ...process.env }
-  delete process.env.HOMELAB_DOMAIN
-  try {
+  await withEnv({
+    HOMELAB_DOMAIN: undefined, HOMELAB_OPERATIONS_TOKEN: undefined,
+    OPERATIONS_TOKEN: undefined, HOMELAB_PVE_READERS: undefined, HOMELAB_PDM_READER: undefined,
+  }, async () => {
     await withTTY(async ({ io }) => {
       let activeSpinners = 0
       const origSpin = io.spin.bind(io)
@@ -484,9 +482,7 @@ test('spinners stop cleanly on thrown errors without leaking timers, and notices
       await assert.rejects(enrollment(io, 'status', { repo: 'owner/lab', 'allow-providers': true, 'allow-vaults': true }))
       assert.equal(activeSpinners, 0)
     })
-  } finally {
-    process.env = origEnv
-  }
+  })
 
   // Raw non-Stop error inside installRelease on a TTY -> spinner must still stop cleanly.
   await withTTY(async ({ io }) => {
@@ -527,11 +523,9 @@ test('health and alerts format known incidents in plain English, sanitize unknow
 
   const io = new IO()
   io.json = io.nonInteractive = true
-  const original = { ...process.env }
-  Object.assign(process.env, {
+  await withEnv({
     HOMELAB_DOMAIN: 'example.test', HOMELAB_REPO: 'owner/lab', HOMELAB_OPERATIONS_TOKEN: 'op-token-value',
-  })
-  try {
+  }, async () => {
     io.request = async (_host, path) => {
       if (path === '/inventory') return { domain: 'example.test', hosts: [{ name: 'first', generation: 1, state: 'verified', address: '100.64.0.2', ca: '-----BEGIN CERTIFICATE-----\nx' }] }
       return {
@@ -555,9 +549,7 @@ test('health and alerts format known incidents in plain English, sanitize unknow
     assert.match(alertView.text, /Alert emails/)
     assert.match(alertView.text, /first backup verification failed/)
     assert.equal(alertView.data.history[0].id, 'first/backup/verify')
-  } finally {
-    process.env = original
-  }
+  })
 })
 
 test('usb preview and approval retry safely quote metacharacter paths and fall back on apostrophes', async () => {
@@ -590,4 +582,13 @@ test('usb preview and approval retry safely quote metacharacter paths and fall b
     assert.match(err.guidance.resolution, /same file path/)
     return true
   })
+})
+
+test('UX tests preserve the native process.env object and leak no fixture variables', () => {
+  // Compare booleans so a failure cannot dump the environment or a token.
+  assert.ok(process.env === nativeEnv, 'A test replaced the native process.env object')
+  for (const [key, value] of Object.entries(initialFixtures))
+    assert.ok(process.env[key] === value, 'A test changed ' + key)
+  if (process.platform === 'win32')
+    assert.ok(process.env.PATH === process.env.Path, 'Windows PATH lookup became case-sensitive')
 })
