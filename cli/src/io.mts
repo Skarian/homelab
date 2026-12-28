@@ -9,13 +9,24 @@ import { Writable } from 'node:stream'
 
 // Only controlled diagnostics may be shown. A tool error, command line or
 // provider body can include the very secret we were trying to save.
+export interface Guidance {
+  resolution: string
+  effect: string
+  retry: string
+}
+export function instructions({ resolution, effect, retry }: Guidance) {
+  return [`  Resolution  ${resolution}`, `  Effect      ${effect}`, `  Retry       ${retry}`].join('\n')
+}
+
 export class Stop extends Error {
   code: string
   exit: number
-  constructor(message: string, code = 'failed', exit = 1) {
+  guidance?: Guidance
+  constructor(message: string, code = 'failed', exit = 1, guidance?: Guidance) {
     super(message)
     this.code = code
     this.exit = exit
+    this.guidance = guidance
   }
 }
 
@@ -40,10 +51,10 @@ export const isId = (id: unknown) => Number.isSafeInteger(id) && Number(id) > 0
 export const safe = (value: string) => value.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, '')
 
 export const install: Strings = {
-  op: 'Install 1Password CLI 2.41+ and enable desktop integration. Check with op whoami.',
-  gh: 'Install GitHub CLI and run gh auth login --web.',
-  cf: 'Install the Cloudflare CLI with npm install -g cf and run cf auth login.',
-  tailscale: 'Install Tailscale, sign in to the intended tailnet and run tailscale status.',
+  op: 'Locate 1Password CLI (op) on PATH or install it with desktop integration.',
+  gh: 'Locate GitHub CLI (gh) on PATH or install it.',
+  cf: 'Locate Cloudflare CLI (cf) on PATH or install it with npm install -g cf.',
+  tailscale: 'Locate the Tailscale CLI on PATH or install it.',
   rclone: 'Install rclone for Drive consent or reauthorization (rclone.org/downloads).',
   git: 'Install Git. Run from a trusted lab clone with a github.com origin.',
   ssh: 'Install OpenSSH and configure a trusted SSH alias for this guest.',

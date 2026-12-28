@@ -30,9 +30,11 @@ npm install --global --ignore-scripts https://github.com/Skarian/homelab/release
 
 1. Fork this repository into your personal GitHub account, enable Actions,
    clone your fork and run `homelab doctor` from its trusted `main` branch.
-2. [Sign in to the provider CLIs](docs/credentials.md#what-you-need-once)
-   and run `homelab init`. Use `homelab init --dry-run` to preview first.
-   Pick your Cloudflare domain and review the vault names before approving.
+2. Review any missing tools first. To [check provider sign-ins](docs/credentials.md#what-you-need-once)
+   without listing vaults, use `homelab doctor --providers`. If already signed
+   in, go straight to `homelab init`. It explains each batch before accessing
+   provider settings, reading lab credentials and applying the plan. Use
+   `homelab init --dry-run` to stop after the preview.
    Add `--staging` if you want a separate staging environment.
 3. [Walk through the first host, a VM change and recovery](docs/first-host.md).
    [Check the virtual tests](tests/proxmox/README.md) and

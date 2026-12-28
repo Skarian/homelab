@@ -5,8 +5,10 @@ operations and what the disposable tests cover.
 
 ## One-time setup
 
-Run [`homelab init`](credentials.md) from a trusted checkout to
-create missing credentials, reuse existing entries or rotate a group.
+Start with `homelab doctor` in a trusted checkout. For account checks alone,
+use `homelab doctor --providers`. Run [`homelab init`](credentials.md) to
+review access and create or reuse credentials. Use `homelab credentials
+rotate --dry-run` to preview a rotation.
 The table below describes the settings it manages. Keep the first-host
 verification and activation steps separate.
 

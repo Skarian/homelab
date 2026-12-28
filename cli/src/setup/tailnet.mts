@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { check, decode, IO, type Data, type HttpOptions } from '../io.mts'
+import { check, IO, type Data, type HttpOptions } from '../io.mts'
+import { signIns } from '../sessions.mts'
 import { Environment } from '../github.mts'
 import { Journal, stable } from '../vault.mts'
 import { issue, retire, type Issuer } from './issuance.mts'
@@ -36,8 +37,7 @@ export class Tailnet implements Issuer {
 
   constructor(io: IO, env?: Environment) {
     this.io = io
-    const status = decode(io.run('tailscale', ['status', '--json']), 'Unexpected tailscale status.')
-    check(status.BackendState === 'Running' && status.CurrentTailnet, 'Connect Tailscale to the lab tailnet.')
+    const status = signIns.tailscale(io)
     this.suffix = status.CurrentTailnet.MagicDNSSuffix
     this.node = status.Self.ID
     this.login = status.User?.[status.Self.UserID]?.LoginName ?? ''

@@ -1,8 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { check, decode, hex, IO, isId, repoPattern, Stop, type Data, type Strings } from './io.mts'
+import { githubApi, githubVersion, signIns } from './sessions.mts'
 import { Journal, op, stable, Vault } from './vault.mts'
 
-const version = 'X-GitHub-Api-Version: 2026-03-10'
 const tokensPage = 'https://my.1password.com/developer-tools/infrastructure-secrets'
 export class Failed extends Stop {}
 
@@ -22,7 +22,7 @@ export class GitHub {
 
   api(path: string, method = 'GET', data?: unknown): Data {
     const route = path.startsWith('/') ? path : 'repos/' + this.repo + (path ? '/' + path : '')
-    const args = ['api', '--hostname', 'github.com', '-H', version, '--method', method, route]
+    const args = [...githubApi, '--method', method, route]
     if (data !== undefined) args.push('--input', '-')
     const raw = this.io.run('gh', args, { data, reason: 'GitHub refused the request. Check gh auth status and repository permissions.' })
     return raw ? decode(raw, 'Unexpected GitHub response.') : {}
@@ -40,7 +40,7 @@ export class GitHub {
   }
 
   owner() {
-    this.login = this.api('/user').login
+    this.login = signIns.gh(this.io).login
     const info = this.api('')
     check(info.full_name.toLowerCase() === this.repo.toLowerCase() && info.default_branch === 'main' &&
       info.permissions?.admin && info.owner?.login === this.login && this.login === info.full_name.split('/')[0],
@@ -123,7 +123,7 @@ export class GitHub {
     const token = await this.io.ask('Paste the new fine-grained token (hidden).', true)
     check(/^github_pat_[A-Za-z0-9_]{30,}$/.test(token), 'Expected a fine-grained GitHub token.')
     const result = await this.io.request('api.github.com', `/repos/${this.repo}/actions/workflows/deploy.yml/dispatches`, {
-      method: 'POST', bearer: token, headers: { 'X-GitHub-Api-Version': version.split(' ')[1] },
+      method: 'POST', bearer: token, headers: { 'X-GitHub-Api-Version': githubVersion },
       data: { ref: 'main', inputs: { check_dispatch: 'true', trial: '', reason: 'dispatch check' } },
       reason: 'Dispatch check failed. Check Actions write permission on just this repo.',
     })

@@ -1,3 +1,26 @@
+# Helping an owner set up this lab
+
+1. Explain the first step, then run `homelab doctor` in the trusted checkout.
+   It checks local tools and the checkout. If the CLI is absent, propose the
+   [install command](docs/cli.md#install-and-update) and wait for approval.
+   If `homelab doctor --help` lacks `--providers`, explain the missing
+   approval prompts before proposing a CLI update. Do not use an older
+   wizard as an unattended substitute.
+2. Tell the owner what you plan to run, why, what it will read or change on
+   their device and accounts, and any unlock or browser prompts to expect.
+   Group related actions so the owner can approve them together. Run the
+   approved actions yourself. Pause if the scope changes.
+3. Use `homelab doctor --providers` for sign-in problems. Report its proposed
+   fix, effect and retry. A version number alone is no reason to upgrade.
+   Get approval before running package managers, installing, upgrading,
+   signing in, changing device settings or reading vaults. Avoid manual vault
+   searches and never request secrets in chat.
+4. For [guided setup](docs/credentials.md), `homelab init` previews provider
+   settings, lab vault access and changes separately. Even a dry run can read
+   secrets. Use `--allow-providers` and `--allow-vaults` only for read scopes
+   the owner already approved for this run. Show the plan before applying.
+   Provider consent, activation and USB preparation are separate decisions.
+
 # Work Log
 
 ## 2026-01-12 — Proxmox Ansible Bootstrap

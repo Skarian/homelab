@@ -15,15 +15,13 @@ npm install --global --ignore-scripts https://github.com/Skarian/homelab/release
 homelab --version
 homelab --help
 homelab doctor --tools-only
-homelab update --check
-homelab update
 ```
 
 On Windows, use `npm.cmd` and `homelab.cmd` if PowerShell blocks npm script
 shims. The commands need no Python, TypeScript compiler or npm registry
 package. npm manages the executable and shell shims.
 
-`update --check` reads public release metadata. `update` downloads a
+`homelab update --check` reads public release metadata. `homelab update` downloads a
 newer stable version from `Skarian/homelab`, checks its size and GitHub
 SHA-256 digest, then installs and tests it under a temporary prefix.
 It saves the installed version for rollback before replacing it and
@@ -40,16 +38,24 @@ your fork, lab, hosts or credentials.
 ## Set up a lab
 
 Follow [guided setup](credentials.md) inside your own trusted checkout.
-The command discovers the GitHub fork from `origin`. `doctor` checks tools
-and the local checkout without opening a vault or contacting providers.
+Start with `homelab doctor`. It checks the local Git origin, `config/domain`,
+tool availability and the 1Password options used by setup. It leaves
+provider sign-ins unchecked. It never runs a package manager. Optional tools
+can stay absent until the corresponding feature is needed.
 
-```sh
-homelab doctor
-homelab init --dry-run
-homelab init
-homelab credentials status
-homelab credentials rotate --dry-run
-```
+Choose the next command based on what you want to review.
+
+| Command | What you approve |
+| --- | --- |
+| `homelab doctor --providers` | Check account sessions only. 1Password may ask to unlock. No vault listing or item access. |
+| `homelab init` | Review provider settings, then lab vault reads, then the proposed changes, all in one session. |
+| `homelab init --dry-run` or `homelab credentials status` | The same two read steps. Stop before applying the plan. |
+| `homelab credentials rotate --dry-run` | Review the read steps and the selected rotation plan. |
+
+If an agent is helping, have it explain the intended batch and its effects
+first. The agent runs the approved commands. You handle the browser consent
+or unlock prompts. It should pause if another permission, installation or
+change becomes necessary.
 
 For a new fork select a listed Cloudflare zone, or pass `--domain example.org`
 to `init`. Add `--staging` to include the optional backup rehearsal. The
@@ -180,9 +186,17 @@ homelab backup history --json
 
 `--json` writes a single result with `ok`, `command` and `data`, or an
 `error` containing `code` and `message`. A failed health or doctor check
-returns `ok: false` with diagnostic `data`. Both `--json` and `--no-input`
-disable prompts. `--yes` is available only for the actions listed in
-each command's help. Provider consent still requires a person.
+returns `ok: false` with diagnostic `data`. Doctor's `data.diagnostics` and
+guided setup errors can include `resolution`, `effect` and `retry`. Explain
+those to the owner before following a suggestion that needs approval.
+
+`--json` and `--no-input` disable CLI prompts. To preview after the owner
+has approved **both** read steps together, an agent can run
+`homelab init --dry-run --allow-providers --allow-vaults --json`. With only
+provider approval, omit `--allow-vaults`. The command stops before 1Password
+and reports what it would read. These flags apply to one invocation and
+never approve writes. `--yes` for rotation cannot approve reads. The flags
+record the caller's intent and cannot prove who gave consent.
 
 | Exit | Meaning |
 | --- | --- |
