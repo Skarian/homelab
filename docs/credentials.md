@@ -124,15 +124,16 @@ without the local rclone executable.
 ## First run or an existing partial setup
 
 1. Run `homelab init`. A new fork lists the active domains in your signed-in
-   Cloudflare profile. Choose a number or enter a listed domain. If
-   there's just one, setup proposes it automatically. A preview saves
-   nothing, so a later setup will ask again if you have several domains.
-2. Review the vault read scope. After discovery, review the repository,
-   domain, tailnet, URLs, vaults and proposed
-   changes. Type `yes` to apply. For `example.com`, the default vaults are
-   `example.com`, `example.com-recovery` and, with `--staging`,
-   `example.com-staging`. The production vault contains `homelab-setup`
-   with private progress and verification receipts. Keep it with the lab.
+   Cloudflare profile using an interactive selector, or picks the only zone
+   automatically. A preview saves nothing, so a later setup will ask again
+   if you have several domains.
+2. Review the vault read scope and confirm with `Yes` (default is `No`).
+   After discovery, review the repository, domain, tailnet, URLs, vaults,
+   permissions and proposed changes, then confirm to apply. For `example.com`,
+   the default vaults are `example.com`, `example.com-recovery` and, with
+   `--staging`, `example.com-staging`. The production vault contains
+   `homelab-setup` with private progress and verification receipts. Keep it
+   with the lab.
 3. Confirm any missing dashboard owner and contact details, select the LAN
    recovery **public** key and review the Let's Encrypt agreement. The
    matching private key stays with you. These prompts and key validation

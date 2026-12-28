@@ -1,10 +1,10 @@
 import { domainPattern, executable, install, instructions, IO, readDomain, Stop, type Data, type Guidance } from './io.mts'
 import { retry, signIns } from './sessions.mts'
-import { table, type Result } from './output.mts'
+import { badge, heading, section, table, type Result } from './output.mts'
 
 const required = ['git', 'op', 'gh', 'cf', 'tailscale', 'ssh-keygen']
 const optional: Record<string, string> = {
-  rclone: 'Drive consent', openssl: 'staging TLS', lego: 'automatic staging TLS', ssh: 'VM login', npm: 'CLI updates',
+  rclone: 'Google Drive backups', openssl: 'staging HTTPS', lego: 'automatic staging HTTPS', ssh: 'VM terminal', npm: 'CLI updates',
 }
 const versions: Record<string, string[]> = {
   git: ['--version'], gh: ['--version'], op: ['--version'], openssl: ['version'], lego: ['--version'], rclone: ['--version'],
@@ -28,8 +28,8 @@ function compatibility(io: IO, preview: boolean) {
     const missing = flags.filter(flag => !new RegExp('(?:^|\\s)' + flag + '(?:\\s|=|$)').test(help))
     if (missing.length) return {
       message: `Cannot confirm op ${kind} ${action} supports ${missing.join(' and ')}.`,
-      resolution: `Check op ${kind} ${action} --help and the selected op executable. Only change versions if the required options are missing.`,
-      effect: 'The help check is local. Replacing 1Password CLI changes this computer and requires owner approval.',
+      resolution: `Run op ${kind} ${action} --help and check which op binary is on your PATH.`,
+      effect: 'Replacing 1Password CLI changes software on this computer.',
       retry: 'homelab doctor',
     }
   }
@@ -43,14 +43,15 @@ export function toolStatus(tool: string, available: typeof executable) {
 
 function missingTool(tool: string, status: string) {
   if (status === 'inaccessible') return {
-    message: `${tool} is on PATH but inaccessible to this process.`,
-    resolution: `Check ${tool} access in the owner's normal terminal before considering software changes.`,
-    effect: 'The local check uses help and version commands only. No account access.',
+    message: `${tool} is on PATH but inaccessible to this terminal.`,
+    resolution: `Try running ${tool} in your normal terminal and check its file permissions.`,
+    effect: 'Checking again only runs local help and version checks.',
     retry: 'homelab doctor',
   }
   return {
-    message: `${tool} is missing from PATH.`, resolution: install[tool],
-    effect: 'Changing PATH or installing software affects this computer. Review the options with the owner first.',
+    message: `${tool} is missing from PATH.`,
+    resolution: install[tool],
+    effect: 'Installing software or editing PATH changes this computer.',
     retry: 'homelab doctor',
   }
 }
@@ -70,19 +71,32 @@ export function requireTools(io: IO, available: typeof executable, preview: bool
   })
 }
 
-export async function reviewReads(io: IO, scope: 'providers' | 'vaults', effect: string, approved: boolean, command: string) {
+export async function reviewReads(io: IO, scope: 'providers' | 'vaults', effect: string, approved: boolean,
+  command: string, question?: string, title?: string) {
   if (approved) return
-  const label = scope === 'providers' ? 'provider checks' : 'lab vault checks'
-  if (!io.interactive) throw new Stop('Owner approval required for ' + label + '.', 'input_required', 3, {
-    resolution: 'Explain this batch and ask the owner first. Only after approval add --allow-' + scope + '.',
+  const label = scope === 'providers' ? 'account checks' : '1Password vault checks'
+  const prompt = question ?? (scope === 'providers' ? 'Check cloud accounts?' : 'Check 1Password and saved lab settings?')
+  if (!io.interactive) throw new Stop('Approval required before ' + label + '.', 'input_required', 3, {
+    resolution: 'Review what will be read first, then rerun with --allow-' + scope + '.',
     effect, retry: command + ' --allow-' + scope + (io.json ? ' --json' : io.nonInteractive ? ' --no-input' : ''),
   })
-  io.log(effect)
-  await io.confirm('Proceed with ' + label + '?')
+  io.note(effect, title)
+  await io.confirm(prompt, { active: 'Yes, check', inactive: 'No, cancel' })
 }
 
-const accountChecks = 'Check GitHub and Cloudflare account access, the Tailscale connection and the current 1Password user. ' +
-  '1Password may ask you to unlock and authorize this terminal. No vault listings, item reads or settings changes.'
+const accountChecks = [
+  'Check GitHub, Cloudflare, Tailscale and your 1Password profile.',
+  '1Password may prompt to unlock. Read-only check.',
+].join('\n')
+
+function formatToolStatus(status: string) {
+  if (status === 'found' || status === 'setup flags found') return badge('ready', 'good')
+  if (status === 'optional, absent') return badge('optional', 'muted')
+  if (status === 'optional, inaccessible') return badge('optional, blocked', 'warn')
+  if (status === 'inaccessible') return badge('blocked', 'bad')
+  if (status === 'check flags') return badge('check flags', 'bad')
+  return badge('missing', 'bad')
+}
 
 export async function doctor(io: IO, args: Data, available = executable): Promise<Result> {
   const diagnostics: (Guidance & { message: string })[] = []
@@ -108,20 +122,27 @@ export async function doctor(io: IO, args: Data, available = executable): Promis
       if (!domainPattern.test(local)) throw new Stop('Invalid config/domain.')
       domain = local
     } catch {
-      diagnostics.push({ message: 'Could not verify the local checkout.',
-        resolution: 'Run inside the trusted lab clone with a GitHub origin and a regular config/domain.',
-        effect: 'Checks the local Git origin and domain file only.', retry: 'homelab doctor' })
+      diagnostics.push({
+        message: 'Could not verify a lab Git repository with a valid config/domain.',
+        resolution: 'Open your lab repository with a GitHub origin and one domain name in config/domain.',
+        effect: 'Checks local Git origin and config/domain only.',
+        retry: 'homelab doctor',
+      })
     }
   }
 
+  const services: Record<string, string> = { gh: 'GitHub', cf: 'Cloudflare', tailscale: 'Tailscale', op: '1Password' }
   const providers: { tool: string, ok: boolean }[] = []
   if (args.providers && !diagnostics.length) {
-    await reviewReads(io, 'providers', accountChecks, args['allow-providers'], retry)
+    await reviewReads(io, 'providers', accountChecks, args['allow-providers'], retry, 'Check account sign-ins?', 'Sign-in check (read-only)')
     for (const [tool, identity] of Object.entries(signIns)) {
+      const spin = io.spin(tool === 'op' ? 'Waiting for 1Password unlock...' : `Checking ${services[tool]}...`)
       try {
         identity(io)
         providers.push({ tool, ok: true })
+        spin.done(`${services[tool]} signed in`)
       } catch (err) {
+        spin.fail(`${services[tool]} needs attention`)
         if (!(err instanceof Stop && err.guidance)) throw err
         providers.push({ tool, ok: false })
         diagnostics.push({ message: err.message, ...err.guidance })
@@ -129,17 +150,34 @@ export async function doctor(io: IO, args: Data, available = executable): Promis
     }
   }
   const issues = diagnostics.map(d => d.message)
-  const next = issues.length ? 'Review the fixes with the owner before making changes. Do not inspect vaults to diagnose sign-in.' :
-    args.providers ? 'Use homelab init for a guided plan. Review provider settings and vault reads before applying changes.' :
-      args['tools-only'] ? 'Run homelab doctor from the lab checkout.' :
-        'Review the next batch with the owner before running it.\n' +
-        '  homelab doctor --providers   Check sign-ins only. 1Password may ask to unlock.\n' +
-        '  homelab init                 Review provider settings, lab vault reads and changes in one session.'
-  const lines = ['Local checks  Node ' + process.version + (repo ? ' · ' + repo + (domain ? ' · ' + domain : '') : ''),
-    table(['TOOL', 'NEEDED FOR', 'VERSION', 'STATUS'], tools.map(t => [t.tool, t.purpose, t.version, t.status])),
-    providers.length ? table(['ACCOUNT', 'SIGN-IN'], providers.map(p => [p.tool, p.ok ? 'verified' : 'unverified'])) :
-      'Provider sign-ins unchecked. No accounts or vaults accessed.',
-    ...diagnostics.map(d => d.message + '\n' + instructions(d)), next]
-  return { data: { node: process.version, repo, domain, tools, providers, issues, diagnostics, next },
+  // Keep data.next strictly plain text (no ANSI escapes) for --json consumers.
+  const nextData = issues.length
+    ? 'Fix the items above, then run homelab doctor' + (args.providers ? ' --providers' : '') + ' again.'
+    : args.providers
+      ? 'Run homelab init to review your setup plan.'
+      : args['tools-only']
+        ? 'Run homelab doctor inside your lab repository.'
+        : 'Run homelab init to set up your lab, or homelab doctor --providers to test sign-ins first.'
+  const nextText = issues.length || args.providers || args['tools-only']
+    ? nextData
+    : section('Next steps', [
+        '  homelab init                 Set up vaults, cloud accounts and GitHub',
+        '  homelab doctor --providers   Test sign-ins first (1Password may unlock)',
+      ])
+  const title = issues.length
+    ? `${issues.length} ${issues.length === 1 ? 'check needs' : 'checks need'} attention`
+    : args.providers ? 'Tools and accounts are ready' : 'Local tools are ready'
+  const subtitle = [repo, domain, 'Node ' + process.version].filter(Boolean).join(' · ')
+  const lines = [
+    heading(title, subtitle),
+    table(['TOOL', 'USED FOR', 'VERSION', 'STATUS'],
+      tools.map(t => [t.tool, t.purpose, t.version, formatToolStatus(t.status)])),
+    providers.length
+      ? table(['ACCOUNT', 'STATUS'], providers.map(p => [services[p.tool], p.ok ? badge('ready', 'good') : badge('check sign-in', 'bad')]))
+      : 'Account sign-ins were not checked.',
+    ...diagnostics.map(d => d.message + '\n' + instructions(d)),
+    nextText,
+  ]
+  return { data: { node: process.version, repo, domain, tools, providers, issues, diagnostics, next: nextData },
     text: lines.join('\n\n'), exit: issues.length ? 4 : 0 }
 }

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { Stop, usage, type Data } from './io.mts'
-import { fields, type Result } from './output.mts'
+import { colors, fields, heading, section, wrap, type Result } from './output.mts'
 
 export const versions = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const globalOptions = ['help', 'json', 'no-input']
@@ -11,36 +11,36 @@ const reads = ['allow-providers', 'allow-vaults']
 const plan = ['staging', 'domain', 'dry-run', ...reads]
 const power = ['repo', 'dry-run', 'confirm']
 const options: Record<string, [string, string]> = {
-  help: ['', 'Show usage and command options'],
-  json: ['', 'Emit one JSON result without prompting'],
-  'no-input': ['', 'Do not prompt for input'],
-  repo: ['OWNER/REPO', 'Select a GitHub fork instead of the current Git origin'],
-  staging: ['', 'Include the isolated staging environment'],
-  domain: ['DOMAIN', 'Select an active zone during first setup'],
-  all: ['', 'Rotate every applicable group, including consent-based credentials'],
-  resume: ['ID', 'Continue only the saved rotation shown by credentials status. Never start a new one.'],
-  'dry-run': ['', 'Show the proposed changes without applying them'],
-  yes: ['', 'Approve this request without prompting'],
-  live: ['', 'Also probe each verified remote through PDM'],
-  host: ['HOST', 'Limit discovery to a single enrolled host'],
-  confirm: ['TOKEN', 'Approve the specific inventory from a power dry run'],
-  user: ['LOGIN', 'SSH as this guest user'],
-  alias: ['ALIAS', 'Use this trusted SSH alias instead of the VM name'],
-  vm: ['VM', 'Select a VM name or numeric ID'],
-  source: ['HOST', 'Original PBS namespace, including retired hosts'],
-  snapshot: ['POINT', 'Exact vm/ID/timestamp from backup list or PBS'],
-  prepare: ['', 'Save a private, one-hour request for a separate owner approval'],
-  to: ['HOST', 'Destination host for the isolated copy'],
-  id: ['ID', 'New and unused VM ID'],
-  storage: ['STORE', 'Destination Proxmox datastore ID'],
-  minutes: ['N', 'Hold staging for 1–300 minutes (default 300)'],
-  revision: ['SHA', 'Reviewed commit on main, defaulting to the dispatch revision'],
-  run: ['ID', 'Select an active staging run'],
-  check: ['', 'Report available updates without installing'],
-  'tools-only': ['', 'Check programs without looking for a lab checkout'],
-  providers: ['', 'Check signed-in accounts only, with approval. 1Password may unlock.'],
-  'allow-providers': ['', 'Owner approved the indicated provider checks for this invocation'],
-  'allow-vaults': ['', 'Owner approved lab discovery including managed 1Password items for this invocation'],
+  help: ['', 'Show help for this command'],
+  json: ['', 'Print one JSON result without prompts'],
+  'no-input': ['', 'Stop if a prompt needs input'],
+  repo: ['OWNER/REPO', 'Use this GitHub repo instead of origin'],
+  staging: ['', 'Include the staging environment'],
+  domain: ['DOMAIN', 'Active Cloudflare domain for first setup'],
+  all: ['', 'Rotate all groups, including browser steps'],
+  resume: ['ID', 'Resume a rotation from credentials status'],
+  'dry-run': ['', 'Preview changes without applying them'],
+  yes: ['', 'Skip confirmation for this command'],
+  live: ['', 'Contact each verified host through PDM'],
+  host: ['HOST', 'Limit results to one host'],
+  confirm: ['TOKEN', 'Approve the exact preview from --dry-run'],
+  user: ['LOGIN', 'Sign in as this guest user'],
+  alias: ['ALIAS', 'Host alias from your SSH config'],
+  vm: ['VM', 'Select a VM by name or numeric ID'],
+  source: ['HOST', 'Original host, including retired hosts'],
+  snapshot: ['POINT', 'Exact vm/ID/timestamp snapshot to restore'],
+  prepare: ['', 'Save a private restore request for 1 hour'],
+  to: ['HOST', 'Destination host for the restored copy'],
+  id: ['ID', 'New unused VM ID on the destination host'],
+  storage: ['STORE', 'Destination Proxmox datastore'],
+  minutes: ['N', 'Keep staging open 1 to 300 min (default 300)'],
+  revision: ['SHA', 'Reviewed commit on main (default HEAD)'],
+  run: ['ID', 'Active staging run ID from staging status'],
+  check: ['', 'Check for a newer CLI without installing'],
+  'tools-only': ['', 'Check installed tools from any folder'],
+  providers: ['', 'Check GitHub, Cloudflare, Tailscale and 1Password'],
+  'allow-providers': ['', 'Approve checking cloud accounts for this run'],
+  'allow-vaults': ['', 'Approve reading 1Password lab items for this run'],
 }
 
 interface Command {
@@ -51,42 +51,44 @@ interface Command {
 }
 
 export const commands: Command[] = [
-  { name: 'init', summary: 'Set up or reconcile the current fork and its vaults', flags: plan },
-  { name: 'doctor', summary: 'Check local tools and checkout. Provider checks are opt-in.', flags: ['tools-only', 'providers', 'allow-providers'] },
-  { name: 'usb download', summary: 'Download and verify the public installer without writing a USB drive', flags: ['dry-run', 'yes'], positional: '[FILE.iso]' },
-  { name: 'usb verify', summary: 'Check an existing ISO against the current public release', flags: [], positional: '[FILE.iso]' },
-  { name: 'enrollment status', summary: 'Show the trusted installer URL, enrollment gate and host generations', flags: [...common, ...reads] },
-  { name: 'enrollment open', summary: 'Allow eligible installs with a fresh code and reset a lockout', flags: [...write, 'dry-run', ...reads] },
-  { name: 'enrollment close', summary: 'Block new installs and cancel unspent grants', flags: [...write, 'dry-run', ...reads] },
-  { name: 'status', summary: 'Summarize host reports, jobs and dashboard URLs', flags: [...common, 'live'] },
-  { name: 'health', summary: 'Check host health, backups and incidents (exit 4 if unhealthy or unknown)', flags: [...common, 'host', 'live'] },
+  { name: 'init', summary: 'Set up vaults, cloud accounts and GitHub', flags: plan },
+  { name: 'doctor', summary: 'Check local tools, repo and optional sign-ins', flags: ['tools-only', 'providers', 'allow-providers'] },
+  { name: 'usb download', summary: 'Download and verify the installer ISO', flags: ['dry-run', 'yes'], positional: '[FILE.iso]' },
+  { name: 'usb verify', summary: 'Verify an ISO against the latest release', flags: [], positional: '[FILE.iso]' },
+  { name: 'enrollment status', summary: 'Check enrollment gate, USB URL and hosts', flags: [...common, ...reads] },
+  { name: 'enrollment open', summary: 'Allow host installs and clear lockouts', flags: [...write, 'dry-run', ...reads] },
+  { name: 'enrollment close', summary: 'Block new installs and cancel unused grants', flags: [...write, 'dry-run', ...reads] },
+  { name: 'status', summary: 'Show host health, jobs and dashboard links', flags: [...common, 'live'] },
+  { name: 'health', summary: 'Check outages, backups and stale reports', flags: [...common, 'host', 'live'] },
   { name: 'host list', summary: 'List enrolled and pending hosts', flags: common },
-  { name: 'host inspect', summary: 'Show live hardware and guest summary', flags: common, positional: 'HOST' },
-  { name: 'host capacity', summary: 'Inspect compute commitments and physical free space on one or all verified hosts', flags: common, positional: '[HOST]' },
-  { name: 'host devices', summary: 'List disks, network interfaces, PCI and USB devices', flags: common, positional: 'HOST' },
-  { name: 'host shutdown', summary: 'Review and request a host shutdown', flags: power, positional: 'HOST' },
-  { name: 'host reboot', summary: 'Review and request a host reboot', flags: power, positional: 'HOST' },
-  { name: 'vm list', summary: 'List live VM inventory including stopped VMs', flags: [...common, 'host'] },
-  { name: 'vm inspect', summary: 'Inspect VM hardware, power and pending configuration', flags: [...common, 'host'], positional: 'VM' },
+  { name: 'host inspect', summary: 'Show hardware and guests on one host', flags: common, positional: 'HOST' },
+  { name: 'host capacity', summary: 'Show CPU, memory and free storage', flags: common, positional: '[HOST]' },
+  { name: 'host devices', summary: 'List disks, network, PCI and USB devices', flags: common, positional: 'HOST' },
+  { name: 'host shutdown', summary: 'Preview guests and shut down a host', flags: power, positional: 'HOST' },
+  { name: 'host reboot', summary: 'Preview guests and reboot a host', flags: power, positional: 'HOST' },
+  { name: 'vm list', summary: 'List running and stopped VMs', flags: [...common, 'host'] },
+  { name: 'vm inspect', summary: 'Show VM hardware, state and pending changes', flags: [...common, 'host'], positional: 'VM' },
   ...['start', 'stop', 'reboot'].map(action => ({ name: 'vm ' + action, positional: 'VM',
-    summary: 'Review and request a ' + (action === 'stop' ? 'graceful VM shutdown' : 'VM ' + action), flags: [...power, 'host'] })),
-  { name: 'vm ssh', summary: 'Open an interactive OpenSSH session with guest host-key checks', flags: [...common, 'host', 'alias', 'user'], positional: 'VM' },
-  { name: 'backup list', summary: 'List reported restore points from private history', flags: [...common, 'source', 'vm'] },
-  { name: 'backup history', summary: 'Inspect backup, retirement and restore events', flags: [...common, 'source', 'vm'] },
-  { name: 'backup restore', summary: 'Request an isolated, stopped copy of an encrypted backup', positional: 'VM',
+    summary: action === 'stop' ? 'Shut down a VM gracefully' : action === 'start' ? 'Start a stopped VM' : 'Restart a running VM',
+    flags: [...power, 'host'] })),
+  { name: 'vm ssh', summary: 'Open an SSH session to a running VM', flags: [...common, 'host', 'alias', 'user'], positional: 'VM' },
+  { name: 'backup list', summary: 'List recorded backup snapshots', flags: [...common, 'source', 'vm'] },
+  { name: 'backup history', summary: 'Show backup, restore and retirement events', flags: [...common, 'source', 'vm'] },
+  { name: 'backup restore', summary: 'Restore a backup as an isolated VM copy', positional: 'VM',
     flags: [...write, 'dry-run', 'prepare', 'source', 'to', 'id', 'storage', 'snapshot'] },
-  { name: 'backup approve', summary: 'Review and dispatch a pending private restore request as the owner', positional: 'REQUEST', flags: write },
-  { name: 'alerts list', summary: 'Show active incidents and recent changes', flags: common },
-  { name: 'alerts mute', summary: 'Mute email while leaving monitoring on', flags: write },
-  { name: 'alerts resume', summary: 'Resume alert emails', flags: write },
-  { name: 'credentials status', summary: 'Preview missing settings after provider and vault approval', flags: ['staging', 'domain', ...reads] },
-  { name: 'credentials rotate', summary: 'Rotate routine credentials or the selected groups and verify rollout', positional: '[GROUP ...]', flags: ['staging', 'all', 'resume', 'dry-run', 'yes', ...reads] },
-  { name: 'staging start', summary: 'Run a time-limited backup rehearsal', flags: [...write, 'minutes', 'revision'] },
-  { name: 'staging status', summary: 'List active staging sessions', flags: common },
-  { name: 'staging stop', summary: 'Request early teardown of one staging run', flags: [...write, 'run'] },
-  { name: 'update', summary: 'Check or install a verified GitHub release', flags: ['check'] },
+  { name: 'backup approve', summary: 'Review and start a prepared restore request', positional: 'REQUEST', flags: write },
+  { name: 'alerts list', summary: 'Show active alerts and recent changes', flags: common },
+  { name: 'alerts mute', summary: 'Pause alert emails while monitoring stays on', flags: write },
+  { name: 'alerts resume', summary: 'Turn alert emails back on', flags: write },
+  { name: 'credentials status', summary: 'Preview missing settings or pending rotation', flags: ['staging', 'domain', ...reads] },
+  { name: 'credentials rotate', summary: 'Rotate lab credentials and verify access', positional: '[GROUP ...]',
+    flags: ['staging', 'all', 'resume', 'dry-run', 'yes', ...reads] },
+  { name: 'staging start', summary: 'Start a temporary backup rehearsal', flags: [...write, 'minutes', 'revision'] },
+  { name: 'staging status', summary: 'List active staging rehearsals and run URLs', flags: common },
+  { name: 'staging stop', summary: 'Stop a staging rehearsal early', flags: [...write, 'run'] },
+  { name: 'update', summary: 'Check for or install a newer homelab CLI', flags: ['check'] },
   { name: 'version', summary: 'Show the installed CLI version', flags: [] },
-  { name: 'completion', summary: 'Generate completions for bash, zsh, fish or powershell', positional: 'SHELL', flags: [] },
+  { name: 'completion', summary: 'Print shell completions (bash/zsh/fish/ps)', positional: 'SHELL', flags: [] },
 ]
 
 export const rotationGroups = ['access', 'cloudflare', 'tailscale', 'platform', 'github', 'vault', 'drive', 'staging', 'certificate']
@@ -94,24 +96,106 @@ const flagsFor = (c: Command) => [...(c.name === 'vm ssh' ? ['help'] : globalOpt
 const usageFor = (c: Command) => c.name + (c.positional ? ' ' + c.positional : '')
 const groups = [...new Set(commands.map(c => c.name.split(' ')[0]))]
 
+const sections = [
+  ['Set up your lab', ['doctor', 'init', 'credentials']],
+  ['Install and enroll a host', ['usb', 'enrollment']],
+  ['Monitor your lab', ['status', 'health', 'alerts']],
+  ['Hosts', ['host']],
+  ['Virtual machines', ['vm']],
+  ['Backups and recovery', ['backup']],
+  ['Staging rehearsals', ['staging']],
+  ['CLI tools', ['update', 'version', 'completion']],
+] as const
+
+const aliases: Record<string, string> = {
+  hosts: 'host list',
+  vms: 'vm list',
+  backups: 'backup list',
+  alert: 'alerts list',
+  'vm shutdown': 'vm stop',
+  'vm restart': 'vm reboot',
+  'host stop': 'host shutdown',
+  'host restart': 'host reboot',
+  setup: 'init',
+  check: 'doctor',
+}
+
+function distance(a: string, b: string) {
+  const dp = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    let prev = i - 1
+    dp[0] = i
+    for (let j = 1; j <= b.length; j++) {
+      const next = dp[j]
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1])
+      prev = next
+    }
+  }
+  return dp[b.length]
+}
+
+function suggest(input: string): string | undefined {
+  if (!input || input.length > 40) return undefined
+  const lower = input.toLowerCase()
+  if (aliases[lower]) return aliases[lower]
+  let best: string | undefined, score = 3
+  for (const cmd of commands) {
+    const d = distance(lower, cmd.name)
+    if (d < score) { score = d; best = cmd.name }
+  }
+  return best
+}
+
+function commandList(entries: Command[]) {
+  const c = colors()
+  const width = Math.max(...entries.map(e => usageFor(e).length))
+  const pad = ' '.repeat(2 + width + 2)
+  return entries.map(e => {
+    const lead = '  ' + c.cyan(usageFor(e).padEnd(width)) + '  '
+    if (2 + width + 2 + e.summary.length <= 80) return lead + e.summary
+    const lines = wrap(e.summary, 80, pad).split('\n')
+    lines[0] = lead + lines[0].slice(pad.length)
+    return lines.join('\n')
+  }).join('\n')
+}
+
 export function help(name: string): Result {
   const match = commands.find(c => c.name === name)
   const entries = commands.filter(c => !name || c === match || c.name.startsWith(name + ' '))
-  usage(entries.length, 'Unknown command. Run homelab --help.')
+  usage(entries.length, 'Unknown command. Run homelab --help to see available commands.')
   const flags = match ? flagsFor(match) : globalOptions
   const description = flags.map(f => ['--' + f + (options[f][0] ? ' ' + options[f][0] : ''), options[f][1]])
-  const text = match ? [match.summary, 'Usage  homelab ' + usageFor(match) + ' [options]'] :
-    ['Homelab  ' + versions.version, 'Usage  homelab ' + (name ? name + ' ' : '') + '<command> [options]',
-      fields(Object.fromEntries(entries.map(c => [usageFor(c), c.summary])))]
-  if (name === 'credentials rotate') text.push('Groups  ' + rotationGroups.join(', ') + '\nUse --all for all groups and add --staging to include staging.')
-  if (name === 'doctor') text.push('Local checks never install or update tools. --providers checks GitHub, Cloudflare, Tailscale and 1Password sign-ins without listing vaults or reading items.')
-  if (name.startsWith('usb ')) text.push('Defaults to homelab-installer.iso in the current directory. Uses the public upstream GitHub release. No sign-in or lab checkout required. Never writes to a device.')
-  if (name.startsWith('enrollment ')) text.push('Review GitHub settings, then the 1Password setup receipt and deployment login. Check the domain and generations before opening enrollment. Never give your rotating code to an agent.')
-  else if (match?.flags.includes('allow-vaults')) text.push('Review provider settings, then vault access, then the proposed changes. Even a preview reads managed items. Explain these batches to the owner before using approval flags. Read approvals cannot authorize writes.')
-  if (match?.flags.includes('confirm')) text.push('Review --dry-run before changing power. Only the owner can authorize this action.')
-  if (name === 'backup restore') text.push('Example  homelab backup restore 302 --source first --snapshot vm/302/2026-12-23T02:32:41Z --to second --id 402 --storage local-lvm')
-  if (!name) text.push('Start with homelab doctor. Review each proposed batch with the owner before continuing.\nUse homelab <command> --help for details or homelab --version for the version.')
-  text.push(fields(Object.fromEntries(description)))
+  const text: string[] = []
+  if (match) {
+    text.push(heading('homelab ' + usageFor(match) + ' [options]', match.summary + '.'))
+  } else if (name) {
+    text.push(heading('homelab ' + name + ' <command> [options]'), commandList(entries))
+  } else {
+    text.push(
+      heading('Homelab CLI ' + versions.version, 'Set up and run your Proxmox lab from one terminal.'),
+      'New lab? Start with homelab doctor, then run homelab init.\nRun homelab <command> --help for details on any command.',
+    )
+    for (const [title, areas] of sections) {
+      const rows = areas.flatMap(area => entries.filter(c => c.name.split(' ')[0] === area))
+      text.push(section(title, [commandList(rows)]))
+    }
+  }
+  if (name === 'credentials rotate') text.push(section('Groups', [
+    wrap(rotationGroups.join(', '), 80, '  '),
+    '',
+    wrap('With no group, rotates routine credentials or resumes an unfinished rotation. Add --staging to include staging.', 80, '  '),
+  ]))
+  if (name === 'doctor') text.push(wrap('Runs local tool and repo checks by default. Add --providers to also test GitHub, Cloudflare, Tailscale and 1Password sign-ins.', 80))
+  if (name === 'health') text.push(wrap('Exits with code 4 if any host is unhealthy, stale, pending enrollment, or if no hosts are declared yet.', 80))
+  if (name.startsWith('usb ')) text.push(wrap('Defaults to homelab-installer.iso in this folder and checks it against the public GitHub release. Flashing a USB drive is separate.', 80))
+  if (name.startsWith('enrollment ')) text.push(wrap('Review the USB address and host generations before opening enrollment. Enter the rotating code directly on the machine.', 80))
+  else if (match?.flags.includes('allow-vaults')) text.push(wrap('Asks separately before checking cloud accounts, reading managed 1Password items, and applying changes. A preview stops before writes.', 80))
+  if (match?.flags.includes('confirm')) text.push(wrap('Run with --dry-run first to inspect affected guests and get a 15-minute --confirm token.', 80))
+  if (name === 'backup restore') text.push(section('Example', [
+    '  The restored VM is powered off with its network disconnected.',
+    '  homelab backup restore 302 --source first --snapshot vm/302/2026-12-23T02:32:41Z --to second --id 402 --storage local-lvm',
+  ]))
+  text.push(section('Options', [fields(Object.fromEntries(description), '  ', 80)]))
   return { data: { name, commands: entries, options: Object.fromEntries(description) }, text: text.join('\n\n') }
 }
 
@@ -122,11 +206,11 @@ export function parse(argv: string[]) {
   definitions.version = { type: 'boolean', short: 'V' }
   let parsed
   try { parsed = parseArgs({ args: argv, options: definitions, tokens: true, strict: true, allowPositionals: true }) }
-  catch { throw new Stop('Unknown option or missing value. Run homelab --help.', 'usage', 2) }
+  catch { throw new Stop('Unknown option or missing value. Run homelab --help to see valid options.', 'usage', 2) }
   const seen = new Set<string>()
   for (const token of parsed.tokens) {
     if (token.kind === 'option') {
-      usage(!seen.has(token.name) && token.value !== '', 'Duplicate or empty option. Use each option once.')
+      usage(!seen.has(token.name) && token.value !== '', 'Use each option once and provide a value where required.')
       seen.add(token.name)
     }
   }
@@ -145,12 +229,16 @@ export function parse(argv: string[]) {
   const validCount = positional === '[GROUP ...]' || (positional?.startsWith('[') ? parts.length <= 1 :
     parts.length === (positional ? 1 : 0))
   if (args.help || (!def && (!name || (group && name === head)))) {
-    usage(!parts.length || validCount, 'Unexpected help argument.')
+    usage(!parts.length || validCount, 'Use homelab help followed by a command name.')
     return { name, args, parts, help: true }
   }
-  usage(def, 'Unknown command. Run homelab --help.')
+  if (!def) {
+    const hint = suggest(name)
+    throw new Stop(hint ? `Unknown command. Did you mean homelab ${hint}?` :
+      'Unknown command. Run homelab ' + (group ? head + ' ' : '') + '--help to see available commands.', 'usage', 2)
+  }
   usage(Object.keys(args).every(k => flagsFor(def).includes(k)) && validCount,
-    'Check the arguments with homelab ' + name + ' --help.')
+    'Usage  homelab ' + usageFor(def) + ' [options]\nRun homelab ' + name + ' --help for options.')
   usage(!(args.providers && args['tools-only']), 'Choose either --tools-only or --providers.')
   usage(name !== 'doctor' || !args['allow-providers'] || args.providers, 'Use --allow-providers only with doctor --providers.')
   return { name, args, parts, help: false }
@@ -185,12 +273,12 @@ export function completion(shell: string): Result {
     usage(['bash', 'zsh'].includes(shell), 'Use bash, zsh, fish or powershell.')
     const bash = shell === 'bash'
     script = ['_homelab() {', '  local key="" choices',
-      bash ? '  if ((COMP_CWORD > 1)); then key="\${COMP_WORDS[1]}"; fi' : '  if ((CURRENT > 2)); then key="$words[2]"; fi',
+      bash ? '  if ((COMP_CWORD > 1)); then key="${COMP_WORDS[1]}"; fi' : '  if ((CURRENT > 2)); then key="$words[2]"; fi',
       `  case "$key" in ${subcommands.join('|')})`,
-      bash ? '    if ((COMP_CWORD > 2)); then key="$key \${COMP_WORDS[2]}"; fi' : '    if ((CURRENT > 3)); then key="$key $words[3]"; fi',
+      bash ? '    if ((COMP_CWORD > 2)); then key="$key ${COMP_WORDS[2]}"; fi' : '    if ((CURRENT > 3)); then key="$key $words[3]"; fi',
       '  ;; esac',
       '  case "$key" in', ...Object.entries(spec).map(([k, v]) => `    '${k}') choices='${v.join(' ')}' ;;`),
-      '  esac', bash ? '  COMPREPLY=( $(compgen -W "$choices" -- "\${COMP_WORDS[COMP_CWORD]}") )' : '  compadd -- \${=choices}',
+      '  esac', bash ? '  COMPREPLY=( $(compgen -W "$choices" -- "${COMP_WORDS[COMP_CWORD]}") )' : '  compadd -- ${=choices}',
       '}', bash ? 'complete -F _homelab homelab' : 'compdef _homelab homelab',
     ].join('\n')
   }

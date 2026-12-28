@@ -15,11 +15,11 @@ import { Tailnet } from './tailnet.mts'
 export function validate(io: IO, host: string, chain: string, key: string): Strings {
   const cert = readFileSync(chain), privateKey = readFileSync(key)
   const reason = 'The staging certificate needs a matching key, valid chain and at least six hours remaining.'
-  check(!cert.includes('PRIVATE KEY'), 'The staging chain must contain only certificates.')
+  check(!cert.includes('PRIVATE KEY'), 'The staging chain file must contain certificates only, not a private key.')
   try { createSecureContext({ cert, key: privateKey }) } catch { throw new Stop(reason) }
   // Use Node for the leaf checks. Apple's bundled openssl may lack x509 -ext.
   const leaf = new X509Certificate(cert)
-  check(leaf.subjectAltName === 'DNS:' + host && leaf.checkHost(host) === host, 'Use a single-name staging certificate.')
+  check(leaf.subjectAltName === 'DNS:' + host && leaf.checkHost(host) === host, 'Use a single-name staging certificate for ' + host + '.')
   check(leaf.validToDate.getTime() - Date.now() >= 6 * 3600_000, reason)
   io.run('openssl', ['verify', '-purpose', 'sslserver', '-untrusted', chain, chain], { reason })
   return { 'chain-base64': cert.toString('base64'), 'key-base64': privateKey.toString('base64') }
@@ -29,30 +29,38 @@ export async function certificate(lab: Vault, domain: string, accepted: string, 
   const io = lab.io
   const host = 'backup.staging.' + domain
   if (lego) {
-    const choice = await io.ask(`Enter to obtain a Let’s Encrypt certificate for ${host} using Cloudflare DNS, or type import.`)
-    check(['', 'import'].includes(choice), 'Choose automatic issuance or import.')
-    if (!choice) {
+    const choice = await io.choose(`How do you want to provide the HTTPS certificate for ${host}?`, [
+      { value: 'lego', label: 'Request a Let’s Encrypt certificate via Cloudflare DNS', hint: 'uses lego' },
+      { value: 'import', label: 'Import an existing PEM certificate chain and private key' },
+    ], 'lego')
+    if (choice === 'lego') {
       const contact = lab.get('dashboards', 'email')
       check(terms.test(accepted) && accepted === await agreement(io) && email.test(contact),
-        'Review the current ACME agreement and dashboard contact before issuing a certificate.')
+        'Review the current Let’s Encrypt agreement and dashboard contact before issuing a certificate.')
+      const spin = io.spin(`Requesting Let’s Encrypt certificate for ${host}...`, true)
       const dir = mkdtempSync(join(tmpdir(), 'homelab-acme-'))
       try {
         const major = /\bv?([45])\.\d+\./.exec(io.run('lego', ['--version'], { cwd: dir }))?.[1]
-        check(major, 'Use lego 4 or 5, or import the dedicated certificate.')
+        check(major, 'Use lego 4 or 5, or import a dedicated PEM certificate.')
         const args = ['--accept-tos', '--email', contact, '--path', dir, '--dns', 'cloudflare', '-d', host]
         args.splice(major === '5' ? 0 : args.length, 0, 'run')
         io.run('lego', args, { cwd: dir, timeout: 600, env: { CF_DNS_API_TOKEN: lab.get('dashboards', 'dns-token') },
-          reason: 'Certificate issuance failed. Check DNS, ACME limits and Cloudflare permissions.' })
+          reason: 'Certificate issuance failed. Check DNS, Let’s Encrypt rate limits and Cloudflare permissions.' })
         const base = join(dir, 'certificates', host)
-        return validate(io, host, base + '.crt', base + '.key')
+        const pair = validate(io, host, base + '.crt', base + '.key')
+        spin.done(`Issued certificate for ${host}`)
+        return pair
+      } catch (err) {
+        spin.fail(`Certificate issuance failed for ${host}`)
+        throw err
       } finally {
         rmSync(dir, { recursive: true, force: true })
       }
     }
   }
-  io.log(`Use a trusted certificate dedicated to ${host}. Select the full chain (leaf first) and its unencrypted key outside Git.`)
+  io.note(`Provide a trusted certificate dedicated to ${host}.\nUse the full chain (leaf first) and its unencrypted private key stored outside Git.`, 'Import staging certificate')
   const chain = await io.file('Path to the staging full chain PEM')
-  const key = await io.file('Path to the matching key', undefined, true)
+  const key = await io.file('Path to the matching private key PEM', undefined, true)
   return validate(io, host, chain, key)
 }
 
@@ -63,13 +71,13 @@ async function service(tenant: Tailnet, env: Environment, zone: string, domain: 
     await tenant.authorize(true)
     const path = 'tailnet/-/services'
     const services = (await tenant.api(path)).vipServices
-    check(Array.isArray(services), 'Cannot verify the Tailscale service list. Check Services access before retrying.')
+    check(Array.isArray(services), 'Could not read the Tailscale service list. Check Tailscale Services access before retrying.')
     if (!services.some((service: Data) => service.name === name)) {
-      check(!address, 'Restore the missing Tailscale service and check its pinned address.')
+      check(!address, 'Restore the missing Tailscale staging service and check its pinned address.')
       await tenant.api(path + '/' + name, 'PUT', { name, ports: ['tcp:443'] })
     }
     const entry = await tenant.api(path + '/' + name)
-    check(entry.name === name && stable(entry.ports) === '["tcp:443"]', 'Conflicting Tailscale staging service.')
+    check(entry.name === name && stable(entry.ports) === '["tcp:443"]', 'Conflicting Tailscale staging service configuration.')
     const ipv4 = entry.addrs.filter(isIPv4)
     check(ipv4.length === 1 && (!address || address === ipv4[0]), 'Check the pinned Tailscale staging address.')
     address = ipv4[0]
@@ -81,7 +89,7 @@ async function service(tenant: Tailnet, env: Environment, zone: string, domain: 
     JSON.stringify({ name: host, type: 'A', content: address, proxied: false, ttl: 60, comment: 'homelab-staging' })])
   const rows = records()
   check(rows.length === 1 && rows[0].name === host && rows[0].type === 'A' &&
-    rows[0].content === address && rows[0].proxied === false, 'Conflicting staging DNS record.')
+    rows[0].content === address && rows[0].proxied === false, 'Conflicting staging DNS record for ' + host + '.')
   env.setVariable('STAGING_VIP', address)
 }
 

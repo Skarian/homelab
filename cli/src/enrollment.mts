@@ -1,10 +1,10 @@
 import { reviewReads } from './doctor.mts'
 import { check, IO, isId, repoPattern, Stop, usage, type Data } from './io.mts'
 import { hostName, Lab } from './lab.mts'
-import { table, type Result } from './output.mts'
+import { badge, fields, heading, table, type Result } from './output.mts'
 
 function snapshot(domain: string, response: Data) {
-  const reason = 'Unexpected enrollment response. Check the lab domain and deployed Worker.'
+  const reason = 'Unexpected enrollment response. Check the lab domain and deployed enrollment Worker.'
   check(response?.domain === domain && typeof response.open === 'boolean' && typeof response.locked === 'boolean' &&
     Array.isArray(response.hosts), reason)
   const hosts = response.hosts.map(({ name, generation, recorded, state }: Data) => {
@@ -16,49 +16,95 @@ function snapshot(domain: string, response: Data) {
   return { url: 'https://enroll.' + domain, open: response.open, locked: response.locked, hosts }
 }
 
+function hostBadge(state: string) {
+  if (state === 'verified') return badge(state, 'good')
+  if (state === 'pending') return badge(state, 'muted')
+  return badge(state, 'warn')
+}
+
 function describe(view: ReturnType<typeof snapshot>) {
-  const gate = !view.open ? 'closed' : view.locked ? 'locked after failed codes' : 'open'
-  return [`Enrollment  ${gate}`, `USB address  ${view.url}`,
-    table(['HOST', 'DECLARED', 'RECORDED', 'LAST STATE'],
-      view.hosts.map(({ name, generation, recorded, state }) => [name, generation, recorded, state]))].join('\n')
+  const gate = !view.open
+    ? badge('closed', 'muted')
+    : view.locked
+      ? badge('locked after failed codes', 'bad')
+      : badge('open', 'good')
+  return [
+    fields({ Enrollment: gate, 'USB address': view.url }),
+    table(
+      ['HOST', 'DECLARED', 'RECORDED', 'STATE'],
+      view.hosts.map(({ name, generation, recorded, state }) => [name, generation, recorded, hostBadge(state)]),
+      'No hosts are declared in hosts.json yet. Add a host and deploy before opening enrollment.',
+    ),
+  ].join('\n\n')
 }
 
 export async function enrollment(io: IO, action: string, args: Data): Promise<Result> {
   usage(!args.repo || repoPattern.test(args.repo), 'Use owner/repository for --repo.')
   const preview = !!args['dry-run']
-  const command = 'homelab enrollment ' + action + (args.repo ? ' --repo ' + args.repo : '') + (preview ? ' --dry-run' : '')
-  await reviewReads(io, 'providers', 'Check the selected GitHub repository, enrollment domain and vault settings. No changes.',
-    args['allow-providers'], command)
+  const repoFlag = args.repo ? ' --repo ' + args.repo : ''
+  const applyCmd = 'homelab enrollment ' + action + repoFlag
+  const command = applyCmd + (preview ? ' --dry-run' : '')
+  await reviewReads(
+    io, 'providers',
+    'Read GitHub variables to find your enrollment domain and vault binding. Read-only check.',
+    args['allow-providers'], command, 'Check GitHub repository settings?', 'GitHub check (read-only)',
+  )
   const lab = new Lab(io, args.repo)
-  await reviewReads(io, 'vaults', `Read the 1Password setup receipt and deployment login for ${lab.domain}. ` +
-    '1Password may ask to unlock. Check enrollment over HTTPS using the read-only status password. No installer code is read.',
-    args['allow-vaults'], command + ' --allow-providers')
-  const client = lab.enrollmentClient()
-  const read = async () => snapshot(lab.domain, await client.read())
-  const current = await read()
+  await reviewReads(
+    io, 'vaults',
+    `Read the 1Password setup record and deployment login for ${lab.domain}, then query https://enroll.${lab.domain}/status.\n1Password may prompt to unlock. Read-only check.`,
+    args['allow-vaults'], command + ' --allow-providers', `Check 1Password and enrollment status for ${lab.domain}?`, 'Enrollment check (read-only)',
+  )
+  const spin = io.spin(`Reading enrollment status for ${lab.domain}...`)
+  let client: ReturnType<Lab['enrollmentClient']>
+  let read: () => Promise<ReturnType<typeof snapshot>>
+  let current: ReturnType<typeof snapshot>
+  try {
+    client = lab.enrollmentClient()
+    read = async () => snapshot(lab.domain, await client.read())
+    current = await read()
+    spin.done('Enrollment status loaded')
+  } catch (err) {
+    spin.fail('Could not read enrollment status')
+    throw err
+  }
   const open = action === 'open'
   const change = action !== 'status' && (open !== current.open || (open && current.locked))
   const effect = open
-    ? 'Open enrollment for eligible host generations and reset failed attempts. A fresh installer code is still required.'
-    : 'Close enrollment and revoke any unspent install grant. Already authorized installs and existing hosts keep running.'
+    ? 'Opens enrollment for eligible hosts and clears any failed-code lockout. A fresh installer code is still required on the machine.'
+    : 'Closes enrollment and cancels unused install grants. Already running hosts and active installs keep running.'
   if (!change || preview) {
-    return { data: { ...current, changed: false, ...(preview && { wouldChange: change, effect: change ? effect : null }) },
-      text: [describe(current), ...(change ? [effect, 'Preview only.'] : action === 'status' ? [] : ['No change needed.'])].join('\n') }
+    const tail = change
+      ? [effect, 'Preview only. Run ' + applyCmd + ' to apply.']
+      : action === 'status'
+        ? []
+        : [open ? 'Enrollment is already open.' : 'Enrollment is already closed.']
+    return {
+      data: { ...current, changed: false, ...(preview && { wouldChange: change, effect: change ? effect : null }) },
+      text: [heading('Enrollment status'), describe(current), ...tail].join('\n\n'),
+    }
   }
-  if (!io.interactive && !io.yes) throw new Stop('Enrollment change requires explicit approval.', 'input_required', 3, {
-    resolution: 'Check the preview with the owner. Add --yes only after approval.',
-    effect, retry: command + ' --dry-run --allow-providers --allow-vaults' + (io.json ? ' --json' : ''),
+  if (!io.interactive && !io.yes) throw new Stop('Approval required before changing enrollment.', 'input_required', 3, {
+    resolution: 'Review the preview first, then add --yes once approved.',
+    effect, retry: applyCmd + ' --dry-run --allow-providers --allow-vaults' + (io.json ? ' --json' : ''),
   })
-  io.log(describe(current))
-  io.log(effect)
-  await io.confirm('Confirm the lab address and recorded generations match the intended inventory?', true)
-  const reason = 'Enrollment change unconfirmed. Run homelab enrollment status before retrying.'
+  io.note(describe(current) + '\n\n' + effect, open ? 'Open enrollment' : 'Close enrollment')
+  await io.confirm(
+    open
+      ? 'Confirm the USB address and host generations match, and open enrollment?'
+      : 'Close enrollment now?',
+    { allowYes: true, active: open ? 'Yes, open' : 'Yes, close', inactive: 'No, cancel' },
+  )
+  const reason = 'Enrollment change could not be confirmed. Run homelab enrollment status' + repoFlag + ' before retrying.'
+  const applySpin = io.spin(open ? 'Opening enrollment...' : 'Closing enrollment...')
   try {
     check((await client.set(open))?.open === open, reason)
     const verified = await read()
     check(verified.open === open && (!open || !verified.locked), reason)
-    return { data: { ...verified, changed: true }, text: describe(verified) }
+    applySpin.done(open ? 'Enrollment is now open' : 'Enrollment is now closed')
+    return { data: { ...verified, changed: true }, text: heading(open ? 'Enrollment opened' : 'Enrollment closed') + '\n\n' + describe(verified) }
   } catch {
+    applySpin.fail('Enrollment change unconfirmed')
     throw new Stop(reason, 'unconfirmed')
   }
 }

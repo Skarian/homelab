@@ -5,7 +5,7 @@ import { Environment, GitHub } from '../github.mts'
 import { rotationGroups } from '../commands.mts'
 import { requireTools, reviewReads, toolStatus } from '../doctor.mts'
 import { signIns } from '../sessions.mts'
-import { fields, type Result } from '../output.mts'
+import { badge, fields, heading, section, type Result } from '../output.mts'
 import { dedicated, Journal, metadata, op, stable, Vault } from '../vault.mts'
 import { chooseDomain, Cloudflare, slots as cfSlots } from './cloudflare.mts'
 import { clientFields, federation, slots as tsSlots, Tailnet, verifyClient } from './tailnet.mts'
@@ -21,15 +21,27 @@ const rotationId = /^[a-f0-9]{32}$/
 const missing = (v: Vault, schema: Schema) => Object.entries(schema).flatMap(([title, keys]) =>
   keys.filter(key => !v.get(title, key)).map(key => title + '/' + key))
 
+const groupDescriptions: Record<string, string> = {
+  access: 'installer code, deployment password and monitoring password',
+  cloudflare: 'Worker, tunnel, dashboard DNS and Terraform R2 tokens',
+  tailscale: 'enrollment and platform join-key clients',
+  platform: 'host emergency logins and dashboard service tokens',
+  staging: 'staging tester password',
+  github: 'fine-grained GitHub workflow dispatch token',
+  drive: 'Google Drive OAuth grants',
+  vault: '1Password service accounts for GitHub Actions',
+  certificate: 'staging HTTPS certificate and key',
+}
+
 export function options(command: string, args: Data, parts: string[]) {
   const rotating = command === 'credentials rotate'
-  usage(!args.all || !parts.length, 'Use --all or explicit credential groups.')
+  usage(!args.all || !parts.length, 'Use --all or list specific credential groups.')
   const groups = args.all ? ['all'] : parts
   usage(!args.resume || (rotating && rotationId.test(args.resume) && !groups.length),
-    'Use the --resume ID from credentials status without --all or credential groups.')
+    'Use the --resume ID from credentials status without --all or group names.')
   usage(groups.every(group => rotationGroups.includes(group) || (groups.length === 1 && ['all', 'routine'].includes(group))),
-    'Use routine, --all or named groups. See homelab credentials rotate --help.')
-  usage(!args.domain || domainPattern.test(args.domain), 'Check the selected domain.')
+    'Use routine, --all or named groups. Run homelab credentials rotate --help.')
+  usage(!args.domain || domainPattern.test(args.domain), 'Check the domain name passed to --domain.')
   const retry = ['homelab', command, ...parts, ...(args.all ? ['--all'] : []), ...(args.staging ? ['--staging'] : []),
     ...(args.resume ? ['--resume', args.resume] : []),
     ...(args.domain ? ['--domain', args.domain] : []), ...(args['dry-run'] ? ['--dry-run'] : [])].join(' ')
@@ -41,24 +53,48 @@ export function options(command: string, args: Data, parts: string[]) {
 
 type Options = ReturnType<typeof options>
 
+function applyCommand(opts: Options): string {
+  if (opts.command === 'credentials rotate') {
+    return [
+      'homelab credentials rotate',
+      ...opts.groups.filter(g => g !== 'all'),
+      ...(opts.groups.includes('all') ? ['--all'] : []),
+      ...(opts.stage ? ['--staging'] : []),
+      ...(opts.resume ? ['--resume', opts.resume] : []),
+      ...(opts.requested ? ['--domain', opts.requested] : []),
+    ].join(' ')
+  }
+  return [
+    'homelab init',
+    ...(opts.stage ? ['--staging'] : []),
+    ...(opts.requested ? ['--domain', opts.requested] : []),
+  ].join(' ')
+}
+
+function introTitle(opts: Options): string {
+  if (opts.command === 'credentials status') return 'Homelab credentials status'
+  if (opts.rotating) return opts.preview ? 'Homelab credential rotation preview' : 'Homelab credential rotation'
+  return opts.preview ? 'Homelab setup preview' : 'Homelab setup'
+}
+
 async function selectDomain(env: Environment, stage: Environment | undefined, local: string, opts: Options) {
   const gh = env.github
   const pins = new Set([gh.variables.LAB_DOMAIN, env.get('LAB_DOMAIN'), stage?.get('LAB_DOMAIN')].filter(Boolean))
-  check(pins.size <= 1, 'GitHub LAB_DOMAIN differs between the repository and environments.')
+  check(pins.size <= 1, 'GitHub LAB_DOMAIN differs between the repository and its environments.')
   const legacy = opts.rotating || gh.variables.LAB_ENABLED === 'true' ||
     ['CLOUDFLARE_ZONE_ID', 'OP_VAULT', 'RECOVERY_VAULT_ID'].some(key => env.get(key)) ||
     env.secrets.OP_SERVICE_ACCOUNT_TOKEN || stage?.secrets.STAGING_VAULT_TOKEN
   if (!pins.size && !legacy) return chooseDomain(gh.io, opts.requested)
   const domain = [...pins][0] || local
   check(domainPattern.test(domain) && (!opts.requested || domain === opts.requested),
-    'Check the existing domain binding. Setup cannot change labs.')
+    'Check the existing domain binding. Setup cannot switch to a different lab domain.')
   return { domain, zone: undefined }
 }
 
 function checkCheckout(io: IO, previous: string) {
   check(readDomain(io.cwd) === previous &&
     !io.run('git', ['--no-optional-locks', 'status', '--porcelain', '--', 'config/domain']),
-    'Local config/domain has changes. Keep or resolve them before running setup again.')
+    'Local config/domain has uncommitted changes. Keep or revert them before running setup again.')
 }
 
 export function saveDomain(io: IO, previous: string, domain: string) {
@@ -75,53 +111,86 @@ async function inspect(io: IO, opts: Options) {
   const repo = io.checkout()
   const previous = readDomain(io.cwd)
   const environments = opts.stage ? 'production and staging' : 'production'
+  if (io.interactive) io.intro(introTitle(opts))
   await reviewReads(io, 'providers', [
-    `Find the lab domain and existing resources for ${repo} (${environments}).`,
-    '• Read GitHub ownership, variables, environment rules and secret names.',
-    '• Check Cloudflare sign-in, zones, permissions and R2 buckets. Read local Tailscale status.',
-    'No 1Password access, automatic sign-ins or configuration changes in this step.',
-  ].join('\n'), opts.providers, opts.retry)
-  signIns.cf(io)
-  const github = new GitHub(io, repo).inspect()
-  const env = new Environment(github, 'production')
-  const stage = opts.stage ? new Environment(github, 'staging') : undefined
+    `Inspect ${repo} (${environments}) before building a plan.`,
+    '',
+    'GitHub      ownership, variables, environments and secret names',
+    'Cloudflare  active domains, token permissions and R2 buckets',
+    'Tailscale   connected tailnet name',
+  ].join('\n'), opts.providers, opts.retry, 'Inspect GitHub, Cloudflare and Tailscale?', 'Find your lab domain and existing setup (read-only)')
+
+  const pSpin = io.spin('Checking Cloudflare and GitHub...')
+  let github: GitHub, env: Environment, stage: Environment | undefined
+  try {
+    signIns.cf(io)
+    github = new GitHub(io, repo).inspect()
+    env = new Environment(github, 'production')
+    stage = opts.stage ? new Environment(github, 'staging') : undefined
+    pSpin.done(`GitHub ready (${github.repo})`)
+  } catch (err) {
+    pSpin.fail('Cloud account check stopped')
+    throw err
+  }
   const { domain, zone } = await selectDomain(env, stage, previous.trim(), opts)
-  const cf = new Cloudflare(domain, env)
-  check(!zone || zone === cf.zone, 'The Cloudflare zone changed. Rerun homelab credentials status.')
-  const tenant = new Tailnet(io, env)
+  const cfSpin = io.spin(`Checking Cloudflare (${domain}) and Tailscale...`)
+  let cf: Cloudflare, tenant: Tailnet
+  try {
+    cf = new Cloudflare(domain, env)
+    check(!zone || zone === cf.zone, 'The Cloudflare zone changed. Run homelab credentials status again.')
+    tenant = new Tailnet(io, env)
+    cfSpin.done(`Cloudflare (${domain}) and Tailscale (${tenant.suffix}) ready`)
+  } catch (err) {
+    cfSpin.fail('Cloudflare or Tailscale check stopped')
+    throw err
+  }
+
   const sync = previous.replace(/\r?\n$/, '') !== domain
   if (sync) {
-    check(!opts.rotating, 'Run homelab init to synchronize config/domain before rotating.')
+    check(!opts.rotating, 'Run homelab init to update config/domain before rotating credentials.')
     checkCheckout(io, previous)
   }
   const name = dedicated(env.get('OP_VAULT') || domain)
   const configuredStage = stage?.get('STAGING_VAULT')
   const stageLabel = stage && (configuredStage ? dedicated(configuredStage) :
-    `the staging vault pinned for ${domain} or ${stage.secrets.STAGING_VAULT_TOKEN ? legacyStage : domain + '-staging'}`)
+    `the staging vault for ${domain} or ${stage.secrets.STAGING_VAULT_TOKEN ? legacyStage : domain + '-staging'}`)
   const recoveryId = env.get('RECOVERY_VAULT_ID')
+  const recoveryLabel = recoveryId ? 'configured recovery vault' : domain + '-recovery'
   await reviewReads(io, 'vaults', [
-    `Find missing credentials for ${domain}. 1Password may ask you to authorize this terminal.`,
-    '• List accessible vault names and IDs. Check recovery vault identity only.',
-    `• List item metadata including archives in ${name}${stageLabel ? ' and ' + stageLabel : ''}. Read only managed lab items, including secrets, into memory.`,
-    '• Test stored Tailscale clients for short-lived access tokens and validate the recovery public key.',
-    '• Check GitHub workflows and, when applicable, the Worker and enrollment state.',
-    'No setup changes or workflow runs in this step.',
-  ].join('\n'), opts.vaults, opts.retry + ' --allow-providers')
-  if (!env.secrets.OP_SERVICE_ACCOUNT_TOKEN) {
-    const account = signIns.op(io).email
-    io.log('1Password  ' + (email.test(account) ? account : 'Check your selected op account'))
+    `Reuse what is already saved for ${domain} and plan only what is missing.`,
+    '1Password may ask you to unlock this terminal.',
+    '',
+    'Vault list  accessible vault names and IDs',
+    `Secrets     managed lab items in ${name}${stageLabel ? ' and ' + stageLabel : ''}`,
+    `Recovery    verify ${recoveryLabel} ID only`,
+    'Checks      saved Tailscale clients, recovery key and workflows',
+  ].join('\n'), opts.vaults, opts.retry + ' --allow-providers', `Inspect 1Password for ${domain}?`, `Find saved credentials for ${domain} (read-only)`)
+
+  const vSpin = io.spin('Waiting for 1Password unlock...')
+  let list: Data[]
+  try {
+    if (!env.secrets.OP_SERVICE_ACCOUNT_TOKEN) {
+      const account = signIns.op(io).email
+      vSpin.update('Reading 1Password vaults...')
+      io.log('1Password  ' + (email.test(account) ? account : 'Check your selected op account'))
+    }
+    list = op(io, ['vault', 'list'])
+    vSpin.done('1Password vaults loaded')
+  } catch (err) {
+    vSpin.fail('1Password check stopped')
+    throw err
   }
-  const list: Data[] = op(io, ['vault', 'list'])
+
   const byId = (id: string) => {
     const matches = list.filter(v => v.id === id)
-    check(matches.length === 1, 'A configured vault is inaccessible. Restore access before continuing.')
+    check(matches.length === 1, 'A configured vault is inaccessible. Restore access in 1Password before continuing.')
     return matches[0].name
   }
   const recovery = new Vault(io, recoveryId ? byId(recoveryId) : domain + '-recovery', list, [])
   // Vault construction with managed titles reads items immediately. Resolve
   // recovery first so even a mistaken binding cannot enumerate its contents.
   const separate = (candidate: string, other: string) =>
-    check(candidate.toLowerCase() !== other.toLowerCase(), 'Use distinct vaults.')
+    check(candidate.toLowerCase() !== other.toLowerCase(), 'Use distinct vaults for lab, recovery and staging.')
   separate(name, recovery.name)
   if (configuredStage) separate(name, configuredStage)
   for (const selected of [name, recovery.name])
@@ -138,14 +207,14 @@ async function inspect(io: IO, opts: Options) {
     const selected = existing || domain + '-staging'
     separate(selected, recovery.name)
     separate(selected, name)
-    const reason = 'The configured staging vault is inaccessible. Restore access.'
+    const reason = 'The configured staging vault is inaccessible. Restore access in 1Password.'
     check(!pinned || selected === pinned, reason)
     test = new Vault(io, selected, list, [...Object.keys(trial), metadata])
     check(!existing || test.id, reason)
   }
   const vaults = test ? [vault, recovery, test] : [vault, recovery]
   check(vault.id || !(env.get('OP_VAULT') || env.secrets.OP_SERVICE_ACCOUNT_TOKEN),
-    'Configured lab vault is missing. Check the selected 1Password account.')
+    'Configured lab vault is missing. Check which 1Password account is active.')
   const identity = () => ({ account: cf.account, zone: cf.zone, tailnet: tenant.suffix,
     lab: vault.id, recovery: recovery.id, ...(test && { staging: test.id }) })
   for (const [key, value] of Object.entries(identity()))
@@ -156,14 +225,14 @@ async function inspect(io: IO, opts: Options) {
   const conflicts = targets.flatMap(([target, v, schema]) =>
     v.duplicates(schema).map(path => target.name + '/' + path))
   if (conflicts.length) throw new Stop('Multiple 1Password fields match ' + conflicts.join(', ') + '.', 'ambiguous_field', 1, {
-    resolution: 'Check the listed items in 1Password. Each field must match only once by label or ID across all sections. Keep the intended field and rename conflicting labels.',
-    effect: 'No changes made. Setup cannot safely choose a credential.',
+    resolution: 'Open those items in 1Password. Keep one field per label or ID across all sections and rename any duplicates.',
+    effect: 'Nothing was changed because setup cannot guess which field to use.',
     retry: 'homelab credentials status' + (stage ? ' --staging' : ''),
   })
   if (opts.resume) {
     const saved = journal.state.rotation ?? journal.state.last
     check(saved && resumeId(saved) === opts.resume && saved.staging === opts.stage,
-      'No matching rotation. Check credentials status and the staging choice. No changes made.')
+      'No matching rotation found. Check homelab credentials status and whether --staging was used.')
   }
   const groups = opts.resume && !journal.state.rotation ? new Set<string>() : selectGroups(opts, active, journal.state.rotation)
   const fleet = [...groups].some(g => !['staging', 'certificate'].includes(g))
@@ -177,7 +246,7 @@ export function selectGroups(opts: Options, active: boolean, pending?: Data): Se
   const selected = new Set<string>()
   if (opts.command === 'credentials status') return selected
   if (!opts.rotating) {
-    check(!pending, 'Finish the pending homelab credentials rotate before setup.')
+    check(!pending, 'Finish the pending rotation before running setup. Check homelab credentials status for the resume command.')
     return selected
   }
   let groups = opts.groups
@@ -191,21 +260,32 @@ export function selectGroups(opts: Options, active: boolean, pending?: Data): Se
   }
   for (const group of groups) selected.add(group)
   check([...selected].every(g => rotationGroups.includes(g)) && (!selected.has('platform') || active),
-    'Platform logins are issued by Deploy after activation. There is no offline platform rotation.')
+    'Platform logins are issued by Deploy after production is enabled. There is no offline platform rotation.')
   check(!pending || (stable(pending.groups) === stable([...selected].sort()) && pending.staging === opts.stage),
-    'Resume the pending rotation with the same groups and staging selection.')
+    'Resume the unfinished rotation with the same groups and --staging option.')
   return selected
 }
 
 function resumeId(rotation: Data) {
   // The internal operation ID is also stored in concealed Login fields.
   // Use a separate public reference for retries. It grants no authority.
-  check(typeof rotation.id === 'string' && rotationId.test(rotation.id), 'Invalid rotation receipt. Check vault history.')
+  check(typeof rotation.id === 'string' && rotationId.test(rotation.id), 'Invalid rotation record. Check 1Password vault history.')
   return sha256('homelab resume ' + rotation.id).slice(0, 32)
 }
 
 function resumeCommand(rotation: Data) {
   return 'homelab credentials rotate --resume ' + resumeId(rotation) + (rotation.staging ? ' --staging' : '')
+}
+
+function formatMissingByItem(absent: string[]): string[] {
+  const byItem = new Map<string, string[]>()
+  for (const entry of absent) {
+    const [item, key] = entry.split('/')
+    const list = byItem.get(item) ?? []
+    list.push(key)
+    byItem.set(item, list)
+  }
+  return [...byItem.entries()].map(([item, keys]) => `    ${item} (${keys.join(', ')})`)
 }
 
 function plan(lab: Setup, available: typeof executable) {
@@ -218,77 +298,144 @@ function plan(lab: Setup, available: typeof executable) {
   if (lab.test && (groups.has('certificate') || missing(lab.test, { tls: trial.tls }).length)) needed.push('openssl')
   const prerequisites = needed.filter(tool => {
     const status = toolStatus(tool, available)
-    if (status === 'inaccessible') warnings.push(tool + ' is on PATH but inaccessible. Check access in the owner’s terminal before applying.')
-    if (status === 'missing') warnings.push('Needed to apply this plan only  ' + tool +
-      '. Check PATH and ask the owner before installing software.')
+    if (status === 'inaccessible') warnings.push(`${tool} is on PATH but inaccessible in this terminal. Check access in your normal terminal before applying.`)
+    if (status === 'missing') warnings.push(`Install ${tool} before applying this plan.`)
     return status !== 'found'
   })
-  if (!github.variables.LAB_DOMAIN) gaps.push('Set GitHub repository variable LAB_DOMAIN to ' + domain)
-  if (lab.sync) gaps.push('Update local config/domain to ' + domain + ' without committing or pushing')
+  const displayGaps: string[] = []
+  if (!github.variables.LAB_DOMAIN) {
+    gaps.push('Set GitHub repository variable LAB_DOMAIN to ' + domain)
+    displayGaps.push('Save ' + domain + ' as the lab domain on GitHub')
+  }
+  if (lab.sync) {
+    const line = 'Update local config/domain to ' + domain + ' (left uncommitted)'
+    gaps.push(line)
+    displayGaps.push(line)
+  }
   const needsKey = !vault.get('recovery', 'public-key')
   if (needsKey)
-    prepare.push('Have a recovery SSH public key (.pub) ready. Setup checks it before making changes. Keep its private key on your device.')
+    prepare.push('A recovery SSH public key (.pub) whose private key stays on your device')
   if (!vault.get('github', 'actions-token') || groups.has('github'))
-    prepare.push('Generate a fine-grained GitHub token for this repository when prompted. Setup tests Actions write access with a skipped run.')
-  if (newClients) prepare.push(`Choose ${newClients} Google Desktop client JSON file${newClients === 1 ? '' : 's'} outside Git. Use a separate Google Cloud project per client. One Google account is fine.`)
+    prepare.push('A browser window to create a fine-grained GitHub token for this repository')
+  if (newClients) prepare.push(`${newClients} Google Desktop client JSON file${newClients === 1 ? '' : 's'} outside Git, each in its own Google Cloud project (one Google account works)`)
   if (needed.includes('openssl')) prepare.push(toolStatus('lego', available) === 'found' ?
-    'Choose automatic staging certificate issuance with lego or import a matching certificate and private key.' :
-    'Have a staging certificate chain and matching private key ready to import, or ask before installing lego for automatic issuance.')
-  for (const v of lab.vaults) if (!v.id) gaps.push('Create vault ' + v.name)
-  if (cf.missing.length) gaps.push('Create private R2 buckets  ' + cf.missing.join(', '))
+    'Automatic staging HTTPS via lego, or a matching PEM certificate chain and key' :
+    'A staging certificate chain and matching private key (PEM), or install lego for automatic issuance')
+  const newVaults = lab.vaults.filter(v => !v.id)
+  for (const v of newVaults) gaps.push('Create 1Password vault ' + v.name)
+  if (cf.missing.length) {
+    const line = 'Create private Cloudflare R2 buckets  ' + cf.missing.join(', ')
+    gaps.push(line)
+    displayGaps.push(line)
+  }
   for (const [target, v, schema] of targets) {
     const absent = missing(v, schema)
-    if (absent.length) gaps.push('Fill ' + v.name + '  ' + absent.join(', '))
-    if (!target.exists || target.policyMissing) gaps.push('Configure GitHub ' + target.name + ' for main only')
+    if (absent.length) {
+      gaps.push('Add to ' + v.name + '  ' + absent.join(', '))
+      if (v.id) {
+        displayGaps.push(`Add missing fields in ${v.name}\n` + formatMissingByItem(absent).join('\n'))
+      } else {
+        displayGaps.push(`Create vault ${v.name} with ${absent.length} lab credentials`)
+      }
+    }
+    if (!target.exists || target.policyMissing) {
+      const line = 'Restrict GitHub ' + target.name + ' environment to the main branch'
+      gaps.push(line)
+      displayGaps.push(line)
+    }
     const keys = federation[target.name].slice(0, 2)
-    if (stable(journal.state.trust?.[target.name]) !== stable(keys.map(k => target.get(k))))
-      gaps.push('Verify Tailscale federation for ' + target.name + ' with a temporary admin grant')
+    if (stable(journal.state.trust?.[target.name]) !== stable(keys.map(k => target.get(k)))) {
+      const line = 'Let GitHub ' + target.name + ' sign in to Tailscale (uses a 1-day API key)'
+      gaps.push(line)
+      displayGaps.push(line)
+    }
     const secrets = target === env ? ['OP_SERVICE_ACCOUNT_TOKEN'] : ['STAGING_DENIED_FILE', 'STAGING_VAULT_TOKEN']
     keys.push(...(target === env ? ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_ZONE_ID', 'PLATFORM_TAILNET', 'ACME_TERMS',
       'RECOVERY_VAULT_ID', 'OP_VAULT'] : ['STAGING_DRIVE_ACCOUNT', 'STAGING_DRIVE_CLIENT_ID', 'STAGING_VIP', 'STAGING_VAULT']))
-    for (const key of keys) if (!target.get(key)) gaps.push(`Set ${target.name} variable ${key}`)
-    for (const key of secrets) if (!target.secrets[key]) gaps.push(`Set ${target.name} secret ${key}`)
-    if (target === env && env.secrets.OP_SERVICE_ACCOUNT_TOKEN && !env.get('RECOVERY_VAULT_ID'))
-      gaps.push('Replace the current production service account to add recovery vault access')
-    if (journal.state['account-' + target.name]?.pending) gaps.push('Resume the ' + target.name + ' service account handoff')
+    const missingVars = keys.filter(key => !target.get(key))
+    const missingSecrets = secrets.filter(key => !target.secrets[key])
+    for (const key of missingVars) gaps.push(`Set ${target.name} variable ${key}`)
+    for (const key of missingSecrets) gaps.push(`Set ${target.name} secret ${key}`)
+    if (missingVars.length || missingSecrets.length) {
+      const items = [
+        ...(missingVars.length ? [`${missingVars.length} variable${missingVars.length === 1 ? '' : 's'}`] : []),
+        ...(missingSecrets.length ? [`${missingSecrets.length} secret${missingSecrets.length === 1 ? '' : 's'}`] : []),
+      ].join(' and ')
+      displayGaps.push(`Save ${items} in GitHub ${target.name} and run Credential check`)
+    }
+    if (target === env && env.secrets.OP_SERVICE_ACCOUNT_TOKEN && !env.get('RECOVERY_VAULT_ID')) {
+      const line = 'Replace the production 1Password service account to include the recovery vault'
+      gaps.push(line)
+      displayGaps.push(line)
+    }
+    if (journal.state['account-' + target.name]?.pending) {
+      const line = 'Finish the pending ' + target.name + ' service account handoff'
+      gaps.push(line)
+      displayGaps.push(line)
+    }
   }
-  if (!journal.state.binding) gaps.push('Pin provider identities in the existing lab vault')
+  if (!lab.recovery.id) displayGaps.push(`Create recovery vault ${lab.recovery.name}`)
+  if (!journal.state.binding) {
+    gaps.push('Save lab account bindings in ' + vault.name)
+    if (vault.id) displayGaps.push('Save lab account bindings in ' + vault.name)
+  }
   if (groups.has('cloudflare') || !vault.get('cloudflare', 'api-token'))
-    warnings.push('Wrangler has account-wide Workers and R2 edit access, including bucket deletion. Terraform is limited to homelab-state objects.')
+    warnings.push('Cloudflare deploy token has account-wide Workers and R2 edit access, including bucket deletion. Terraform is limited to homelab-state.')
   if (groups.has('cloudflare') || !vault.get('dashboards', 'dns-token'))
-    warnings.push('DNS editing for dashboard renewal covers the entire ' + domain + ' zone.')
+    warnings.push('Dashboard renewal token can edit DNS records across the whole ' + domain + ' zone.')
   if (groups.size || gaps.length)
-    warnings.push('GitHub gets read access to the lab vault and read/write access to recovery. Activation, USB media, backup keys and SSH private keys stay unchanged.')
+    warnings.push('GitHub gets read access to ' + vault.name + ' and read/write access to ' + lab.recovery.name + '.')
   const pending = journal.state.rotation
   const effects = [
-    ...(groups.size ? ['Replace the selected credentials, verify them, then retire superseded managed tokens.'] : [
-      'Fill missing settings above. Owner choices can open provider pages and request consent.' +
-        (needsKey ? ' List local SSH public keys for selection.' : ''),
+    ...(groups.size ? ['Create and verify replacement credentials, then retire old managed tokens.'] : [
+      'Apply the missing settings above, prompt for any required browser approvals and verify access.' +
+        (needsKey ? ' Lets you pick a local SSH public key.' : ''),
     ]),
-    ...(!groups.size || groups.has('drive') ? ['Verify Drive grants. Missing or renewed grants require browser consent.' +
-      (lab.stage ? ' Check staging isolation and create a private Drive marker if needed.' : '')] : []),
+    ...(!groups.size || groups.has('drive') ? ['Verify Google Drive connections and open browser sign-in where needed.' +
+      (lab.stage ? ' Check staging isolation with a private Drive marker.' : '')] : []),
     ...(lab.stage && (!groups.size || groups.has('staging') || groups.has('certificate')) ?
-      ['Check the staging service, DNS and TLS. Configure missing entries.'] : []),
-    'Save setup records as needed and run protected GitHub credential checks when verification is due.',
-    ...(active && lab.fleet ? ['Run Deploy on main to roll out credentials to the active fleet.'] : []),
+      ['Configure staging Tailscale service, DNS and HTTPS certificate.'] : []),
+    'Save progress in 1Password and run protected GitHub credential checks.',
+    ...(active && lab.fleet ? ['Run Deploy on main to roll out updated credentials to active hosts.'] : []),
   ]
   const data = { repo: github.repo, domain, tailnet: tenant.suffix, active, gaps, warnings, effects, prerequisites, prepare,
     vaults: lab.vaults.map(v => ({ name: v.name, action: v.id ? 'reuse' : 'create' })),
     rotate: [...groups].sort(), resume: pending ? resumeCommand(pending) : null }
-  const text = [fields({ Repository: github.repo, Domain: domain, Tailnet: tenant.suffix,
-    Vaults: data.vaults.map(v => v.name + ' (' + v.action + ')').join(', '),
-    Management: 'https://home.' + domain, Backups: 'https://backup.' + domain, Enrollment: 'https://enroll.' + domain + '/status',
-    ...(lab.stage && { Staging: 'https://backup.staging.' + domain }), Deployments: active ? 'enabled' : 'disabled' }),
-    ...(data.resume ? ['Interrupted rotation. Resume with ' + data.resume] : []),
-    ...(gaps.length ? gaps.map(g => '• ' + g) : ['Required entries present.']),
-    ...(groups.size ? ['Rotate  ' + data.rotate.join(', ')] : []), ...warnings,
-    ...(prepare.length ? ['', 'What you’ll need', ...prepare.map(e => '• ' + e)] : []),
-    '', 'If approved', ...effects.map(e => '• ' + e)].join('\n')
-  return { data, text }
+
+  const parts: string[] = [
+    heading(groups.size ? 'Credential rotation plan' : 'Setup plan'),
+    fields({
+      Repository: github.repo,
+      Domain: domain,
+      Tailnet: tenant.suffix,
+      Vaults: data.vaults.map(v => `${v.name} (${v.action})`).join(', '),
+      Dashboards: `https://home.${domain}, https://backup.${domain}`,
+      Enrollment: 'https://enroll.' + domain + '/status',
+      ...(lab.stage && { Staging: 'https://backup.staging.' + domain }),
+      Deployments: active ? badge('enabled', 'good') : badge('off', 'muted'),
+    }),
+  ]
+  if (data.resume) {
+    parts.push(section('Unfinished rotation', [
+      '  Resume the saved rotation instead of starting a new one',
+      '  ' + data.resume,
+    ]))
+  }
+  if (groups.size) {
+    parts.push(section('Groups to rotate', data.rotate.map(g => `  • ${g.padEnd(12)} ${groupDescriptions[g] ?? g}`)))
+    if (active && lab.fleet) parts.push('Verifies new credentials on main, runs Deploy to roll them out, then retires old managed tokens.')
+  } else if (displayGaps.length) {
+    parts.push(section('Planned changes', displayGaps.map(g => '  • ' + g)))
+  } else {
+    parts.push(badge('Required entries are already in place.', 'good').text)
+  }
+  if (warnings.length) parts.push(section('Permissions and notes', warnings.map(w => '  ! ' + w)))
+  if (prepare.length) parts.push(section('Have ready', prepare.map(e => '  • ' + e)))
+  return { data, text: parts.join('\n\n') }
 }
 
 async function checkEnrollment(lab: Setup) {
-  const reason = 'Check the deployed Worker and finish pending enrollments before rotating the fleet.'
+  const reason = 'Check the deployed enrollment Worker and finish pending enrollments before rotating credentials.'
   const current = lab.github.api('contents/hosts.json?ref=main')
   check(current.encoding === 'base64' && current.type === 'file', reason)
   const desired = decode(Buffer.from(current.content, 'base64').toString('utf8'), reason)
@@ -304,18 +451,18 @@ async function validate(lab: Setup, gaps: string[]) {
   const { targets, github, domain, journal, groups, active, recovery, vault, cf, env, fleet, io } = lab
   for (const [target, v, schema] of targets) {
     const raw = v.get(metadata, 'homelab-check')
-    check(raw || !journal.state.checks?.[target.name]?.passed, 'Restore the missing ' + target.name + ' verification record.')
+    check(raw || !journal.state.checks?.[target.name]?.passed, 'Restore the missing ' + target.name + ' verification record from 1Password.')
     if (!raw) continue
     const proof = decode(raw, 'Invalid credential verification record.')
     check(proof.repo === github.repo && proof.vault === v.id && (proof.domain ?? domain) === domain &&
-      proof.environment === target.name, 'The verification record belongs to another lab.')
+      proof.environment === target.name, 'The verification record belongs to a different lab.')
     for (const [title, [id]] of Object.entries(proof.items as Record<string, [string, number]>))
       check(!Object.hasOwn(schema, title) || (v.items[title]?.id === id && !missing(v, { [title]: schema[title] }).length),
         `Restore the original ${target.name} ${title} item and fields from 1Password history.`)
   }
-  if (groups.size) check(!gaps.length && journal.state.binding, 'Run homelab init before rotating credentials.')
+  if (groups.size) check(!gaps.length && journal.state.binding, 'Run homelab init to finish setup before rotating credentials.')
   if (active) check(recovery.id && vault.id && !cf.missing.length && env.get('RECOVERY_VAULT_ID'),
-    'Production is enabled. Restore the original vault and bucket bindings before setup.')
+    'Production is enabled. Restore the original vault and bucket bindings before running setup.')
   // Collect only local validation errors from the already approved batch.
   // Never continue on to a provider after an access failure or invalid binding.
   const problems = new Set<string>()
@@ -330,7 +477,7 @@ async function validate(lab: Setup, gaps: string[]) {
     savedDriveProjects(vault, lab.test, lab.stage, error => problems.add(error.message))
   for (const [title, label] of [['dashboards', 'owner'], ['dashboards', 'email'], ['monitoring', 'email']]) {
     const address = vault.get(title, label)
-    if (address && !email.test(address)) problems.add('Check the email address in ' + title + '/' + label + ' in the lab vault.')
+    if (address && !email.test(address)) problems.add('Check the email address in ' + title + '/' + label + ' in 1Password.')
   }
   for (const [slot, [title, keys]] of Object.entries(cfSlots)) inspectValue(() => {
     const { existing } = savedCredential(vault, slot, title, keys)
@@ -346,12 +493,12 @@ async function validate(lab: Setup, gaps: string[]) {
     if (client && !groups.has('tailscale')) clients.push([client, secret])
   })
   if (problems.size) throw new Stop([...problems].join('\n'), 'invalid_settings', 1, {
-    resolution: 'Review these settings together. Keep existing credentials and check their history before replacing anything.',
-    effect: 'No changes made. Retrying checks the providers and reads the lab vault again.',
+    resolution: 'Fix the items listed above in 1Password. Check item history before replacing any existing credential.',
+    effect: 'Nothing was changed. Retrying checks accounts and 1Password again.',
     retry: 'homelab credentials status' + (lab.stage ? ' --staging' : ''),
   })
   if (groups.size || active) check(cf.published() === active,
-    'Production activation and the published enrollment Worker disagree. Reconcile them before rotating.')
+    'Production status and the published enrollment Worker disagree. Reconcile them before rotating.')
   if (active && fleet && !journal.state.rotation) await checkEnrollment(lab)
   for (const [client, secret] of clients) await verifyClient(io, client, secret)
   github.checkWorkflow('deploy')
@@ -361,10 +508,16 @@ async function validate(lab: Setup, gaps: string[]) {
 async function reconcile(lab: Setup) {
   const { io, github, domain, previous, sync, vaults, journal, env, stage, tenant, cf, vault, recovery, test, groups, fleet } = lab
   const init = !groups.size
+  const stageFlag = stage ? ' --staging' : ''
+  const afterWritesHint = init
+    ? `Stopped. Earlier changes are saved in 1Password. Run homelab init${stageFlag} to resume.`
+    : `Stopped. Earlier rotation changes are saved. Run homelab credentials status${stageFlag} for the resume command.`
   const rotation = init ? undefined : journal.begin([...groups].sort(), !!stage)
+  if (rotation) io.cancelHint = afterWritesHint
   if (init) {
     const saveOwner = await collectOwner(vault, tenant, env)
     if (sync) checkCheckout(io, previous)
+    io.cancelHint = afterWritesHint
     github.pinDomain(domain)
     if (sync) saveDomain(io, previous, domain)
     for (const v of vaults) v.create()
@@ -373,13 +526,26 @@ async function reconcile(lab: Setup) {
     env.prepare()
     stage?.prepare()
     saveOwner()
+    io.success('Saved base settings, vaults and GitHub environments')
   }
   if (init || groups.has('access') || groups.has('github')) await generate(journal, github, rotation)
-  if (init || groups.has('cloudflare')) await cf.apply(journal, env, !init)
-  if (init || groups.has('tailscale')) await tenant.apply(journal, env, stage, !init)
-  if (init || groups.has('drive')) await drive(journal, test, stage, rotation?.id)
-  if (stage && test && (init || groups.has('staging') || groups.has('certificate')))
+  if (init || groups.has('cloudflare')) {
+    const spin = io.spin('Configuring Cloudflare R2 buckets and API tokens...')
+    try { await cf.apply(journal, env, !init); spin.done('Cloudflare configured') }
+    catch (err) { spin.fail('Cloudflare setup stopped'); throw err }
+  }
+  if (init || groups.has('tailscale')) {
+    await tenant.apply(journal, env, stage, !init)
+    io.success('Tailscale trust and join-key clients ready')
+  }
+  if (init || groups.has('drive')) {
+    await drive(journal, test, stage, rotation?.id)
+    io.success('Google Drive backup connections verified')
+  }
+  if (stage && test && (init || groups.has('staging') || groups.has('certificate'))) {
     await staging(test, vault, stage, tenant, cf.zone, domain, env.get('ACME_TERMS'), rotation)
+    io.success('Staging service, DNS and HTTPS certificate ready')
+  }
   if (init || groups.has('vault')) {
     if (stage && test) {
       if (init) stage.setVariable('STAGING_VAULT', test.name)
@@ -388,9 +554,10 @@ async function reconcile(lab: Setup) {
     if (init) env.setVariable('OP_VAULT', vault.name)
     await env.linkVault(journal, vault, recovery, !init)
     if (init) env.setVariable('RECOVERY_VAULT_ID', recovery.id!)
+    io.success('1Password service accounts linked to GitHub')
   }
   check(!missing(vault, production).length && (!test || !missing(test, trial).length),
-    'Check missing entries with homelab credentials status.')
+    'Some required entries are still missing. Run homelab credentials status' + stageFlag + ' to see what remains.')
   if (init || fleet) await verifyBinding(journal, env, vault, production, recovery)
   if (stage && test) await verifyBinding(journal, stage, test, trial)
   if (rotation && lab.active && fleet) {
@@ -400,8 +567,10 @@ async function reconcile(lab: Setup) {
   if (groups.has('cloudflare')) await cf.finalize(journal)
   if (groups.has('tailscale')) await tenant.finalize(journal)
   if (rotation && groups.has('github') && !rotation.pat) {
-    io.guide('https://github.com/settings/personal-access-tokens', 'The new dispatch grant passed. Revoke only the old enrollment token.')
-    await io.confirm('Has the old dispatch token been retired?')
+    io.guide('https://github.com/settings/personal-access-tokens',
+      'The new GitHub dispatch token passed verification. Open GitHub and revoke only the old enrollment token.',
+      'Retire old GitHub token')
+    await io.confirm('Have you revoked the old GitHub dispatch token?', { active: 'Yes, revoked', inactive: 'Not yet' })
     rotation.pat = true
     journal.save()
   }
@@ -410,9 +579,9 @@ async function reconcile(lab: Setup) {
     try { journal.finish() }
     catch (error) {
       if (!(error instanceof Stop)) throw error
-      throw new Stop('Final rotation receipt unconfirmed. Do not start a new rotation.', 'unconfirmed', 1, {
-        resolution: 'Check 1Password access and resume only this rotation.',
-        effect: 'If the final receipt was saved, the retry makes no changes.',
+      throw new Stop('Could not confirm the final rotation record in 1Password. Do not start a new rotation.', 'unconfirmed', 1, {
+        resolution: 'Check 1Password access and run the resume command below.',
+        effect: 'If the final record already saved, resuming makes no extra changes.',
         retry: resumeCommand(rotation),
       })
     }
@@ -421,33 +590,68 @@ async function reconcile(lab: Setup) {
 
 export async function credentials(io: IO, opts: Options, available = executable): Promise<Result> {
   if (!opts.preview && !io.interactive && !(opts.rotating && io.yes))
-    throw new Stop('Changes require a reviewed plan.', 'input_required', 3, {
-      resolution: 'Preview first. After review, continue in a private interactive terminal.',
-      effect: 'A preview asks for provider and lab vault access separately and applies no changes.',
+    throw new Stop('Review the plan before applying changes.', 'input_required', 3, {
+      resolution: 'Run a preview first, then continue in a private interactive terminal.',
+      effect: 'A preview asks for cloud account and lab vault access separately and makes no changes.',
       retry: opts.retry + ' --dry-run' + (io.json ? ' --json' : ' --no-input'),
     })
   requireTools(io, available, opts.preview)
   const lab = await inspect(io, opts)
   if (opts.resume && !lab.journal.state.rotation)
     return { data: { repo: lab.github.repo, domain: lab.domain, rotated: [], alreadyFinished: true },
-      text: 'This rotation already finished. No changes made.' }
+      text: 'This rotation already finished. No changes were made.' }
   const result = plan(lab, available)
   await validate(lab, result.data.gaps)
-  if (opts.preview) return result
+  if (opts.preview) {
+    const nextCmd = result.data.resume ?? applyCommand(opts)
+    const suffix = opts.rotating
+      ? `\n\nPreview only. Run ${nextCmd} when ready to apply.`
+      : result.data.gaps.length
+        ? `\n\nPreview only. Run ${nextCmd} when ready to apply.`
+        : ''
+    return { ...result, text: result.text + suffix }
+  }
   io.log(result.text)
   requireTools(io, available, false, result.data.prerequisites)
   if (lab.groups.size) {
-    const action = lab.journal.state.rotation ? 'Resume this rotation' : 'Start a new rotation'
-    await io.confirm(action + ' and retire old managed tokens after verification?', true)
+    const action = lab.journal.state.rotation ? 'Resume this rotation' : 'Start this rotation'
+    await io.confirm(action + ' and retire old managed tokens after verification?', {
+      allowYes: true, active: 'Yes, rotate', inactive: 'No, cancel',
+    })
     if (!io.interactive && [...lab.groups].some(g => ['tailscale', 'github', 'certificate', 'drive', 'vault'].includes(g)))
-      throw new Stop('This rotation needs owner consent. Continue in a private interactive terminal.', 'input_required', 3)
+      throw new Stop('This rotation requires interactive browser or owner confirmation. Run it in a private interactive terminal.', 'input_required', 3)
   } else {
-    await io.confirm('Apply these changes and verify access in the protected GitHub environments?')
+    await io.confirm('Apply these changes and verify access in GitHub?', {
+      active: 'Yes, apply', inactive: 'No, cancel',
+    })
   }
-  try { await reconcile(lab) }
-  finally {
-    if (lab.tenant.token) io.log('Revoke the temporary setup API token at https://login.tailscale.com/admin/settings/keys')
+  let finished = false
+  try {
+    await reconcile(lab)
+    finished = true
+  } finally {
+    io.cancelHint = undefined
+    if (lab.tenant.token && (!finished || lab.groups.size > 0))
+      io.warn('Revoke your temporary Tailscale API key at https://login.tailscale.com/admin/settings/keys')
   }
-  return { data: { repo: lab.github.repo, domain: lab.domain, rotated: result.data.rotate, verified: true },
-    text: 'Finished. Activation settings are unchanged.' }
+  if (lab.groups.size) {
+    return {
+      data: { repo: lab.github.repo, domain: lab.domain, rotated: result.data.rotate, verified: true },
+      text: heading('Rotation complete for ' + lab.domain, 'Rotated  ' + result.data.rotate.join(', ')) +
+        '\n\nAll updated credentials passed verification.',
+    }
+  }
+  const steps = [
+    ...(lab.tenant.token ? ['Revoke your temporary Tailscale API key at https://login.tailscale.com/admin/settings/keys'] : []),
+    ...(lab.sync ? ['Commit config/domain to your fork when ready'] : []),
+    ...(!lab.active ? [
+      `Confirm you can open the installer login on your phone and ${lab.recovery.name} from a second device, and verify your local recovery private key matches the vault public key`,
+      'After those recovery checks pass, follow docs/first-host.md for Enrollment preflight and rehearsals before enabling LAB_ENABLED or preparing a USB',
+    ] : []),
+  ]
+  const summary = [
+    heading('Setup complete for ' + lab.domain, lab.active ? 'Deployments enabled' : 'Deployments remain off until you enable LAB_ENABLED'),
+    ...(steps.length ? [section('Next steps', steps.map((s, i) => `  ${i + 1}. ${s}`))] : []),
+  ].join('\n\n')
+  return { data: { repo: lab.github.repo, domain: lab.domain, rotated: result.data.rotate, verified: true }, text: summary }
 }

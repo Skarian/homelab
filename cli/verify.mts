@@ -1,5 +1,5 @@
-// This is deliberately outside the distributed command. Run the same
-// verification code directly from trusted main without installing packages.
+// This is deliberately outside the distributed command. Runs from trusted
+// main after npm ci --ignore-scripts installs lockfile dependencies.
 import { IO } from './src/io.mts'
 import { verify } from './src/setup/proof.mts'
 

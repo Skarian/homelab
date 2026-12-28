@@ -22,7 +22,7 @@ export async function verifyClient(io: IO, client: string, secret: string) {
   const result = await io.request(host, '/api/v2/oauth/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     data: new URLSearchParams({ client_id: client, client_secret: secret, grant_type: 'client_credentials' }).toString(),
-    reason: 'Check the Tailscale client or run homelab credentials rotate tailscale.',
+    reason: 'Tailscale client check failed. Run homelab credentials rotate tailscale if needed.',
   })
   check(result.access_token, 'Tailscale returned no access token.')
 }
@@ -43,34 +43,48 @@ export class Tailnet implements Issuer {
     this.login = status.User?.[status.Self.UserID]?.LoginName ?? ''
     check(/^[a-z0-9-]+\.ts\.net$/.test(this.suffix) &&
       (!env?.get('PLATFORM_TAILNET') || env.get('PLATFORM_TAILNET') === this.suffix),
-      'Select the configured MagicDNS tailnet in the Tailscale app.')
+      'Switch to the configured MagicDNS tailnet in the Tailscale app.')
   }
 
   async api(path: string, method: HttpOptions['method'] = 'GET', data?: Data) {
     check(this.token, 'Authorize Tailscale before managing trust credentials.')
     return this.io.request(host, '/api/v2/' + path, { method, data, bearer: this.token, accept: [200, 201, 204],
-      reason: 'Tailscale refused the request. Check tags and administrative access.' })
+      reason: 'Tailscale refused the request. Check your tailnet tags and admin access.' })
   }
 
   async authorize(staging = false) {
     if (this.token) return
     const io = this.io
-    io.log('Merge missing entries into your Tailscale policy. Preserve existing private rules and remove conflicting broad grants. Enable MagicDNS and HTTPS and check Serve.')
-    if (staging) io.log('Use the authorized tester’s login in place of tester@example.org.')
+    const policies: string[] = []
     for (const doc of staging ? ['operations.md', 'staging.md'] : ['operations.md']) {
       const raw = readFileSync(join(io.cwd, 'docs', doc), 'utf8').replaceAll('\r\n', '\n')
       for (const [, policy] of raw.matchAll(/```jsonc?\n(.*?)\n```/gs)) {
-        if (policy.includes('tagOwners')) io.log(policy.replaceAll('owner@example.com', this.login || '<owner login>'))
+        if (policy.includes('tagOwners')) policies.push(policy.replaceAll('owner@example.com', this.login || '<owner login>'))
       }
     }
-    io.log('https://login.tailscale.com/admin/acls')
-    io.guide('https://login.tailscale.com/admin/settings/keys',
-      'Create a one-day API access token for setup. It stays in memory. Revoke it when finished.')
-    this.token = await io.ask('Temporary Tailscale API token (hidden)', true)
-    check(/^tskey-api-[A-Za-z0-9_-]+$/.test(this.token), 'Expected a Tailscale API access token.')
-    const device = await this.api('device/' + encodeURIComponent(this.node))
-    check(device.nodeId === this.node && device.name.replace(/\.$/, '').endsWith('.' + this.suffix),
-      'The temporary API grant cannot verify this device in the selected tailnet.')
+    io.note([
+      '1. Open https://login.tailscale.com/admin/acls and merge any missing homelab rules below',
+      '   (keep your existing private rules and remove conflicting broad grants)',
+      '2. Confirm MagicDNS, HTTPS certificates and Serve are enabled',
+      ...(staging ? ['3. Replace tester@example.org with your authorized tester login'] : []),
+    ].join('\n'), 'Tailscale policy')
+    for (const policy of policies) io.log(policy)
+    io.guide('https://login.tailscale.com/admin/settings/keys', [
+      'Create a 1-day Tailscale API key for setup.',
+      'It stays in memory during this run and is never saved. Revoke it when finished.',
+    ].join('\n'), 'Temporary Tailscale API key')
+    this.token = await io.ask('Paste the temporary Tailscale API key', { hidden: true })
+    check(/^tskey-api-[A-Za-z0-9_-]+$/.test(this.token), 'Expected a Tailscale API key starting with tskey-api-.')
+    const spin = io.spin('Verifying Tailscale API key...')
+    try {
+      const device = await this.api('device/' + encodeURIComponent(this.node))
+      check(device.nodeId === this.node && device.name.replace(/\.$/, '').endsWith('.' + this.suffix),
+        'This API key cannot verify your current device in the selected tailnet.')
+      spin.done('Tailscale API key verified')
+    } catch (err) {
+      spin.fail('Tailscale API key check failed')
+      throw err
+    }
   }
 
   async lookup(name: string) {
@@ -91,7 +105,7 @@ export class Tailnet implements Issuer {
     const details = await this.details(id)
     check(details.description === name && details.keyType === 'client' &&
       stable(details.scopes.sort()) === stable([...scopes].sort()) && stable(details.tags.sort()) === stable([...tags].sort()),
-      'Unexpected Tailscale client rights.')
+      'Unexpected Tailscale client permissions.')
     await verifyClient(this.io, id, key)
     return { id, values: { 'client-id': id, 'client-secret': key } }
   }
@@ -118,7 +132,7 @@ export class Tailnet implements Issuer {
     const actual = await this.details(id)
     check(Object.entries(spec).every(([k, v]) => stable(actual[k]) === stable(v)) && !actual.invalid &&
       actual.audience && (!env.get(audience) || env.get(audience) === actual.audience),
-      `Review Tailscale trust for ${env.name}. Require exact issuer, repository, environment, scope and tag.`)
+      `Check Tailscale trust for ${env.name}. Issuer, repository, environment, scope and tag must match exactly.`)
     env.setVariable(client, id)
     env.setVariable(audience, actual.audience)
   }

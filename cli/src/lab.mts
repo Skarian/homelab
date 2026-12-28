@@ -58,11 +58,11 @@ export class Lab {
       const local = !this.repo
       this.repo ||= io.checkout()
       try { this.domain = new GitHub(io, this.repo).api('actions/variables/LAB_DOMAIN').value }
-      catch { check(false, 'Cannot read LAB_DOMAIN. Check gh auth status, your GitHub fork and homelab init.') }
+      catch { check(false, 'Could not read LAB_DOMAIN from GitHub. Run homelab doctor or homelab init first.') }
       check(!local || readDomain(io.cwd).trim() === this.domain,
-        'The checkout and GitHub domain differ. Check your fork and run homelab init.')
+        'Local config/domain does not match GitHub LAB_DOMAIN. Check your fork and run homelab init.')
     }
-    check(typeof this.domain === 'string' && domainPattern.test(this.domain), 'Invalid lab domain. Check homelab init.')
+    check(typeof this.domain === 'string' && domainPattern.test(this.domain), 'Invalid lab domain. Run homelab init to configure it.')
     this.token = injected
   }
 
@@ -87,7 +87,7 @@ export class Lab {
     // A fork can point at an arbitrary zone and name somebody else's vault.
     // Verify the owner's private setup receipt before reading any passwords.
     const item = op(this.io, ['item', 'get', metadata, '--vault', vault, '--reveal'])
-    const receipt = decode(readField(item, 'receipts'), 'Check the private setup receipt.')
+    const receipt = decode(readField(item, 'receipts'), 'Check the private setup receipt in 1Password.')
     check(item.title === metadata && (item.state ?? 'ACTIVE') === 'ACTIVE' &&
       receipt.target.repo.toLowerCase() === this.repo.toLowerCase() && receipt.target.domain === this.domain &&
       opId.test(item.vault.id) && receipt.binding.lab === item.vault.id &&
@@ -100,18 +100,18 @@ export class Lab {
   enrollmentClient() {
     const { vault } = this.ownerVaults()
     const token = this.io.run('op', ['read', `op://${vault}/deploy-token/password`],
-      { reason: 'Unlock 1Password and check the deployment login for this lab.' })
-    check(token && !/\s/.test(token), 'Missing deployment credential.')
+      { reason: 'Unlock 1Password and check the deploy-token login for this lab.' })
+    check(token && !/\s/.test(token), 'Missing deployment credential in 1Password.')
     const host = 'enroll.' + this.domain
     const status = 'Basic ' + Buffer.from('lab:' + sha256(token + ':status')).toString('base64')
     return {
       read: () => this.io.request(host, '/status', {
         headers: { Accept: 'application/json', Authorization: status },
-        reason: 'Cannot verify enrollment. Check the Worker version, login and lab DNS.',
+        reason: 'Could not reach the enrollment Worker. Check the deployed Worker, login and lab DNS.',
       }),
       set: (open: boolean) => this.io.request(host, open ? '/open' : '/close', {
         method: 'POST', bearer: token, headers: { Accept: 'application/json' },
-        reason: 'Enrollment change unconfirmed. Check homelab enrollment status before retrying.',
+        reason: 'Enrollment change unconfirmed. Run homelab enrollment status before retrying.',
       }),
     }
   }
@@ -120,12 +120,12 @@ export class Lab {
     if (!this.token) {
       const { vault } = this.ownerVaults()
       this.token = this.io.run('op', ['read', `op://${vault}/monitoring/password`],
-        { reason: 'Unlock 1Password and check the monitoring login or supply a scoped operations token.' })
+        { reason: 'Unlock 1Password and check the monitoring login or provide a scoped operations token.' })
     }
     check(this.token && !/\s/.test(this.token), 'Missing monitoring credential.')
     return this.io.request('enroll.' + this.domain, '/' + path, {
       method: data === undefined ? 'GET' : path === 'alerts' ? 'PUT' : 'POST', data, bearer: this.token,
-      reason: 'Cannot access the enrollment Worker. Check LAB_MONITORING, the deployed CLI inventory route and the operations token.',
+      reason: 'Could not reach the enrollment Worker. Check LAB_MONITORING, the deployed Worker and your token.',
     })
   }
 
@@ -143,7 +143,7 @@ export class Lab {
 
   async host(name: string) {
     const host = (await this.hosts()).find(row => row.name === name)
-    check(host, 'Unknown host. Check homelab host list.')
+    check(host, 'Unknown host. Run homelab host list to see available hosts.')
     check(host.state === 'verified', 'This host has not finished enrollment for its current generation.')
     return host
   }
@@ -163,7 +163,7 @@ export class Lab {
       const matches = rows.filter((r: Data) => host ? r.title === `Proxmox ${host.name} ${user}` :
         /^Proxmox management reader [a-f0-9]{32}$/.test(r.title))
       check(matches.length === 1 && opId.test(matches[0].id) && (matches[0].state ?? 'ACTIVE') === 'ACTIVE',
-        'No unique active reader found. Provide the current read-only token or check commissioning.')
+        'No unique active Proxmox reader found. Supply the current read-only token or check host setup.')
       const item = op(this.io, ['item', 'get', matches[0].id, '--vault', vault, '--reveal'])
       check(item.id === matches[0].id && item.title === matches[0].title && item.vault.id === vault &&
         (item.state ?? 'ACTIVE') === 'ACTIVE' && readField(item, 'username') === user,
@@ -178,9 +178,9 @@ export class Lab {
 
   async pdm(path: string) {
     const result = await this.io.request('home.' + this.domain, '/api2/json/' + path, {
-      headers: { Authorization: this.reader() }, reason: 'Check the management dashboard, tailnet and PDM reader.',
+      headers: { Authorization: this.reader() }, reason: 'Could not reach Proxmox Datacenter Manager. Check the tailnet, dashboard and reader token.',
     })
-    check(Array.isArray(result.data), 'Invalid PDM response.')
+    check(Array.isArray(result.data), 'Invalid Datacenter Manager response.')
     return result.data as Data[]
   }
 
@@ -189,9 +189,9 @@ export class Lab {
       host.ca?.startsWith('-----BEGIN CERTIFICATE-----'), 'No verified tailnet address and CA for ' + host.name + '.')
     const result = await this.io.request(host.name + '.' + this.domain, `/api2/json/nodes/${host.name}/${path}`, {
       port: 8006, address: host.address, ca: host.ca, headers: { Authorization: this.reader(host) },
-      reason: 'Check the tailnet, enrollment, TLS and read-only Proxmox access to ' + host.name + '.',
+      reason: 'Could not reach Proxmox on ' + host.name + '. Check Tailscale, enrollment, TLS and read-only access.',
     })
-    check(result.data !== null && typeof result.data === 'object', 'Invalid PVE response.')
+    check(result.data !== null && typeof result.data === 'object', 'Invalid Proxmox response.')
     return result.data
   }
 
@@ -199,7 +199,7 @@ export class Lab {
     const kinds = containers ? ['qemu', 'lxc'] as const : ['qemu'] as const
     const groups = await Promise.all(kinds.map(async type => {
       const rows: Data[] = await this.pve(host, type)
-      check(Array.isArray(rows), 'Missing guest list.')
+      check(Array.isArray(rows), 'Missing guest list from Proxmox.')
       return rows.filter(row => !row.template).map(row => {
         check(vmId.test(String(row.vmid)) && isId(row.vmid) && vmName.test(row.name ?? '') &&
           typeof row.status === 'string', 'Unidentified guest in Proxmox inventory.')
@@ -217,8 +217,8 @@ export class Lab {
 
   async vm(selector: string, name?: string) {
     const rows = (await this.vms(name)).filter(vm => vm.name === selector || String(vm.id) === selector)
-    check(rows.length, 'VM not found. Check homelab vm list or specify --host.')
-    check(rows.length === 1, 'Ambiguous VM. Specify --host and a unique numeric ID.')
+    check(rows.length, 'VM not found. Run homelab vm list or pass --host.')
+    check(rows.length === 1, 'Ambiguous VM. Pass --host and a numeric VM ID.')
     return rows[0]
   }
 }

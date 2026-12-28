@@ -63,19 +63,36 @@ export class Providers extends IO {
 
   checkout() { return this.repo.toLowerCase() }
   log(line) { this.output.push(line) }
-  guide(url, message) { this.log(url + ' ' + message) }
-  async ask(text, hidden) {
+  guide(url, message, title) { this.log((title ? title + ' ' : '') + url + ' ' + message) }
+  async ask(text, hiddenOrOpts) {
+    const hidden = typeof hiddenOrOpts === 'boolean' ? hiddenOrOpts : !!hiddenOrOpts?.hidden
     this.prompts.push(text)
     if (text.startsWith('Email for')) return ''
-    if (text.startsWith('Enter a number')) return '1'
-    if (text.startsWith('Choose a Cloudflare')) return this.choice ?? '1'
     if (text.startsWith('Paste the new')) { assert.equal(hidden, true); return 'github_pat_' + hex(24) }
-    if (text.startsWith('Temporary Tailscale')) { assert.equal(hidden, true); return 'tskey-api-' + hex(24) }
+    if (text.includes('Tailscale API key')) { assert.equal(hidden, true); return 'tskey-api-' + hex(24) }
     if (text.startsWith('Type retired')) return 'retired'
-    if (text.startsWith('Enter to obtain')) return 'import'
     if (this.decline && text.includes(this.decline)) return 'no'
-    assert.match(text, /Type yes/)
     return 'yes'
+  }
+
+  async confirm(message, allowYesOrOpts = false) {
+    const opts = typeof allowYesOrOpts === 'boolean' ? { allowYes: allowYesOrOpts } : allowYesOrOpts
+    if (opts.allowYes && this.yes) return
+    if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + message, 'input_required', 3)
+    this.prompts.push(message)
+    if (this.decline && message.includes(this.decline))
+      throw new Stop(opts.cancelMessage ?? this.cancelHint ?? 'Cancelled. No changes were made.', 'cancelled', 130)
+  }
+
+  async choose(message, choices) {
+    if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + message, 'input_required', 3)
+    this.prompts.push(message)
+    if (message.includes('Cloudflare domain')) {
+      const idx = this.choice ? Number(this.choice) - 1 : 0
+      return choices[idx]?.value ?? this.choice
+    }
+    if (message.includes('HTTPS certificate')) return 'import'
+    return choices[0].value
   }
 
   async file(message) {

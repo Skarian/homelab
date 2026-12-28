@@ -283,7 +283,7 @@ test('local TLS validation rejects another name or key and lego sees the DNS sec
   const io = new IO(), run = io.run.bind(io)
   const terms = 'https://letsencrypt.org/documents/current.pdf'
   let version, output
-  io.ask = async () => ''
+  io.choose = async () => 'lego'
   io.request = async () => ({ meta: { termsOfService: terms } })
   io.run = (name, args, opts) => {
     if (name !== 'lego') return run(name, args, { ...opts, env: { SSL_CERT_FILE: chain } })

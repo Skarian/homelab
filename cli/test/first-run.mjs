@@ -128,7 +128,16 @@ test('the terminal hides credentials, accepts quoted paths and stops on Ctrl+C',
   const reply = lab.ask.bind(lab)
   const privateAnswers = []
   let interrupt = false
-  lab.ask = async (message, hidden) => {
+  const send = (...keys) => {
+    let i = 0
+    const next = () => {
+      if (i >= keys.length) return
+      setTimeout(() => { input.write(keys[i++]); next() }, 10)
+    }
+    next()
+  }
+  lab.ask = async (message, hiddenOrOpts) => {
+    const hidden = typeof hiddenOrOpts === 'boolean' ? hiddenOrOpts : !!hiddenOrOpts?.hidden
     let answer
     if (interrupt) answer = '\x03'
     else if (message.includes('Desktop client')) {
@@ -137,11 +146,19 @@ test('the terminal hides credentials, accepts quoted paths and stops on Ctrl+C',
       writeFileSync(path, JSON.stringify({ installed: { client_id, client_secret: 'NEVER_ECHO' } }))
       answer = '"' + path + '"'
     } else {
-      answer = await reply(message, hidden)
+      answer = await reply(message, hiddenOrOpts)
       if (hidden) privateAnswers.push(answer)
     }
-    setImmediate(() => input.write(answer + '\r'))
-    return IO.prototype.ask.call(lab, message, hidden)
+    send(answer === '\x03' ? '\x03' : answer, ...(answer === '\x03' ? [] : ['\r']))
+    return IO.prototype.ask.call(lab, message, hiddenOrOpts)
+  }
+  lab.confirm = async (message, opts) => {
+    send(interrupt ? '\x03' : 'y')
+    return IO.prototype.confirm.call(lab, message, opts)
+  }
+  lab.choose = async (message, choices, initial) => {
+    send(interrupt ? '\x03' : '\r')
+    return IO.prototype.choose.call(lab, message, choices, initial)
   }
   lab.file = IO.prototype.file
   const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')

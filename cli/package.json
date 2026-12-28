@@ -5,17 +5,27 @@
   "description": "Set up, inspect and operate a Homelab fork",
   "repository": "https://github.com/Skarian/homelab",
   "type": "module",
-  "engines": { "node": ">=22.18.0" },
-  "bin": { "homelab": "dist/main.mjs" },
-  "files": ["dist"],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "bin": {
+    "homelab": "dist/main.mjs"
+  },
+  "files": [
+    "dist"
+  ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node build-ui.mjs",
     "test": "node --test test/*.test.mjs",
     "check": "npm run build && npm test",
     "bundle": "npm run build && npm pack --ignore-scripts"
   },
   "devDependencies": {
+    "@clack/prompts": "^1.9.1",
     "@types/node": "24.13.2",
+    "cli-table3": "^0.6.5",
+    "esbuild": "^0.28.2",
+    "picocolors": "^1.1.1",
     "typescript": "5.9.3"
   }
 }

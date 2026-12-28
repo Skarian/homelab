@@ -7,7 +7,8 @@ import { enrollment } from './enrollment.mts'
 import { credentials, options } from './setup/wizard.mts'
 import { capacity, devices, hosts, inspectHost, inspectVm, ssh, vms } from './inventory.mts'
 import { hostName, Lab, vmName } from './lab.mts'
-import { instructions, IO, safe, Stop, usage } from './io.mts'
+import { instructions, IO, safe, safeStyled, Stop, usage } from './io.mts'
+import { formatError } from './ui.mts'
 import { update } from './update.mts'
 import { usb } from './usb.mts'
 import type { Result } from './output.mts'
@@ -62,10 +63,10 @@ try {
   const result = await run(io, input)
   process.exitCode = result.exit ?? 0
   if (io.json) console.log(JSON.stringify({ ok: !result.exit, command, data: result.data }))
-  else if (result.text) console.log(safe(result.text))
+  else if (result.text) console.log(safeStyled(result.text))
 } catch (error) {
-  const err = error instanceof Stop ? error : new Stop('Unexpected response or local file error. Start with homelab doctor before changing tools or checking accounts.')
+  const err = error instanceof Stop ? error : new Stop('Something went wrong reading a local file or service response. Run homelab doctor to check your setup.')
   process.exitCode = err.exit
   if (io.json) console.log(JSON.stringify({ ok: false, command, error: { code: err.code, message: safe(err.message), ...err.guidance } }))
-  else console.error('homelab · ' + safe(err.message + (err.guidance ? '\n' + instructions(err.guidance) : '')))
+  else console.error(safeStyled(formatError(err.message, err.guidance ? instructions(err.guidance) : undefined)))
 }
