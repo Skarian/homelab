@@ -32,23 +32,24 @@ export function parseDrive(config: string) {
 
 // Read only the entries already approved for this setup. Do not refresh a
 // Google token or launch a browser to validate a preview.
-export function savedDriveProjects(lab: Vault, staging?: Vault, env?: Environment) {
+export function savedDriveProjects(lab: Vault, staging?: Vault, env?: Environment, report?: (error: Stop) => void) {
   const entries: [Vault, string][] = [[lab, 'vm-backup'], [lab, 'backup']]
   if (staging) entries.push([staging, 'backup'])
   const projects = new Set<string>()
   for (const [vault, title] of entries) {
     const config = vault.get(title, field)
     if (!config) continue
-    let parsed: ReturnType<typeof parseDrive>
-    try { parsed = parseDrive(config) }
-    catch (error) {
+    try {
+      const { project, client } = parseDrive(config)
+      check(!projects.has(project), 'Use separate Google Cloud projects for each backup client.')
+      projects.add(project)
+      if (vault === staging && env) checkStaging(env, client, vault.get(title, 'homelab-account'))
+    } catch (error) {
       if (!(error instanceof Stop)) throw error
-      throw new Stop(`Check ${vault.name}/${title}/${field}. ${error.message}`)
+      const issue = new Stop(`Check ${vault.name}/${title}/${field}. ${error.message}`)
+      if (!report) throw issue
+      report(issue)
     }
-    const { project, client } = parsed
-    check(!projects.has(project), 'Use separate Google Cloud projects for each backup client.')
-    projects.add(project)
-    if (vault === staging && env) checkStaging(env, client, vault.get(title, 'homelab-account'))
   }
   return projects
 }

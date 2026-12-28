@@ -316,26 +316,44 @@ async function validate(lab: Setup, gaps: string[]) {
   if (groups.size) check(!gaps.length && journal.state.binding, 'Run homelab init before rotating credentials.')
   if (active) check(recovery.id && vault.id && !cf.missing.length && env.get('RECOVERY_VAULT_ID'),
     'Production is enabled. Restore the original vault and bucket bindings before setup.')
+  // Collect only local validation errors from the already approved batch.
+  // Never continue on to a provider after an access failure or invalid binding.
+  const problems = new Set<string>()
+  const inspectValue = (validate: () => void, context = '') => {
+    try { validate() }
+    catch (error) {
+      if (!(error instanceof Stop) || error.code !== 'failed') throw error
+      problems.add(context + error.message)
+    }
+  }
+  if (!groups.size || groups.has('drive'))
+    savedDriveProjects(vault, lab.test, lab.stage, error => problems.add(error.message))
+  for (const [title, label] of [['dashboards', 'owner'], ['dashboards', 'email'], ['monitoring', 'email']]) {
+    const address = vault.get(title, label)
+    if (address && !email.test(address)) problems.add('Check the email address in ' + title + '/' + label + ' in the lab vault.')
+  }
+  for (const [slot, [title, keys]] of Object.entries(cfSlots)) inspectValue(() => {
+    const { existing } = savedCredential(vault, slot, title, keys)
+    if (groups.has('cloudflare') || !existing[0]) cf.policies(slot)
+  })
+  const key = vault.get('recovery', 'public-key'), seed = vault.get('installer', 'otp')
+  if (key) inspectValue(() => verifyKey(io, key), 'Check recovery/public-key. ')
+  if (seed && !otp.test(seed)) problems.add('Check the existing installer OTP in 1Password (installer/otp).')
+  if (env.get('ACME_TERMS') && !terms.test(env.get('ACME_TERMS'))) problems.add('Check the accepted Let’s Encrypt agreement.')
+  const clients: [string, string][] = []
+  for (const [slot, [title]] of Object.entries(tsSlots)) inspectValue(() => {
+    const { existing: [client, secret] } = savedCredential(vault, slot, title, clientFields)
+    if (client && !groups.has('tailscale')) clients.push([client, secret])
+  })
+  if (problems.size) throw new Stop([...problems].join('\n'), 'invalid_settings', 1, {
+    resolution: 'Review these settings together. Keep existing credentials and check their history before replacing anything.',
+    effect: 'No changes made. Retrying checks the providers and reads the lab vault again.',
+    retry: 'homelab credentials status' + (lab.stage ? ' --staging' : ''),
+  })
   if (groups.size || active) check(cf.published() === active,
     'Production activation and the published enrollment Worker disagree. Reconcile them before rotating.')
   if (active && fleet && !journal.state.rotation) await checkEnrollment(lab)
-  if (!groups.size || groups.has('drive')) savedDriveProjects(vault, lab.test, lab.stage)
-  for (const [title, label] of [['dashboards', 'owner'], ['dashboards', 'email'], ['monitoring', 'email']]) {
-    const address = vault.get(title, label)
-    check(!address || email.test(address), 'Check the email address in ' + title + '/' + label + ' in the lab vault.')
-  }
-  for (const [slot, [title, keys]] of Object.entries(cfSlots)) {
-    const { existing } = savedCredential(vault, slot, title, keys)
-    if (groups.has('cloudflare') || !existing[0]) cf.policies(slot)
-  }
-  const key = vault.get('recovery', 'public-key'), seed = vault.get('installer', 'otp')
-  if (key) verifyKey(io, key)
-  check(!seed || otp.test(seed), 'Check the existing installer OTP in 1Password.')
-  check(!env.get('ACME_TERMS') || terms.test(env.get('ACME_TERMS')), 'Check the accepted Let’s Encrypt agreement.')
-  for (const [slot, [title]] of Object.entries(tsSlots)) {
-    const { existing: [client, secret] } = savedCredential(vault, slot, title, clientFields)
-    if (client && !groups.has('tailscale')) await verifyClient(io, client, secret)
-  }
+  for (const [client, secret] of clients) await verifyClient(io, client, secret)
   github.checkWorkflow('deploy')
   github.checkWorkflow('credentials')
 }

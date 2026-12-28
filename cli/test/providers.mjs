@@ -97,7 +97,9 @@ export class Providers extends IO {
     assert.doesNotMatch(args.join(' '), /NEVER_ECHO|otpauth:|ops_|tskey-api-|github_pat_/)
     if (tool === 'op' && args.at(-1) === '--help') return {
       'user get': '--me',
-      'item list': '--include-archive', 'item get': '--reveal', 'item edit': '--reveal', 'item create': '--reveal',
+      'vault create': '--description',
+      'item list': '--include-archive --vault', 'item get': '--reveal --vault',
+      'item edit': '--reveal --vault', 'item create': '--reveal --vault',
       'service-account create': '--raw --vault',
     }[args.slice(0, 2).join(' ')]
     if (tool === 'cf' && args.join(' ') === 'auth whoami') return json({ authenticated: true, tokenValid: true })

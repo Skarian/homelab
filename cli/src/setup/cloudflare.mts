@@ -1,4 +1,4 @@
-import { check, decode, domainPattern, IO, sha256, type Data, type Strings } from '../io.mts'
+import { check, decode, domainPattern, IO, sha256, Stop, type Data, type Strings } from '../io.mts'
 import { Environment } from '../github.mts'
 import { Journal, stable } from '../vault.mts'
 import { issue, retire, type Issuer } from './issuance.mts'
@@ -13,7 +13,17 @@ export const slots: Record<string, [string, string[]]> = {
 
 export function cf(io: IO, args: string[], account?: string) {
   const reason = 'Cloudflare refused ' + args.slice(0, 2).join(' ') + '. Check cf auth whoami, API Token Provisioning, R2 and permissions.'
-  const result = decode(io.run('cf', args, { reason, env: account ? { CLOUDFLARE_ACCOUNT_ID: account } : {} }), reason)
+  const result = decode(io.run('cf', args, {
+    reason, env: account ? { CLOUDFLARE_ACCOUNT_ID: account } : {},
+    failure(stderr) {
+      if (args.join(' ') === 'accounts tokens permission-groups list' && /\b403 Forbidden\b/i.test(stderr))
+        return new Stop('Cloudflare sign-in succeeded, but access to account token permissions was denied.', 'provider', 1, {
+          resolution: 'Check API Token Provisioning for the selected account. If the permission was left unchecked, ask before running cf auth login --force and select that permission on the consent screen.',
+          effect: 'Signing in again opens a browser and replaces the local Cloudflare session. No lab changes made.',
+          retry: 'homelab init --dry-run',
+        })
+    },
+  }), reason)
   if (result && Object.hasOwn(result, 'result')) {
     const paging = args[0] === 'zones' && args[1] === 'list' && args.includes('--page')
     check(result.success !== false && (paging || (result.result_info?.total_pages ?? 1) <= 1),
