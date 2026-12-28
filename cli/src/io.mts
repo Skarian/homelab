@@ -51,7 +51,7 @@ export const isId = (id: unknown) => Number.isSafeInteger(id) && Number(id) > 0
 export const safe = (value: string) => value.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, '')
 
 export const install: Strings = {
-  op: 'Locate 1Password CLI (op) on PATH or install it with desktop integration.',
+  op: 'Locate 1Password CLI (op) on PATH or install it.',
   gh: 'Locate GitHub CLI (gh) on PATH or install it.',
   cf: 'Locate Cloudflare CLI (cf) on PATH or install it with npm install -g cf.',
   tailscale: 'Locate the Tailscale CLI on PATH or install it.',
@@ -158,9 +158,27 @@ export class IO {
   json = false
   nonInteractive = false
   yes = false
+  noUnlock = false
 
   log(message: string) {
     if (!this.json) process.stderr.write(safe(message) + '\n')
+  }
+
+  hasManualSession() {
+    // Presence only. Never assume an exported session is still valid.
+    return Object.keys(process.env).some(key => /^OP_SESSION(?:_.+)?$/i.test(key) && !!process.env[key])
+  }
+
+  commandEnv(tool: string, options: RunOptions = {}) {
+    const env = options.isolated ? { ...options.env } : childEnv(tool, options.env)
+    if (tool === 'op' && (this.noUnlock || options.env?.OP_SERVICE_ACCOUNT_TOKEN)) {
+      // Keep the owner's existing OP_SESSION* only on owner commands.
+      // Windows folds environment names without regard to case.
+      for (const key of Object.keys(env))
+        if (key.toUpperCase() === 'OP_BIOMETRIC_UNLOCK_ENABLED') delete env[key]
+      env.OP_BIOMETRIC_UNLOCK_ENABLED = 'false'
+    }
+    return env
   }
 
   run(tool: string, args: string[], options: RunOptions = {}): string {
@@ -169,7 +187,7 @@ export class IO {
     const result = spawnSync(cmd[0], [...cmd.slice(1), ...args], {
       cwd: options.cwd ?? this.cwd, timeout: (options.timeout ?? 90) * 1000,
       windowsHide: true, maxBuffer: 16 * 1024 * 1024, input: body(options.data),
-      env: options.isolated ? options.env : childEnv(tool, options.env),
+      env: this.commandEnv(tool, options),
     })
     if (result.error || result.status !== 0) {
       // A diagnostic may classify a known failure. Never forward command output.

@@ -21,27 +21,38 @@ export function savedCredential(vault: Vault, slot: string, title: string, keys:
   return { receipt, raw, prior, existing }
 }
 
-// Reserve the name before requesting any one-time secret. The receipt and its
-// secret are saved as fields of the SAME Login so a lost response is recoverable.
-export async function issue(journal: Journal, provider: Issuer, slot: string, title: string, keys: readonly string[], rotate: boolean) {
+type Slot = [slot: string, title: string, keys: string[]]
+
+// Reserve a provider's names in one durable write before requesting any
+// one-time secret. Each grant is still saved immediately with its own receipt.
+export async function issue(journal: Journal, provider: Issuer, slots: Slot[], rotate: boolean) {
   const { state, vault } = journal
-  const { receipt, raw, prior, existing } = savedCredential(vault, slot, title, keys)
   const operation = rotate ? state.rotation.id : null
   const reserved = state.issuing ?? {}
-  if (existing.every(Boolean) && (!rotate || prior?.operation === operation)) {
-    if (reserved[slot] && reserved[slot] === prior?.name) {
-      delete reserved[slot]
-      journal.save()
+  const pending: Slot[] = []
+  for (const [slot, title, keys] of slots) {
+    const { prior, existing } = savedCredential(vault, slot, title, keys)
+    if (existing.every(Boolean) && (!rotate || prior?.operation === operation)) {
+      // A previous attempt may have saved the grant but lost its reply.
+      if (reserved[slot] && reserved[slot] === prior?.name) delete reserved[slot]
+      continue
     }
-    return
-  }
-  if (!reserved[slot]) {
-    reserved[slot] = `homelab-${slot}-${hex(8)}`
+    reserved[slot] ??= `homelab-${slot}-${hex(8)}`
+    check(owned(slot, reserved[slot]), 'Invalid token reservation.')
     state.issuing = reserved
-    journal.save()
+    pending.push([slot, title, keys])
   }
-  const name = reserved[slot]
-  check(owned(slot, name), 'Invalid token reservation.')
+  journal.save()
+  for (const [slot, title, keys] of pending) {
+    await issueOne(vault, provider, slot, title, keys, reserved[slot], operation)
+    delete reserved[slot]
+  }
+  journal.save()
+}
+
+async function issueOne(vault: Vault, provider: Issuer, slot: string, title: string, keys: string[], name: string, operation: string | null) {
+  const { receipt, raw, prior, existing } = savedCredential(vault, slot, title, keys)
+  check(!existing.every(Boolean) || (operation && prior?.operation !== operation), 'Credential changed. Reload the vault.')
   const orphan = await provider.lookup(name)
   if (orphan) {
     check(orphan !== prior?.id && name !== prior?.name, 'Existing credential uses the reserved name.')
@@ -56,10 +67,8 @@ export async function issue(journal: Journal, provider: Issuer, slot: string, ti
   check(stable(Object.keys(issued.values).sort()) === stable([...keys].sort()) &&
     Object.values(issued.values).every(Boolean), 'Missing provider credential.')
   const record: Data = { name, id: issued.id, operation }
-  if (rotate && existing.every(Boolean)) record.prior = prior ? { id: prior.id, name: prior.name } : { legacy: true }
+  if (operation && existing.every(Boolean)) record.prior = prior ? { id: prior.id, name: prior.name } : { legacy: true }
   vault.put(title, { ...issued.values, [receipt]: stable(record, true) })
-  delete reserved[slot]
-  journal.save()
 }
 
 export async function retire(journal: Journal, provider: Issuer, slot: string, title: string) {

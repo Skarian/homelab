@@ -134,9 +134,8 @@ export class Tailnet implements Issuer {
         await this.federation(target)
         saved[target.name] = binding(target)
       }
-      journal.save()
     }
-    for (const [slot, [title]] of Object.entries(slots)) await issue(journal, this, slot, title, clientFields, rotate)
+    await issue(journal, this, Object.entries(slots).map(([slot, [title]]) => [slot, title, clientFields]), rotate)
     env.setVariable('PLATFORM_TAILNET', this.suffix)
   }
 

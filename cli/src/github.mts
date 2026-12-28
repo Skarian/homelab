@@ -231,7 +231,8 @@ export class Environment {
     journal.save()
     const args = ['service-account', 'create', label, '--raw', '--vault', vault.name + ':read_items']
     if (recovery) args.push('--vault', recovery.name + ':read_items,write_items')
-    const token = io.run('op', args, { reason: 'Check permission to create 1Password service accounts.' })
+    const token = io.run('op', args, { reason: 'Check permission to create 1Password service accounts.' +
+      (io.noUnlock ? ' Check your manual session and the reserved account before resuming with --no-unlock.' : '') })
     check(/^ops_[a-zA-Z0-9_.=-]{25,}$/.test(token), '1Password did not return a service account token.')
     const access = op(io, ['vault', 'list'], undefined, { OP_SERVICE_ACCOUNT_TOKEN: token, OP_ACCOUNT: '' })
     check(stable(access.map((v: Data) => v.id).sort()) === stable([...target].sort()), 'Unexpected service account vault access.')

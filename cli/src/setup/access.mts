@@ -63,7 +63,7 @@ export async function collectOwner(vault: Vault, tenant: Tailnet, env: Environme
   if (url) await io.confirm(`Accept the Let’s Encrypt subscriber agreement at ${url} for these dashboards?`)
   return () => {
     vault.put('dashboards', { owner: login, email: contact })
-    vault.put('monitoring', { email: alerts })
+    vault.put('monitoring', { email: alerts, password: vault.get('monitoring', 'password') || password() })
     vault.put('recovery', { 'public-key': key })
     if (url) env.setVariable('ACME_TERMS', url)
   }

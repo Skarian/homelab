@@ -52,6 +52,12 @@ Choose the next command based on what you want to review.
 | `homelab init --dry-run` or `homelab credentials status` | The same two read steps. Stop before applying the plan. |
 | `homelab credentials rotate --dry-run` | Review the read steps and the selected rotation plan. |
 
+Add `--no-unlock` to any command above to require an existing manual
+1Password CLI session. Setup disables desktop authorization for its own
+1Password calls and stops if the session expires. See [how to avoid desktop
+unlock prompts](credentials.md#avoid-desktop-unlock-prompts) for the security
+tradeoff and the owner-only sign-in steps for both operating systems.
+
 If an agent is helping, have it explain the intended batch and its effects
 first. The agent runs the approved commands. You handle the browser consent
 or unlock prompts. It should pause if another permission, installation or
@@ -59,8 +65,10 @@ change becomes necessary.
 
 For a new fork select a listed Cloudflare zone, or pass `--domain example.org`
 to `init`. Add `--staging` to include the optional backup rehearsal. The
-wizard saves its progress in 1Password. Use the same setup or rotation
-command to resume. See [credential groups and approvals](credentials.md#rotate)
+wizard saves its progress in 1Password. Repeat `init` to resume setup.
+For interrupted rotations, use the `--resume` command printed by
+`homelab credentials status` or the final save error. This prevents a
+second rotation after a lost reply. See [credential groups and approvals](credentials.md#rotate)
 before changing live credentials. Continue with the [first-host checks](first-host.md#before-using-the-usb)
 before preparing a USB.
 

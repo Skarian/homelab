@@ -8,7 +8,7 @@ const globalOptions = ['help', 'json', 'no-input']
 const common = ['repo']
 const write = ['repo', 'yes']
 const reads = ['allow-providers', 'allow-vaults']
-const plan = ['staging', 'domain', 'dry-run', ...reads]
+const plan = ['staging', 'domain', 'dry-run', 'no-unlock', ...reads]
 const power = ['repo', 'dry-run', 'confirm']
 const options: Record<string, [string, string]> = {
   help: ['', 'Show usage and command options'],
@@ -18,6 +18,7 @@ const options: Record<string, [string, string]> = {
   staging: ['', 'Include the isolated staging environment'],
   domain: ['DOMAIN', 'Select an active zone during first setup'],
   all: ['', 'Rotate every applicable group, including consent-based credentials'],
+  resume: ['ID', 'Continue only the saved rotation shown by credentials status. Never start a new one.'],
   'dry-run': ['', 'Show the proposed changes without applying them'],
   yes: ['', 'Approve this request without prompting'],
   live: ['', 'Also probe each verified remote through PDM'],
@@ -38,6 +39,7 @@ const options: Record<string, [string, string]> = {
   check: ['', 'Report available updates without installing'],
   'tools-only': ['', 'Check programs without looking for a lab checkout'],
   providers: ['', 'Check signed-in accounts only, with approval. 1Password may unlock.'],
+  'no-unlock': ['', 'Require an existing manual 1Password CLI session. Disable desktop prompts for this command.'],
   'allow-providers': ['', 'Owner approved the indicated provider checks for this invocation'],
   'allow-vaults': ['', 'Owner approved lab discovery including managed 1Password items for this invocation'],
 }
@@ -51,7 +53,7 @@ interface Command {
 
 export const commands: Command[] = [
   { name: 'init', summary: 'Set up or reconcile the current fork and its vaults', flags: plan },
-  { name: 'doctor', summary: 'Check local tools and checkout. Provider checks are opt-in.', flags: ['tools-only', 'providers', 'allow-providers'] },
+  { name: 'doctor', summary: 'Check local tools and checkout. Provider checks are opt-in.', flags: ['tools-only', 'providers', 'allow-providers', 'no-unlock'] },
   { name: 'usb download', summary: 'Download and verify the public installer without writing a USB drive', flags: ['dry-run', 'yes'], positional: '[FILE.iso]' },
   { name: 'usb verify', summary: 'Check an existing ISO against the current public release', flags: [], positional: '[FILE.iso]' },
   { name: 'enrollment status', summary: 'Show the trusted installer URL, enrollment gate and host generations', flags: [...common, ...reads] },
@@ -78,8 +80,8 @@ export const commands: Command[] = [
   { name: 'alerts list', summary: 'Show active incidents and recent changes', flags: common },
   { name: 'alerts mute', summary: 'Mute email while leaving monitoring on', flags: write },
   { name: 'alerts resume', summary: 'Resume alert emails', flags: write },
-  { name: 'credentials status', summary: 'Preview missing settings after provider and vault approval', flags: ['staging', 'domain', ...reads] },
-  { name: 'credentials rotate', summary: 'Rotate routine credentials or the selected groups and verify rollout', positional: '[GROUP ...]', flags: ['staging', 'all', 'dry-run', 'yes', ...reads] },
+  { name: 'credentials status', summary: 'Preview missing settings after provider and vault approval', flags: ['staging', 'domain', 'no-unlock', ...reads] },
+  { name: 'credentials rotate', summary: 'Rotate routine credentials or the selected groups and verify rollout', positional: '[GROUP ...]', flags: ['staging', 'all', 'resume', 'dry-run', 'yes', 'no-unlock', ...reads] },
   { name: 'staging start', summary: 'Run a time-limited backup rehearsal', flags: [...write, 'minutes', 'revision'] },
   { name: 'staging status', summary: 'List active staging sessions', flags: common },
   { name: 'staging stop', summary: 'Request early teardown of one staging run', flags: [...write, 'run'] },
@@ -152,6 +154,7 @@ export function parse(argv: string[]) {
     'Check the arguments with homelab ' + name + ' --help.')
   usage(!(args.providers && args['tools-only']), 'Choose either --tools-only or --providers.')
   usage(name !== 'doctor' || !args['allow-providers'] || args.providers, 'Use --allow-providers only with doctor --providers.')
+  usage(name !== 'doctor' || !args['no-unlock'] || args.providers, 'Use --no-unlock with doctor --providers.')
   return { name, args, parts, help: false }
 }
 

@@ -26,6 +26,23 @@ function temporary(t) {
   return dir
 }
 
+test('with no session the CLI refuses even pre-approved reads before looking for tools', t => {
+  const cwd = temporary(t)
+  for (const args of [['init', '--dry-run'], ['credentials', 'status'], ['credentials', 'rotate', '--dry-run']]) {
+    const result = spawnSync(process.execPath, [bin, ...args, '--no-unlock', '--allow-providers', '--allow-vaults', '--json'],
+      { cwd, env: { SystemRoot: process.env.SystemRoot, PATH: '', HOME: cwd, USERPROFILE: cwd,
+        OP_BIOMETRIC_UNLOCK_ENABLED: 'true', OP_SERVICE_ACCOUNT_TOKEN: forbidden },
+      encoding: 'utf8', timeout: 10000 })
+    assert.equal(result.status, 3)
+    assert.equal(result.stderr, '')
+    assert.ok(!result.stdout.includes(forbidden))
+    const { error } = JSON.parse(result.stdout)
+    assert.equal(error.code, 'input_required')
+    assert.match(error.message, /No manual 1Password CLI session/)
+    assert.equal(error.retry, 'homelab doctor --providers --no-unlock')
+  }
+})
+
 test('version, contextual help and JSON work outside any configured lab', () => {
   assert.equal(cli('-V').stdout.trim(), 'homelab ' + versions.version)
   assert.match(cli().stdout, /homelab doctor/)

@@ -41,6 +41,7 @@ export class Providers extends IO {
   consent = 0
   marker = ''
   get interactive() { return true }
+  hasManualSession() { return true }
 
   constructor(t) {
     super()

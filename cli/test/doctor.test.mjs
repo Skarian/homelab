@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parse } from '../dist/commands.mjs'
 import { doctor } from '../dist/doctor.mjs'
-import { Stop } from '../dist/io.mjs'
+import { IO, Stop } from '../dist/io.mjs'
 import { opAccessError } from '../dist/sessions.mjs'
 import { credentials, options } from '../dist/setup/wizard.mjs'
 import { Providers, domain, secret } from './providers.mjs'
@@ -145,6 +145,89 @@ test('a desktop account without an existing CLI session works in doctor and the 
   assert.ok(result.data.gaps.length)
   assert.deepEqual(p.reads.filter(c => c.startsWith('op ')), ['op user get --me --format=json', 'op vault list --format=json'])
   assert.deepEqual(p.writes, [])
+})
+
+test('without an exported session --no-unlock stops locally before any approval or provider read', async t => {
+  const p = new Checks(t)
+  p.hasManualSession = () => false
+  const strict = { 'no-unlock': true }
+  const report = await p.doctor({ providers: true, ...strict })
+  assert.equal(report.exit, 4)
+  assert.match(report.text, /No manual 1Password CLI session/)
+  assert.deepEqual(report.data.providers, [])
+  for (const command of ['init', 'credentials status', 'credentials rotate'])
+    await assert.rejects(p.execute(command, strict), { code: 'input_required', exit: 3 })
+  assert.deepEqual(p.prompts, [])
+  assert.deepEqual(p.reads, [])
+  assert.deepEqual(p.writes, [])
+})
+
+test('session-only checks preserve the choice through approval and provider errors', async t => {
+  for (const command of ['doctor --providers', 'init', 'credentials status', 'credentials rotate routine']) {
+    assert.equal(parse([...command.split(' '), '--no-unlock']).args['no-unlock'], true)
+  }
+  assert.throws(() => parse(['doctor', '--no-unlock']), /--providers/)
+  assert.throws(() => parse(['init', '--no-unlock=secret']))
+  const p = new Checks(t)
+  p.json = true
+  const strict = { 'no-unlock': true }
+  await assert.rejects(p.doctor({ providers: true, ...strict }), err => {
+    assert.match(err.guidance.retry, /--no-unlock --allow-providers --json/)
+    assert.match(err.guidance.effect, /Desktop unlock is disabled/)
+    return true
+  })
+  assert.deepEqual(p.reads, [])
+  p.failures = ['op', 'gh']
+  const report = await p.doctor({ ...accounts, ...strict })
+  assert.equal(report.exit, 4)
+  assert.ok(report.data.diagnostics.every(d => d.retry === 'homelab doctor --providers --no-unlock'))
+  assert.match(report.text, /Cannot verify the manual 1Password CLI session.*expiry/)
+  assert.doesNotMatch(report.text, /No manual 1Password CLI session/)
+  assert.doesNotMatch(JSON.stringify(report), /NEVER_ECHO|me@example|op signin/)
+  assert.deepEqual(p.reads.filter(c => c.startsWith('op ')), ['op user get --me --format=json'])
+  p.failures = ['op']
+  p.calls = []
+  await assert.rejects(p.execute('init', { ...preview, ...strict }), /manual 1Password CLI session/)
+  assert.deepEqual(p.reads.filter(c => c.startsWith('op ')), ['op user get --me --format=json'])
+  assert.deepEqual(p.writes, [])
+  p.failures = []
+  const success = await p.doctor({ ...accounts, ...strict })
+  assert.match(success.data.next, /homelab init --no-unlock/)
+  const ordinary = await p.doctor(accounts)
+  assert.equal(p.noUnlock, false)
+  assert.doesNotMatch(ordinary.data.next, /--no-unlock/)
+})
+
+test('only owner op calls can inherit a manual session and desktop settings never change globally', t => {
+  const original = process.env
+  t.after(() => { process.env = original })
+  process.env = { OP_SESSION: secret, OP_SESSION_test: secret, OP_SERVICE_ACCOUNT_TOKEN: 'unrelated',
+    OP_BIOMETRIC_UNLOCK_ENABLED: 'true', op_biometric_unlock_enabled: 'true' }
+  const io = new IO()
+  assert.equal(io.hasManualSession(), true)
+  assert.equal(io.commandEnv('op').OP_BIOMETRIC_UNLOCK_ENABLED, 'true')
+  io.noUnlock = true
+  const owner = io.commandEnv('op')
+  assert.equal(owner.OP_BIOMETRIC_UNLOCK_ENABLED, 'false')
+  assert.equal(owner.op_biometric_unlock_enabled, undefined)
+  assert.equal(owner.OP_SESSION, secret)
+  assert.equal(owner.OP_SESSION_test, secret)
+  assert.equal(owner.OP_SERVICE_ACCOUNT_TOKEN, undefined)
+  for (const tool of ['gh', 'cf', 'git', 'tailscale', 'ssh-keygen', 'rclone', 'openssl', 'lego']) {
+    assert.doesNotMatch(JSON.stringify(io.commandEnv(tool)), /OP_SESSION|OP_SERVICE_ACCOUNT/i)
+  }
+  for (const noUnlock of [false, true]) {
+    io.noUnlock = noUnlock
+    const service = io.commandEnv('op', { env: { OP_SERVICE_ACCOUNT_TOKEN: 'scoped' } })
+    assert.equal(service.OP_BIOMETRIC_UNLOCK_ENABLED, 'false')
+    assert.equal(service.OP_SERVICE_ACCOUNT_TOKEN, 'scoped')
+    assert.doesNotMatch(JSON.stringify(service), /OP_SESSION/i)
+  }
+  assert.equal(process.env.OP_BIOMETRIC_UNLOCK_ENABLED, 'true')
+  delete process.env.OP_SESSION
+  assert.equal(io.hasManualSession(), true)
+  process.env.OP_SESSION_test = ''
+  assert.equal(io.hasManualSession(), false)
 })
 
 test('1Password reports terminal access, desktop disconnect and timeout without exposing stderr or retrying', async t => {

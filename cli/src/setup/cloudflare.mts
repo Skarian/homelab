@@ -136,7 +136,7 @@ export class Cloudflare implements Issuer {
       const result = cf(this.io, ['r2', 'buckets', 'create', '--name', bucket], this.account)
       check(result.name === bucket, 'R2 bucket creation unconfirmed.')
     }
-    for (const [slot, [title, labels]] of Object.entries(slots)) await issue(journal, this, slot, title, labels, rotate)
+    await issue(journal, this, Object.entries(slots).map(([slot, [title, keys]]) => [slot, title, keys]), rotate)
     env.setVariable('CLOUDFLARE_ACCOUNT_ID', this.account)
     env.setVariable('CLOUDFLARE_ZONE_ID', this.zone)
   }
