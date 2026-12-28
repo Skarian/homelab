@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { IO } from '../dist/io.mjs'
 import { Providers, domain, id, zone } from './providers.mjs'
 import { Vault, readField, batch } from '../dist/vault.mjs'
 import { options } from '../dist/setup/wizard.mjs'
@@ -21,6 +23,8 @@ test('plan makes no writes, setup checks both environments, repeated setup makes
   assert.equal(plan.data.domain, domain)
   assert.equal(plan.data.vaults.length, 3)
   assert.ok(plan.data.gaps.length)
+  assert.match(plan.text, /3 Google Desktop client JSON files/)
+  assert.match(plan.text, /fine-grained GitHub token/)
   await p.execute('init', { ...staging, ...dry })
   assert.deepEqual(p.snapshot(), before)
   await p.execute('init', staging)
@@ -45,6 +49,7 @@ test('plan makes no writes, setup checks both environments, repeated setup makes
   assert.deepEqual(p.access[p.secrets.STAGING_VAULT_TOKEN], [domain + '-staging:read_items'])
   const after = p.snapshot()
   await p.execute('init', staging)
+  assert.deepEqual((await p.execute('credentials status', staging)).data.prepare, [])
   assert.deepEqual((await p.execute('credentials status')).data.gaps, [])
   await p.rotate([], { ...all, ...dry })
   assert.deepEqual(p.snapshot(), after)
@@ -111,6 +116,61 @@ test('invalid domain, declined consent and local edits stop before writes', asyn
   p.dirty = true
   await assert.rejects(p.execute(), /Local config/)
   assert.deepEqual(p.snapshot(), old)
+})
+
+test('first-run owner decisions and recovery key validation precede every write', async t => {
+  const p = new Providers(t)
+  writeFileSync(p.path, 'upstream.example\n')
+  const before = p.snapshot()
+  const plan = await p.execute('init', dry)
+  assert.match(plan.text, /SSH public key .*before making changes/)
+  assert.match(plan.text, /2 Google Desktop client JSON files/)
+  for (const step of ['management administration', 'subscriber agreement']) {
+    p.decline = step
+    await assert.rejects(p.execute(), { exit: 130 })
+    assert.deepEqual(p.snapshot(), before)
+  }
+  p.decline = ''
+  writeFileSync(join(p.home, '.ssh/key.pub'), 'not an OpenSSH public key')
+  await assert.rejects(p.execute(), /single OpenSSH public key/)
+  assert.deepEqual(p.snapshot(), before)
+  assert.equal(p.writes.length, 0)
+})
+
+test('missing file and blank path do not expose paths or accept the working directory', async t => {
+  const p = new Providers(t)
+  p.ask = async () => join(p.home, 'NEVER_ECHO.pub')
+  await assert.rejects(IO.prototype.file.call(p, 'Path'), e => {
+    assert.doesNotMatch(e.message, /NEVER_ECHO/)
+    return /path and permissions/.test(e.message)
+  })
+  p.ask = async () => ''
+  await assert.rejects(IO.prototype.file.call(p, 'Path'), { exit: 130 })
+})
+
+test('partial labs reject unusable saved values before any setup changes or new consent', async t => {
+  const drive = n => '[gdrive]\ntype = drive\nscope = drive.file\nclient_id = 123-app' + n +
+    '.apps.googleusercontent.com\nclient_secret = synthetic\ntoken = {"refresh_token":"synthetic"}\n'
+  for (const [entries, reason] of [
+    [{ backup: { 'rclone-config': drive(1).replace('drive.file', 'drive') } }, /backup\/rclone-config.*drive.file/],
+    [{ backup: { 'rclone-config': drive(1) }, 'vm-backup': { 'rclone-config': drive(2) } }, /separate Google Cloud/],
+    [{ terraform: { 'access-key-id': id(1) } }, /incomplete credential in terraform/],
+    [{ terraform: { 'secret-access-key': 'synthetic' } }, /incomplete credential in terraform/],
+    [{ tailscale: { 'client-secret': 'synthetic' } }, /incomplete credential in tailscale/],
+    [{ dashboards: { owner: 'broken' } }, /dashboards\/owner/],
+    [{ dashboards: { email: 'broken' } }, /dashboards\/email/],
+    [{ monitoring: { email: 'broken' } }, /monitoring\/email/],
+  ]) {
+    const p = new Providers(t)
+    const vault = JSON.parse(p.op(['vault', 'create', domain]))
+    for (const [title, values] of Object.entries(entries))
+      p.op(['item', 'create', '-', '--vault', vault.id], { title, category: 'LOGIN',
+        fields: Object.entries(values).map(([label, value]) => ({ label, value, type: 'CONCEALED' })) })
+    const before = p.snapshot()
+    for (const args of [dry, {}]) await assert.rejects(p.execute('init', args), reason)
+    assert.deepEqual(p.snapshot(), before)
+    assert.equal(p.consent, 0)
+  }
 })
 
 test('setup resumes after pinning a zone and losing a vault write response', async t => {
@@ -204,6 +264,54 @@ test('verified lab items cannot be silently regenerated or verified under anothe
   const old = p.snapshot()
   await assert.rejects(p.execute(), /original production monitoring/)
   assert.deepEqual(p.snapshot(), old)
+})
+
+test('a later saved Drive grant reserves its project before the first consent and a retry can finish', async t => {
+  const p = new Providers(t)
+  const vault = JSON.parse(p.op(['vault', 'create', domain]))
+  const config = '[gdrive]\ntype = drive\nscope = drive.file\nclient_id = 111-old.apps.googleusercontent.com\n' +
+    'client_secret = synthetic\ntoken = {"refresh_token":"synthetic"}\n'
+  p.op(['item', 'create', '-', '--vault', vault.id], { title: 'backup', category: 'LOGIN',
+    fields: [{ label: 'rclone-config', type: 'CONCEALED', value: config }] })
+  await assert.rejects(p.execute(), /separate Google Cloud projects/)
+  assert.equal(p.item(0, 'vm-backup'), undefined)
+  assert.ok(!p.writes.includes('consent'))
+  assert.match((await p.execute('init', dry)).text, /1 Google Desktop client JSON file\b/)
+  await p.execute()
+  assert.equal(readField(p.item(0, 'backup'), 'rclone-config'), config)
+  assert.equal(p.writes.filter(w => w === 'consent').length, 1)
+  await p.proof()
+})
+
+test('a conflicting staging pin cannot leave a saved grant that blocks retries', async t => {
+  for (const field of ['STAGING_DRIVE_CLIENT_ID', 'STAGING_DRIVE_ACCOUNT']) {
+    const p = new Providers(t)
+    p.repoVars[field] = 'different'
+    await assert.rejects(p.execute('init', staging), /Unexpected staging Drive grant/)
+    assert.equal(p.item(2, 'backup'), undefined)
+    assert.equal(p.writes.filter(w => w === 'consent').length, field.endsWith('ID') ? 2 : 3)
+    p.repoVars[field] = field.endsWith('ID') ? '333-abc.apps.googleusercontent.com' : 'same-google-owner'
+    p.consent = 2
+    await p.execute('init', staging)
+    await p.proof('staging')
+  }
+})
+
+test('incomplete Google Desktop clients fail before opening rclone consent', async t => {
+  const p = new Providers(t)
+  const run = p.run.bind(p)
+  p.run = (tool, ...args) => {
+    if (tool === 'rclone') assert.fail('rclone started without a complete Desktop client')
+    return run(tool, ...args)
+  }
+  for (const payload of [null, { installed: { client_id: '123-app.apps.googleusercontent.com' } }]) {
+    p.file = async () => {
+      const path = join(p.cwd, 'client.json')
+      writeFileSync(path, JSON.stringify(payload))
+      return path
+    }
+    await assert.rejects(p.execute(), /Google Desktop client JSON/)
+  }
 })
 
 test('Drive scope and app-per-purpose isolation fail closed with one Google account', async t => {

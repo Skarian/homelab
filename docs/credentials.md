@@ -31,6 +31,8 @@ with `op user get --me`. The desktop app may ask you to authorize the
 terminal even when the app is open. `op whoami` can report no session
 before that first request. If you decline or miss the prompt, the CLI
 stops. Ask before retrying. Never inspect vaults to diagnose a sign-in.
+If the terminal sets `OP_BIOMETRIC_UNLOCK_ENABLED=false`, it disables
+desktop integration for that process even when the app setting is on.
 
 If CLI integration is already enabled and the CLI sees no accounts on
 macOS 27, [check the terminal app's permissions](https://www.1password.dev/cli/app-integration).
@@ -59,7 +61,9 @@ now or later. The wizard explains each batch before proceeding.
 
 `homelab init --dry-run` and `homelab credentials status` stop after the
 two read steps and the plan. These commands can still ask to unlock
-1Password. They show missing tools needed to apply that specific plan.
+1Password. They show missing tools and what to have ready for that plan,
+including how many Google Desktop client files you need. Each client needs
+its own Google Cloud project. You can use one Google account for all of them.
 An [agent](cli.md#set-up-a-lab) can run approved batches for you. Have it
 explain what will happen before you approve, including any browser actions.
 
@@ -95,9 +99,11 @@ without the local rclone executable.
    `example.com`, `example.com-recovery` and, with `--staging`,
    `example.com-staging`. The production vault contains `homelab-setup`
    with private progress and verification receipts. Keep it with the lab.
-3. Confirm the dashboard owner, certificate contact, alert recipient and
-   current Let's Encrypt agreement. Choose the LAN recovery **public**
-   key. The matching private key stays with you. Setup generates the
+3. Confirm any missing dashboard owner and contact details, select the LAN
+   recovery **public** key and review the Let's Encrypt agreement. The
+   matching private key stays with you. These prompts and key validation
+   finish before setup changes the checkout or writes to a provider.
+   Setup generates the
    installer OTP, deployment and monitoring passwords, and the optional
    staging password. Never paste a password, key or one-time code into
    a GitHub workflow input or a chat.
@@ -110,7 +116,9 @@ without the local rclone executable.
 5. Rerun the identical setup. An unchanged setup reuses its successful
    verification and performs no writes. It still reads providers. Initial
    vault reads are batched, and the same Node process runs the CLI calls.
-   1Password controls unlock prompts and session expiry.
+   [1Password controls authorization](https://www.1password.dev/cli/app-integration-security).
+   Keep setup in one terminal session. Locking the app or pausing for
+   more than ten minutes can require another approval.
 
 **Setup leaves activation switches, enrollment and USB media unchanged.**
 It does not create VMs. The separate

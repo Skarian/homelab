@@ -101,7 +101,9 @@ test('a preview names tools needed for this plan without requiring them to be in
   const p = new Checks(t)
   const available = tool => ['rclone', 'openssl', 'lego'].includes(tool) ? undefined : present()
   const run = dry => credentials(p, options('init', { ...preview, staging: true, 'dry-run': dry }, []), available)
-  assert.deepEqual((await run(true)).data.prerequisites, ['rclone', 'openssl'])
+  const plan = await run(true)
+  assert.deepEqual(plan.data.prerequisites, ['rclone', 'openssl'])
+  assert.match(plan.text, /staging certificate chain and matching private key/)
   await assert.rejects(run(false), { code: 'prerequisite', exit: 4 })
   assert.ok(!p.prompts.length)
   assert.deepEqual(p.writes, [])
@@ -147,6 +149,9 @@ test('a desktop account without an existing CLI session works in doctor and the 
 
 test('1Password reports terminal access, desktop disconnect and timeout without exposing stderr or retrying', async t => {
   const message = secret + ' No accounts configured for use with 1Password CLI. ' + secret
+  const disabled = opAccessError(message, undefined, 'darwin', 'false')
+  assert.match(disabled.guidance.resolution, /OP_BIOMETRIC_UNLOCK_ENABLED=false/)
+  assert.doesNotMatch(disabled.guidance.resolution, /Files & Folders|NEVER_ECHO/)
   assert.doesNotMatch(opAccessError(message, undefined, 'win32').guidance.resolution, /macOS/)
   assert.equal(opAccessError(secret), undefined)
   for (const [stderr, code, expected] of [
@@ -159,7 +164,7 @@ test('1Password reports terminal access, desktop disconnect and timeout without 
     p.run = (tool, args, opts) => {
       if (tool !== 'op' || args.at(-1) === '--help') return run(tool, args, opts)
       p.calls.push([tool, ...args].join(' '))
-      throw opts.failure(stderr, code, 'darwin')
+      throw opts.failure(stderr, code, 'darwin', 'true')
     }
     const result = await p.doctor(accounts)
     assert.equal(result.exit, 4)
@@ -304,9 +309,10 @@ test('one approved batch may combine both reads in JSON mode but cannot authoriz
   assert.deepEqual(p.writes, [])
 })
 
-test('an existing lab still requires approval before reconciliation, with no recovery item discovery', async t => {
+test('first setup and reconciliation never list recovery items and still require approval', async t => {
   const p = new Checks(t)
   await p.execute()
+  assert.ok(!p.reads.some(c => c.startsWith('op item ') && c.includes(p.vaults[1].id)))
   const before = p.snapshot()
   p.calls = []
   p.decline = 'Apply these'

@@ -144,7 +144,8 @@ export class Vault {
     if (this.id) return
     this.id = op(this.io, ['vault', 'create', this.name, '--description', 'Managed by homelab setup']).id
     const matches = op(this.io, ['vault', 'list']).filter((v: Data) => v.name.toLowerCase() === this.name.toLowerCase())
-    check(matches.length === 1 && matches[0].id === this.id && !Object.keys(this.index()).length,
+    check(this.id && opId.test(this.id) && matches.length === 1 && matches[0].id === this.id &&
+      matches[0].name === this.name && (!this.titles.size || !Object.keys(this.index()).length),
       'Check the newly created 1Password vault.')
   }
 

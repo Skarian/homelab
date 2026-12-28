@@ -1,5 +1,5 @@
 import { check, decode, hex, type Data, type Strings } from '../io.mts'
-import { Journal, stable } from '../vault.mts'
+import { Journal, stable, Vault } from '../vault.mts'
 
 export interface Issuer {
   console: string
@@ -10,17 +10,22 @@ export interface Issuer {
 
 const owned = (slot: string, name: string) => new RegExp('^homelab-' + slot + '-[0-9a-f]{16}$').test(name)
 
+// Check the same invariant in preview and immediately before issuance.
+export function savedCredential(vault: Vault, slot: string, title: string, keys: readonly string[]) {
+  const receipt = 'homelab-' + slot
+  const raw = vault.get(title, receipt)
+  const prior = raw ? decode(raw, 'Check the ' + slot + ' token receipt in the lab vault.') : null
+  const existing = keys.map(key => vault.get(title, key))
+  check(!existing.some(Boolean) || existing.every(Boolean), 'Restore the incomplete credential in ' + title + ' from vault history.')
+  check(!prior || existing.every(Boolean), 'Restore ' + slot + ' from vault history before changing it.')
+  return { receipt, raw, prior, existing }
+}
+
 // Reserve the name before requesting any one-time secret. The receipt and its
 // secret are saved as fields of the SAME Login so a lost response is recoverable.
 export async function issue(journal: Journal, provider: Issuer, slot: string, title: string, keys: readonly string[], rotate: boolean) {
   const { state, vault } = journal
-  const receipt = 'homelab-' + slot
-  const raw = vault.get(title, receipt)
-  const prior = raw ? decode(raw, 'Check the token receipt in the lab vault.') : null
-  const values = () => keys.map(key => vault.get(title, key))
-  const existing = values()
-  check(!existing.some(Boolean) || existing.every(Boolean), 'Restore the incomplete credential in ' + title + ' from vault history.')
-  check(!prior || existing.every(Boolean), 'Restore ' + slot + ' from vault history before changing it.')
+  const { receipt, raw, prior, existing } = savedCredential(vault, slot, title, keys)
   const operation = rotate ? state.rotation.id : null
   const reserved = state.issuing ?? {}
   if (existing.every(Boolean) && (!rotate || prior?.operation === operation)) {
@@ -42,7 +47,7 @@ export async function issue(journal: Journal, provider: Issuer, slot: string, ti
     check(orphan !== prior?.id && name !== prior?.name, 'Existing credential uses the reserved name.')
     await vault.io.confirm(`The unused ${slot} credential ${name} has no saved value. Revoke just that reservation and retry?`)
     vault.load()
-    check(vault.get(title, receipt) === raw && stable(values()) === stable(existing) &&
+    check(vault.get(title, receipt) === raw && stable(keys.map(key => vault.get(title, key))) === stable(existing) &&
       await provider.lookup(name) === orphan, 'Reservation changed. Rerun setup to reload the vault.')
     await provider.retire(orphan)
     check(!await provider.lookup(name), 'Provider has not confirmed removal of the unused token.')

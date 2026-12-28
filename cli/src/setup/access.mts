@@ -40,28 +40,33 @@ export async function agreement(io: IO) {
   return url
 }
 
-export async function owner(vault: Vault, tenant: Tailnet, env: Environment) {
+// Collect the owner's decisions before creating a vault, pinning the domain
+// or changing GitHub. Write only after those destinations have been verified.
+export async function collectOwner(vault: Vault, tenant: Tailnet, env: Environment) {
   const io = vault.io
   let login = vault.get('dashboards', 'owner')
   if (!login) {
     login = email.test(tenant.login) ? tenant.login : await io.ask('Exact Tailscale owner email')
     check(email.test(login), 'Expected the owner’s full email claim.')
     await io.confirm(`Use ${login} for management administration and backup audit access when SSO is enabled?`)
-    vault.put('dashboards', { owner: login })
   }
   check(email.test(login), 'Check the dashboard owner claim.')
-  for (const [title, purpose] of [['dashboards', 'certificate contact'], ['monitoring', 'alert destination']]) {
-    if (vault.get(title, 'email')) continue
-    const contact = await io.ask(`Email for ${purpose} [Enter for ${login}]`) || login
+  async function address(title: string, purpose: string) {
+    const contact = vault.get(title, 'email') || await io.ask(`Email for ${purpose} [Enter for ${login}]`) || login
     check(email.test(contact), 'Enter a valid email address.')
-    vault.put(title, { email: contact })
+    return contact
   }
-  if (!env.get('ACME_TERMS')) {
-    const url = await agreement(io)
-    await io.confirm(`Accept the Let’s Encrypt subscriber agreement at ${url} for these dashboards?`)
-    env.setVariable('ACME_TERMS', url)
+  const contact = await address('dashboards', 'certificate contact')
+  const alerts = await address('monitoring', 'alert destination')
+  const key = vault.get('recovery', 'public-key') || await publicKey(io)
+  const url = env.get('ACME_TERMS') ? undefined : await agreement(io)
+  if (url) await io.confirm(`Accept the Let’s Encrypt subscriber agreement at ${url} for these dashboards?`)
+  return () => {
+    vault.put('dashboards', { owner: login, email: contact })
+    vault.put('monitoring', { email: alerts })
+    vault.put('recovery', { 'public-key': key })
+    if (url) env.setVariable('ACME_TERMS', url)
   }
-  if (!vault.get('recovery', 'public-key')) vault.put('recovery', { 'public-key': await publicKey(io) })
 }
 
 export async function generate(journal: Journal, github: GitHub, rotation?: Data) {

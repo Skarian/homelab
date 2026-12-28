@@ -269,7 +269,14 @@ export class IO {
   }
 
   async file(message: string, pattern?: RegExp, privateFile = false) {
-    const path = localFile((await this.ask(message)).replace(/^["']|["']$/g, ''))
+    const value = (await this.ask(message)).replace(/^["']|["']$/g, '')
+    if (!value) throw new Stop('Stopped. Run the same command when the file is ready.', 'cancelled', 130)
+    let path: string
+    try { path = localFile(value) }
+    catch (error) {
+      if (error instanceof Stop) throw error
+      throw new Stop('Cannot open the selected file. Check its path and permissions, then run the same command to resume.')
+    }
     if (privateFile) {
       const rel = relative(this.cwd, path)
       check(isAbsolute(rel) || rel.startsWith('..' + sep), 'Move private material outside the checkout first.')

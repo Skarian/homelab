@@ -9,8 +9,9 @@ import { fields, type Result } from '../output.mts'
 import { dedicated, Journal, metadata, op, stable, Vault } from '../vault.mts'
 import { chooseDomain, Cloudflare, slots as cfSlots } from './cloudflare.mts'
 import { clientFields, federation, slots as tsSlots, Tailnet, verifyClient } from './tailnet.mts'
-import { email, generate, otp, owner, terms, verifyKey } from './access.mts'
-import { drive } from './drive.mts'
+import { collectOwner, email, generate, otp, terms, verifyKey } from './access.mts'
+import { drive, savedDriveProjects } from './drive.mts'
+import { savedCredential } from './issuance.mts'
 import { staging } from './staging.mts'
 import { production, trial, type Schema } from './proof.mts'
 import { accounts, verifyBinding, workflow } from './rollout.mts'
@@ -182,9 +183,10 @@ export function selectGroups(opts: Options, active: boolean, pending?: Data): Se
 function plan(lab: Setup, available: typeof executable) {
   const { github, env, domain, cf, active, vault, journal, targets, groups, tenant } = lab
   const gaps: string[] = [], warnings: string[] = []
-  const needed: string[] = []
-  if (groups.has('drive') || !vault.get('backup', 'rclone-config') || !vault.get('vm-backup', 'rclone-config') ||
-    (lab.test && !lab.test.get('backup', 'rclone-config'))) needed.push('rclone')
+  const needed: string[] = [], prepare: string[] = []
+  const newClients = targets.reduce((count, [, v, schema]) => count + Object.keys(schema)
+    .filter(title => schema[title].includes('rclone-config') && !v.get(title, 'rclone-config')).length, 0)
+  if (groups.has('drive') || newClients) needed.push('rclone')
   if (lab.test && (groups.has('certificate') || missing(lab.test, { tls: trial.tls }).length)) needed.push('openssl')
   const prerequisites = needed.filter(tool => {
     const status = toolStatus(tool, available)
@@ -195,6 +197,14 @@ function plan(lab: Setup, available: typeof executable) {
   })
   if (!github.variables.LAB_DOMAIN) gaps.push('Set GitHub repository variable LAB_DOMAIN to ' + domain)
   if (lab.sync) gaps.push('Update local config/domain to ' + domain + ' without committing or pushing')
+  if (!vault.get('recovery', 'public-key'))
+    prepare.push('Have a recovery SSH public key (.pub) ready. Setup checks it before making changes. Keep its private key on your device.')
+  if (!vault.get('github', 'actions-token') || groups.has('github'))
+    prepare.push('Generate a fine-grained GitHub token for this repository when prompted. Setup tests Actions write access with a skipped run.')
+  if (newClients) prepare.push(`Choose ${newClients} Google Desktop client JSON file${newClients === 1 ? '' : 's'} outside Git. Use a separate Google Cloud project per client. One Google account is fine.`)
+  if (needed.includes('openssl')) prepare.push(toolStatus('lego', available) === 'found' ?
+    'Choose automatic staging certificate issuance with lego or import a matching certificate and private key.' :
+    'Have a staging certificate chain and matching private key ready to import, or ask before installing lego for automatic issuance.')
   for (const v of lab.vaults) if (!v.id) gaps.push('Create vault ' + v.name)
   if (cf.missing.length) gaps.push('Create private R2 buckets  ' + cf.missing.join(', '))
   for (const [target, v, schema] of targets) {
@@ -232,7 +242,7 @@ function plan(lab: Setup, available: typeof executable) {
     'Save setup records as needed and run protected GitHub credential checks when verification is due.',
     ...(active && lab.fleet ? ['Run Deploy on main to roll out credentials to the active fleet.'] : []),
   ]
-  const data = { repo: github.repo, domain, tailnet: tenant.suffix, active, gaps, warnings, effects, prerequisites,
+  const data = { repo: github.repo, domain, tailnet: tenant.suffix, active, gaps, warnings, effects, prerequisites, prepare,
     vaults: lab.vaults.map(v => ({ name: v.name, action: v.id ? 'reuse' : 'create' })),
     rotate: [...groups].sort(), resume: pending ? 'homelab credentials rotate' + (pending.staging ? ' --staging' : '') : null }
   const text = [fields({ Repository: github.repo, Domain: domain, Tailnet: tenant.suffix,
@@ -242,6 +252,7 @@ function plan(lab: Setup, available: typeof executable) {
     ...(data.resume ? ['Interrupted rotation. Resume with ' + data.resume] : []),
     ...(gaps.length ? gaps.map(g => '• ' + g) : ['Required entries present.']),
     ...(groups.size ? ['Rotate  ' + data.rotate.join(', ')] : []), ...warnings,
+    ...(prepare.length ? ['', 'What you’ll need', ...prepare.map(e => '• ' + e)] : []),
     '', 'If approved', ...effects.map(e => '• ' + e)].join('\n')
   return { data, text }
 }
@@ -278,17 +289,23 @@ async function validate(lab: Setup, gaps: string[]) {
   if (groups.size || active) check(cf.published() === active,
     'Production activation and the published enrollment Worker disagree. Reconcile them before rotating.')
   if (active && fleet && !journal.state.rotation) await checkEnrollment(lab)
-  for (const [slot, [title, keys]] of Object.entries(cfSlots))
-    if (groups.has('cloudflare') || !vault.get(title, keys[0])) cf.policies(slot)
-  for (const [title] of Object.values(tsSlots)) {
-    const pair = clientFields.map(key => vault.get(title, key))
-    check(!pair.some(Boolean) || pair.every(Boolean), 'Restore the incomplete Tailscale client in ' + title + '.')
-    if (pair.every(Boolean) && !groups.has('tailscale')) await verifyClient(io, pair[0], pair[1])
+  if (!groups.size || groups.has('drive')) savedDriveProjects(vault, lab.test, lab.stage)
+  for (const [title, label] of [['dashboards', 'owner'], ['dashboards', 'email'], ['monitoring', 'email']]) {
+    const address = vault.get(title, label)
+    check(!address || email.test(address), 'Check the email address in ' + title + '/' + label + ' in the lab vault.')
+  }
+  for (const [slot, [title, keys]] of Object.entries(cfSlots)) {
+    const { existing } = savedCredential(vault, slot, title, keys)
+    if (groups.has('cloudflare') || !existing[0]) cf.policies(slot)
   }
   const key = vault.get('recovery', 'public-key'), seed = vault.get('installer', 'otp')
   if (key) verifyKey(io, key)
   check(!seed || otp.test(seed), 'Check the existing installer OTP in 1Password.')
   check(!env.get('ACME_TERMS') || terms.test(env.get('ACME_TERMS')), 'Check the accepted Let’s Encrypt agreement.')
+  for (const [slot, [title]] of Object.entries(tsSlots)) {
+    const { existing: [client, secret] } = savedCredential(vault, slot, title, clientFields)
+    if (client && !groups.has('tailscale')) await verifyClient(io, client, secret)
+  }
   github.checkWorkflow('deploy')
   github.checkWorkflow('credentials')
 }
@@ -298,6 +315,7 @@ async function reconcile(lab: Setup) {
   const init = !groups.size
   const rotation = init ? undefined : journal.begin([...groups].sort(), !!stage)
   if (init) {
+    const saveOwner = await collectOwner(vault, tenant, env)
     if (sync) checkCheckout(io, previous)
     github.pinDomain(domain)
     if (sync) saveDomain(io, previous, domain)
@@ -306,7 +324,7 @@ async function reconcile(lab: Setup) {
     journal.save()
     env.prepare()
     stage?.prepare()
-    await owner(vault, tenant, env)
+    saveOwner()
   }
   if (init || groups.has('access') || groups.has('github')) await generate(journal, github, rotation)
   if (init || groups.has('cloudflare')) await cf.apply(journal, env, !init)

@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { join } from 'node:path'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { PassThrough, Writable } from 'node:stream'
 import { doctor } from '../dist/doctor.mjs'
 import { executable, IO } from '../dist/io.mjs'
 import { verifyKey } from '../dist/setup/access.mjs'
@@ -51,4 +53,57 @@ test('real OpenSSH accepts the setup stdin format and rejects a malformed public
   verifyKey(io, 'ssh-ed25519 ' + blob.toString('base64') + ' test')
   assert.match(log[0], /^LAN recovery fingerprint SHA256:/)
   assert.throws(() => verifyKey(io, 'ssh-ed25519 AAAA test'), /Invalid LAN recovery public key/)
+})
+
+test('the terminal hides credentials, accepts quoted paths and stops on Ctrl+C', { timeout: 15000 }, async t => {
+  // Use the real readline and file selection paths, with a simulated TTY
+  // and provider replies. No browser or live provider should be reachable.
+  const lab = new Providers(t)
+  const dir = mkdtempSync(join(tmpdir(), 'homelab client files '))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const input = new PassThrough()
+  let screen = ''
+  const output = new Writable({ write(chunk, encoding, done) { screen += chunk.toString(); done() } })
+  input.isTTY = output.isTTY = true
+  input.setRawMode = () => {}
+  output.columns = 140
+  const reply = lab.ask.bind(lab)
+  const privateAnswers = []
+  let interrupt = false
+  lab.ask = async (message, hidden) => {
+    let answer
+    if (interrupt) answer = '\x03'
+    else if (message.includes('Desktop client')) {
+      const path = join(dir, 'Desktop client.json')
+      const client_id = [111, 222][lab.consent++] + '-abc.apps.googleusercontent.com'
+      writeFileSync(path, JSON.stringify({ installed: { client_id, client_secret: 'NEVER_ECHO' } }))
+      answer = '"' + path + '"'
+    } else {
+      answer = await reply(message, hidden)
+      if (hidden) privateAnswers.push(answer)
+    }
+    setImmediate(() => input.write(answer + '\r'))
+    return IO.prototype.ask.call(lab, message, hidden)
+  }
+  lab.file = IO.prototype.file
+  const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')
+  const stderr = Object.getOwnPropertyDescriptor(process, 'stderr')
+  try {
+    Object.defineProperty(process, 'stdin', { configurable: true, value: input })
+    Object.defineProperty(process, 'stderr', { configurable: true, value: output })
+    await lab.execute()
+    await lab.proof()
+    assert.equal(privateAnswers.length, 2)
+    assert.ok(privateAnswers.every(value => !screen.includes(value)))
+    assert.doesNotMatch(screen, /NEVER_ECHO|github_pat_|tskey-api-/)
+    const before = lab.snapshot()
+    interrupt = true
+    await assert.rejects(lab.execute(), { exit: 130 })
+    assert.deepEqual(lab.snapshot(), before)
+  } finally {
+    Object.defineProperty(process, 'stdin', stdin)
+    Object.defineProperty(process, 'stderr', stderr)
+    input.destroy()
+    output.destroy()
+  }
 })

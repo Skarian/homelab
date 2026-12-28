@@ -17,16 +17,19 @@ const sessions: Record<string, Guidance> = {
 
 // Match only known failures. stderr may also contain an email, an account
 // URL or a local path, so never use any part of it in the diagnostic.
-export function opAccessError(stderr: string, code?: string, platform = process.platform) {
+export function opAccessError(stderr: string, code?: string, platform = process.platform,
+  integration = process.env.OP_BIOMETRIC_UNLOCK_ENABLED) {
   const problem = (message: string, resolution: string) =>
     new Stop(message, 'provider', 1, { resolution, retry,
       effect: 'Ask before changing permissions or retrying. The provider check may prompt once and reads no vaults.' })
   if (code === 'ETIMEDOUT')
     return problem('The 1Password check timed out.', 'Check for a pending 1Password approval in the terminal app that ran setup.')
   if (/No accounts configured for use with 1Password CLI/i.test(stderr)) {
+    const override = integration?.toLowerCase() === 'false'
     const mac = platform === 'darwin' ? ' On macOS 27, check System Settings > Privacy & Security > Files & Folders for the terminal or editor running setup. Look for “Data shared by 1Password” and restart that app after an approved change.' : ''
     return problem('1Password CLI cannot see an account from this terminal.',
-      'Check the selected account and desktop CLI integration. An open desktop app alone cannot confirm terminal access.' + mac)
+      override ? 'OP_BIOMETRIC_UNLOCK_ENABLED=false disables desktop integration in this process. Check whether that is intentional before trying a terminal without this override.' :
+        'Check the selected account and desktop CLI integration. An open desktop app alone cannot confirm terminal access.' + mac)
   }
   if (/LostConnectionToApp|connectionreset/i.test(stderr))
     return problem('1Password CLI lost its connection to the desktop app.',
