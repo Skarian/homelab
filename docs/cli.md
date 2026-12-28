@@ -47,7 +47,7 @@ Choose the next command based on what you want to review.
 
 | Command | What you approve |
 | --- | --- |
-| `homelab doctor --providers` | Check account sessions only. 1Password may ask to unlock. No vault listing or item access. |
+| `homelab doctor --providers` | Check provider access. 1Password may ask you to authorize this terminal to read your own profile. No vault listing or item access. |
 | `homelab init` | Review provider settings, then lab vault reads, then the proposed changes, all in one session. |
 | `homelab init --dry-run` or `homelab credentials status` | The same two read steps. Stop before applying the plan. |
 | `homelab credentials rotate --dry-run` | Review the read steps and the selected rotation plan. |

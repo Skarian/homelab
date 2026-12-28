@@ -25,6 +25,12 @@ reading items. A signed-out Cloudflare session, for example, prompts a
 proposal to run `cf auth login`. That opens a browser and saves a local
 session. Approve that separately, then retry the check.
 
+For 1Password the check requests your [current user profile](https://www.1password.dev/cli/reference/management-commands/user)
+with `op user get --me`. The desktop app may ask you to authorize the
+terminal even when the app is open. `op whoami` can report no session
+before that first request. If you decline or miss the prompt, the CLI
+stops. Ask before retrying. Never inspect vaults to diagnose a sign-in.
+
 If you know the accounts are ready, go directly to `homelab init` to
 minimize repeated reads. Add `--staging` to include [interactive staging](staging.md)
 now or later. The wizard explains each batch before proceeding.
@@ -58,7 +64,7 @@ diagnostics that may contain secrets and uses hidden prompts for tokens.
 
 | Tool | Prepare the owner session |
 | --- | --- |
-| [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Enable desktop integration. Doctor checks the actual item and [service account](https://developer.1password.com/docs/cli/reference/management-commands/service-account/) flags. The account needs permission to create vaults and service accounts. |
+| [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Enable [desktop integration](https://www.1password.dev/cli/app-integration). Doctor checks the user, item and [service account](https://developer.1password.com/docs/cli/reference/management-commands/service-account/) flags. The account needs permission to create vaults and service accounts. |
 | [GitHub CLI](https://cli.github.com/manual/gh_auth_login) `gh` | Run `gh auth login --web` as the repository owner. The GitHub `origin` must have `main` as its default branch and contain the enabled Deploy and Credential check workflows. |
 | [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) `cf` | Use `cf auth login` with the active zone, R2 enabled and [account token provisioning](https://developers.cloudflare.com/changelog/post/2026-10-01-account-api-token-provisioning/) plus permission to manage the listed resources. |
 | [Tailscale](https://tailscale.com/docs/reference/tailscale-cli) `tailscale` | Connect to the lab tailnet. Check `tailscale status`. Have an administrator session available for the initial trust setup and future issuer rotations. |

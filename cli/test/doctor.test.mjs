@@ -35,7 +35,8 @@ test('local doctor checks 1Password capabilities without sign-in, package manage
   const p = new Checks(t)
   const report = await p.doctor({}, tool => ['lego', 'rclone'].includes(tool) ? undefined : present())
   assert.equal(report.exit, 0)
-  assert.ok(p.calls.every(cmd => /^(?:(?:git|gh|op) --version|openssl version|op (?:item (?:list|get|create|edit)|service-account create) --help)$/.test(cmd)))
+  assert.ok(p.calls.includes('op user get --help'))
+  assert.ok(p.calls.every(cmd => /^(?:(?:git|gh|op) --version|openssl version|op (?:user get|item (?:list|get|create|edit)|service-account create) --help)$/.test(cmd)))
   assert.ok(p.calls.includes('op service-account create --help'))
   assert.deepEqual(p.reads, [])
   assert.deepEqual(report.data.providers, [])
@@ -100,11 +101,44 @@ test('provider doctor needs permission and checks only sessions with no account 
   p.decline = ''
   const report = await p.doctor({ providers: true })
   assert.deepEqual(p.reads, ['gh api --hostname github.com -H X-GitHub-Api-Version: 2026-03-10 --method GET /user', 'cf auth whoami',
-    'tailscale status --json --peers=false', 'op whoami --format=json'])
+    'tailscale status --json --peers=false', 'op user get --me --format=json'])
   assert.equal(report.exit, 0)
   assert.ok(report.data.providers.every(p => p.ok))
   assert.doesNotMatch(JSON.stringify(report), /NEVER_ECHO|me@example|owner@lab|lab\.ts\.net/)
   assert.deepEqual(p.writes, [])
+})
+
+test('a desktop account without an existing CLI session works in doctor and the first setup preview', async t => {
+  const p = new Checks(t)
+  assert.throws(() => p.op(['whoami']), /account is not signed in/)
+  const report = await p.doctor(accounts)
+  assert.equal(report.exit, 0)
+  assert.deepEqual(p.reads.filter(c => c.startsWith('op ')), ['op user get --me --format=json'])
+  assert.doesNotMatch(JSON.stringify(report), /me@example|NEVER_ECHO/)
+  p.calls = []
+  const result = await p.execute('init', preview)
+  assert.ok(result.data.gaps.length)
+  assert.deepEqual(p.reads.filter(c => c.startsWith('op ')), ['op user get --me --format=json', 'op vault list --format=json'])
+  assert.deepEqual(p.writes, [])
+})
+
+test('an incomplete identity or a denied prompt stops before vault access without retrying', async t => {
+  for (const response of [undefined, { id: secret }, { email: 'me@example.test' }, { id: secret, email: [secret] }]) {
+    const p = new Checks(t)
+    p.op = () => {
+      if (!response) throw new Error(secret)
+      return JSON.stringify(response)
+    }
+    const report = await p.doctor(accounts)
+    assert.equal(report.exit, 4)
+    assert.match(report.text, /terminal/)
+    assert.doesNotMatch(JSON.stringify(report), /NEVER_ECHO|me@example|op signin/)
+    assert.deepEqual(p.reads.filter(c => c.startsWith('op ')), ['op user get --me --format=json'])
+    p.calls = []
+    await assert.rejects(p.execute('init', preview), { code: 'provider' })
+    assert.deepEqual(p.reads.filter(c => c.startsWith('op ')), ['op user get --me --format=json'])
+    assert.deepEqual(p.writes, [])
+  }
 })
 
 test('a signed-out Cloudflare response with exit zero gives browser, effect and retry guidance before vault access', async t => {
@@ -214,6 +248,7 @@ test('an existing lab still requires approval before reconciliation, with no rec
   p.decline = 'Apply these'
   await assert.rejects(p.execute(), { exit: 130 })
   assert.match(p.output.at(-1), /Required entries present/)
+  assert.ok(!p.reads.some(c => c.startsWith('op user ')))
   assert.equal(p.reads.filter(c => c.startsWith('op item get - ')).length, 1)
   assert.ok(!p.reads.some(c => c.includes(p.vaults[1].id)))
   assert.deepEqual(p.snapshot(), before)

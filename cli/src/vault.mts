@@ -9,7 +9,7 @@ const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
 export const password = () => Array.from({ length: 48 }, () => alphabet[randomInt(alphabet.length)]).join('')
 
 export function op(io: IO, args: string[], data?: unknown, env?: Strings) {
-  const reason = '1Password refused the operation. Check op whoami, vault permissions and CLI limits, then retry.'
+  const reason = '1Password refused the operation. Check account access, vault permissions and CLI limits before retrying.'
   const raw = io.run('op', [...args, '--format=json'], { data, env, reason })
   if (args[0] === 'item' && args[1] === 'get' && args[2] === '-') return batch(raw)
   return decode(raw, reason)

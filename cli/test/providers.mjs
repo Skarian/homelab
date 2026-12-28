@@ -96,6 +96,7 @@ export class Providers extends IO {
     const { data, env } = opts
     assert.doesNotMatch(args.join(' '), /NEVER_ECHO|otpauth:|ops_|tskey-api-|github_pat_/)
     if (tool === 'op' && args.at(-1) === '--help') return {
+      'user get': '--me',
       'item list': '--include-archive', 'item get': '--reveal', 'item edit': '--reveal', 'item create': '--reveal',
       'service-account create': '--raw --vault',
     }[args.slice(0, 2).join(' ')]
@@ -139,7 +140,12 @@ export class Providers extends IO {
 
   op(args, data, env) {
     const [kind, action, key] = args
-    if (kind === 'whoami') return json({ email: 'me@example.test', account_uuid: secret })
+    // A desktop app account can authorize a read without an existing CLI session.
+    if (kind === 'whoami') throw new Error('account is not signed in')
+    if (kind === 'user') {
+      assert.deepEqual(args, ['user', 'get', '--me', '--format=json'])
+      return json({ id: 'u'.repeat(26), email: 'me@example.test', name: secret })
+    }
     if (kind === 'service-account') {
       const token = 'ops_' + hex(24)
       const names = args.flatMap((v, i) => v === '--vault' ? [args[i + 1]] : [])

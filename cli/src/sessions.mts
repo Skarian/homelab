@@ -11,8 +11,8 @@ const sessions: Record<string, Guidance> = {
     effect: 'Opens a browser for Cloudflare authorization and saves a local session.', retry },
   tailscale: { resolution: 'Ask the owner to confirm the lab tailnet before connecting in Tailscale.',
     effect: 'Connecting changes this device’s network access and may affect DNS.', retry },
-  op: { resolution: 'Confirm the selected account and CLI integration in the 1Password app. Ask before retrying.',
-    effect: 'The account check may ask the owner to unlock 1Password. It reads no vaults.', retry },
+  op: { resolution: 'Ask before retrying. Approve this terminal in 1Password if prompted. If no prompt appears, check the selected account and CLI integration.',
+    effect: 'op user get --me checks the current profile only. It may ask you to unlock 1Password. It reads no vaults.', retry },
 }
 
 function cloudflareSession(io: IO) {
@@ -43,5 +43,9 @@ export const signIns = {
   cf: cloudflareSession,
   tailscale: (io: IO) => account(io, 'tailscale', ['status', '--json', '--peers=false'],
     data => data.BackendState === 'Running' && data.CurrentTailnet && data.Self?.ID),
-  op: (io: IO) => account(io, 'op', ['whoami', '--format=json'], data => data.email && data.account_uuid),
+  // whoami can report no session before the desktop app authorizes the first read.
+  // Request the current user once, so declining a prompt never triggers a fallback.
+  op: (io: IO) => account(io, 'op', ['user', 'get', '--me', '--format=json'], data =>
+    typeof data.id === 'string' && data.id.trim().length > 0 &&
+    typeof data.email === 'string' && data.email.includes('@')),
 }

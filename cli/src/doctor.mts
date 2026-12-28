@@ -12,7 +12,7 @@ const versions: Record<string, string[]> = {
 
 // Probe help locally rather than inferring support from the latest release.
 // No account commands, package managers or update checks in this path.
-const opReads = [['item', 'list', '--include-archive'], ['item', 'get', '--reveal']]
+const opReads = [['user', 'get', '--me'], ['item', 'list', '--include-archive'], ['item', 'get', '--reveal']]
 const opWrites = [['item', 'create', '--reveal'], ['item', 'edit', '--reveal'], ['service-account', 'create', '--raw', '--vault']]
 
 function probe(io: IO, tool: string, args: string[]) {
@@ -64,8 +64,8 @@ export async function reviewReads(io: IO, scope: 'providers' | 'vaults', effect:
   await io.confirm('Proceed with ' + label + '?')
 }
 
-const accountChecks = 'Check GitHub and Cloudflare account access, the Tailscale connection and 1Password sign-in. ' +
-  '1Password may ask to unlock. No vault listings, item reads, sign-ins or settings changes.'
+const accountChecks = 'Check GitHub and Cloudflare account access, the Tailscale connection and the current 1Password user. ' +
+  '1Password may ask you to unlock and authorize this terminal. No vault listings, item reads or settings changes.'
 
 export async function doctor(io: IO, args: Data, available = executable): Promise<Result> {
   const diagnostics: (Guidance & { message: string })[] = []
