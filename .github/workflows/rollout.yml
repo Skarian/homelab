@@ -1,0 +1,55 @@
+name: Multi-host rollout
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/rollout.yml
+      - tests/rollout/**
+      - tests/backup/pve/action.yml
+      - tests/backup/destroy.sh
+      - tests/backup/network.sh
+      - tests/live/delphi.tf
+      - tests/proxmox/cluster.yml
+      - tests/deploy-hosts.sh
+      - deploy/hosts.sh
+      - deploy/changed-targets.sh
+      - deploy/order-hosts.jq
+      - deploy/verify-vms.sh
+      - deploy/node.sh
+      - deploy/progress.sh
+      - deploy/requirements.txt
+      - proxmox/api-token.sh
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    env:
+      TF_INPUT: "false"
+      TF_IN_AUTOMATION: "true"
+      ANSIBLE_NOCOLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check ordering, refusals and scoped deployments
+        run: |
+          for script in tests/rollout/*.sh; do bash -n "$script"; done
+          bash tests/deploy-hosts.sh
+      - uses: ./tests/backup/pve
+      - name: Boot a second standalone Proxmox host
+        run: |
+          sed -e 's/name: trial/name: target/' -e '/^nodes:/a\  namePattern: "spare{n}"' \
+            -e 's/memory: .*/memory: 5G/' -e 's/dataDisks:.*/dataDisks: []/' \
+            tests/proxmox/cluster.yml > "$RUNNER_TEMP/spare.yml"
+          proxbase create target -f "$RUNNER_TEMP/spare.yml" --pve-version 9.2-1
+      - name: Check shared failure, retry and concurrent independent applies
+        run: bash tests/rollout/run.sh
+      - name: Destroy both disposable hosts
+        if: always()
+        timeout-minutes: 5
+        run: bash tests/backup/destroy.sh
