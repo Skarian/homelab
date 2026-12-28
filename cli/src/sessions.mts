@@ -5,14 +5,26 @@ export const githubApi = ['api', '--hostname', 'github.com', '-H', 'X-GitHub-Api
 export const retry = 'homelab doctor --providers'
 
 const sessions: Record<string, Guidance> = {
-  gh: { resolution: 'Check gh auth status. If signed out, propose gh auth login --hostname github.com.',
-    effect: 'GitHub login can open a browser and save credentials on this computer.', retry },
-  cf: { resolution: 'Propose cf auth login to the owner.',
-    effect: 'Opens a browser for Cloudflare authorization and saves a local session.', retry },
-  tailscale: { resolution: 'Ask the owner to confirm the lab tailnet before connecting in Tailscale.',
-    effect: 'Connecting changes this device’s network access and may affect DNS.', retry },
-  op: { resolution: 'Ask before retrying. Approve this terminal in 1Password if prompted. If no prompt appears, check the selected account and CLI integration.',
-    effect: 'op user get --me checks the current profile only. It may ask you to unlock 1Password. It reads no vaults.', retry },
+  gh: {
+    resolution: 'Run gh auth status. If signed out, run gh auth login --hostname github.com.',
+    effect: 'Opens your browser to sign in and saves the GitHub login on this computer.',
+    retry,
+  },
+  cf: {
+    resolution: 'Run cf auth login and approve the requested permissions in your browser.',
+    effect: 'Opens your browser and saves a local Cloudflare session.',
+    retry,
+  },
+  tailscale: {
+    resolution: 'Open Tailscale and connect to your lab tailnet.',
+    effect: 'Switching networks changes which devices and DNS servers this computer can reach.',
+    retry,
+  },
+  op: {
+    resolution: 'Check the selected account and CLI integration in the 1Password app, and approve this terminal if prompted.',
+    effect: 'Reads your 1Password profile only. 1Password may ask to unlock.',
+    retry,
+  },
 }
 
 // Match only known failures. stderr may also contain an email, an account
@@ -20,32 +32,38 @@ const sessions: Record<string, Guidance> = {
 export function opAccessError(stderr: string, code?: string, platform = process.platform,
   integration = process.env.OP_BIOMETRIC_UNLOCK_ENABLED) {
   const problem = (message: string, resolution: string) =>
-    new Stop(message, 'provider', 1, { resolution, retry,
-      effect: 'Ask before changing permissions or retrying. The provider check may prompt once and reads no vaults.' })
+    new Stop(message, 'provider', 1, {
+      resolution, retry,
+      effect: 'Retrying checks your 1Password profile only and may ask to unlock.',
+    })
   if (code === 'ETIMEDOUT')
-    return problem('The 1Password check timed out.', 'Check for a pending 1Password approval in the terminal app that ran setup.')
+    return problem('The 1Password check timed out.', 'Check for a pending 1Password approval prompt in this terminal or desktop app.')
   if (/No accounts configured for use with 1Password CLI/i.test(stderr)) {
     const override = integration?.toLowerCase() === 'false'
-    const mac = platform === 'darwin' ? ' On macOS 27, check System Settings > Privacy & Security > Files & Folders for the terminal or editor running setup. Look for “Data shared by 1Password” and restart that app after an approved change.' : ''
+    const mac = platform === 'darwin'
+      ? ' On macOS 27, open System Settings > Privacy & Security > Files & Folders, enable "Data shared by 1Password" for your terminal or editor, then restart that app.'
+      : ''
     return problem('1Password CLI cannot see an account from this terminal.',
-      override ? 'OP_BIOMETRIC_UNLOCK_ENABLED=false disables desktop integration in this process. Check whether that is intentional before trying a terminal without this override.' :
-        'Check the selected account and desktop CLI integration. An open desktop app alone cannot confirm terminal access.' + mac)
+      override
+        ? 'OP_BIOMETRIC_UNLOCK_ENABLED=false disables desktop integration in this terminal. Remove that setting or try another terminal.'
+        : 'Open the 1Password app, check the selected account and enable CLI integration.' + mac)
   }
   if (/LostConnectionToApp|connectionreset/i.test(stderr))
     return problem('1Password CLI lost its connection to the desktop app.',
-      'Check that the desktop app stays open and unlocked with CLI integration enabled.')
+      'Keep the 1Password desktop app open and unlocked with CLI integration enabled.')
 }
 
 function cloudflareSession(io: IO) {
   const uncertain = new Stop('Could not verify Cloudflare sign-in.', 'provider', 1, {
-    resolution: 'Check connectivity and confirm cf is the Cloudflare CLI before proposing a login.',
-    effect: 'Checks the active Cloudflare session without opening a browser.', retry,
+    resolution: 'Check network connectivity and confirm cf is the Cloudflare CLI.',
+    effect: 'Checks your existing Cloudflare session without opening a browser.',
+    retry,
   })
   let status
   try { status = decode(io.run('cf', ['auth', 'whoami'], { timeout: 30 })) }
   catch { throw uncertain }
   if (status?.authenticated === false || status?.tokenValid === false)
-    throw new Stop('Cloudflare is signed out or the session has expired.', 'provider', 1, sessions.cf)
+    throw new Stop('Cloudflare is signed out or the session expired.', 'provider', 1, sessions.cf)
   if (status?.authenticated !== true || status.tokenValid !== true) throw uncertain
 }
 
@@ -56,7 +74,8 @@ function account(io: IO, tool: string, args: string[], valid: (result: Data) => 
   } catch (err) {
     if (err instanceof Stop && err.guidance) throw err
   }
-  throw new Stop('Could not verify ' + tool + ' sign-in.', 'provider', 1, sessions[tool])
+  const service = tool === 'op' ? '1Password' : tool === 'gh' ? 'GitHub' : 'Tailscale'
+  throw new Stop('Could not verify your ' + service + ' sign-in.', 'provider', 1, sessions[tool])
 }
 
 // These perform just the read needed by the wizard. Doctor discards account

@@ -43,8 +43,8 @@ test('local doctor checks 1Password capabilities without sign-in, package manage
   assert.deepEqual(p.reads, [])
   assert.deepEqual(report.data.providers, [])
   assert.equal(report.data.tools.find(t => t.tool === 'op').version, '2.32.0')
-  assert.match(report.text, /Provider sign-ins unchecked/)
-  assert.match(report.data.next, /owner/)
+  assert.match(report.text, /Account sign-ins were not checked/)
+  assert.match(report.data.next, /homelab init/)
   assert.doesNotMatch(JSON.stringify(report), /NEVER_ECHO|upgrade/i)
   assert.equal(p.prompts.length, 0)
   assert.deepEqual(p.writes, [])
@@ -125,7 +125,7 @@ test('provider doctor needs permission and checks only sessions with no account 
   })
   assert.deepEqual(p.reads, [])
   p.json = false
-  p.decline = 'provider checks'
+  p.decline = 'account sign-ins'
   await assert.rejects(p.doctor({ providers: true }), { exit: 130 })
   assert.deepEqual(p.reads, [])
   p.decline = ''
@@ -253,7 +253,7 @@ test('a signed-out Cloudflare response with exit zero gives browser, effect and 
     p.session = session
     await assert.rejects(p.execute('init', preview), err => {
       assert.match(err.guidance.resolution, /cf auth login/)
-      assert.match(err.guidance.effect, /browser.*local session/)
+      assert.match(err.guidance.effect, /browser.*local Cloudflare session/)
       assert.equal(err.guidance.retry, 'homelab doctor --providers')
       assert.doesNotMatch(JSON.stringify(err), /NEVER_ECHO/)
       return true
@@ -302,15 +302,15 @@ test('status, preview, setup and rotation cannot read accounts or vaults before 
   p.yes = true
   for (const command of ['credentials status', 'init', 'credentials rotate']) {
     p.calls = []
-    p.decline = 'provider checks'
+    p.decline = 'Inspect GitHub, Cloudflare and Tailscale'
     await assert.rejects(p.execute(command), { exit: 130 })
     assert.deepEqual(p.reads, [])
-    p.decline = 'lab vault checks'
+    p.decline = 'Inspect 1Password for'
     await assert.rejects(p.execute(command, { 'dry-run': true }), { exit: 130 })
     assert.ok(p.reads.includes('cf auth whoami'))
     assert.ok(p.reads.every(cmd => !cmd.startsWith('op ')))
-    assert.match(p.output.at(-1), /example\.test.*managed lab items/)
-    assert.match(p.output.at(-1), /recovery vault identity only/)
+    assert.match(p.output.at(-1), /Secrets\s+managed lab items in example\.test/)
+    assert.match(p.output.at(-1), /Recovery\s+verify .* ID only/)
   }
   assert.deepEqual(p.writes, [])
 })
@@ -354,7 +354,7 @@ test('first setup and reconciliation never list recovery items and still require
   p.calls = []
   p.decline = 'Apply these'
   await assert.rejects(p.execute(), { exit: 130 })
-  assert.match(p.output.at(-1), /Required entries present/)
+  assert.match(p.output.at(-1), /Required entries are already in place/)
   assert.ok(!p.reads.some(c => c.startsWith('op user ')))
   assert.equal(p.reads.filter(c => c.startsWith('op item get - ')).length, 1)
   assert.ok(!p.reads.some(c => c.includes(p.vaults[1].id)))
@@ -372,7 +372,8 @@ test('one batch previews eight existing items, keeps sectioned credentials and e
   assert.deepEqual(p.snapshot(), before)
   assert.equal(p.reads.filter(c => c.startsWith('op item get ')).length, 1)
   assert.equal(Object.keys(p.items[p.vaults[0].id]).length, 8)
-  assert.match(plan.text, /cloudflare\/tunnels-token/)
+  assert.match(plan.text, /cloudflare \(tunnels-token\)/)
+  assert.ok(plan.data.gaps.some(g => g.includes('cloudflare/tunnels-token')))
   assert.doesNotMatch(plan.text, /recovery\/public-key|SSH public key|cloudflare\/api-token|NEVER_ECHO/)
   p.json = false
   await p.execute()
@@ -427,7 +428,7 @@ test('a Cloudflare token permission refusal explains the consent checkbox before
   }
   await assert.rejects(p.execute('init', preview), error => {
     assert.equal(error.code, 'provider')
-    assert.match(error.guidance.resolution, /API Token Provisioning.*cf auth login --force/)
+    assert.match(error.guidance.resolution, /cf auth login --force.*API Token Provisioning/)
     assert.doesNotMatch(error.message + JSON.stringify(error.guidance), /NEVER_ECHO/)
     return true
   })

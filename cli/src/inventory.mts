@@ -1,19 +1,34 @@
 import { spawnSync } from 'node:child_process'
 import { check, childEnv, executable, install, isId, usage, type Data } from './io.mts'
 import { Lab, vmName, type Guest, type Host } from './lab.mts'
-import { fields, gib, table, type Result } from './output.mts'
+import { badge, duration, fields, gib, heading, section, table, type Result } from './output.mts'
 
 export async function hosts(lab: Lab): Promise<Result> {
-  const hosts = (await lab.hosts()).map(({ name, generation, state }) => ({ name, generation, state }))
-  return { data: { hosts }, text: table(['HOST', 'GEN', 'ENROLLMENT'], hosts.map(h => [h.name, h.generation, h.state])) }
+  const list = (await lab.hosts()).map(({ name, generation, state }) => ({ name, generation, state }))
+  return {
+    data: { hosts: list },
+    text: table(
+      ['HOST', 'GEN', 'ENROLLMENT'],
+      list.map(h => [h.name, h.generation, h.state === 'verified' ? badge(h.state, 'good') : badge(h.state, 'warn')]),
+      'No hosts are listed in hosts.json yet. Add a host and deploy to enroll your first machine.',
+    ),
+  }
 }
 
-const guestTable = (guests: Guest[]) => table(['HOST', 'TYPE', 'ID', 'NAME', 'STATUS', 'VCPU', 'RAM'],
-  guests.map(g => [g.host, g.type, g.id, g.name, g.status, g.vcpus, gib(g.memoryBytes)]))
+const guestTable = (guests: Guest[], empty = 'No VMs found.') => table(
+  ['HOST', 'TYPE', 'ID', 'NAME', 'STATUS', 'VCPU', 'RAM'],
+  guests.map(g => [
+    g.host, g.type, g.id, g.name,
+    g.status === 'running' ? badge(g.status, 'good') : badge(g.status, 'muted'),
+    g.vcpus, gib(g.memoryBytes),
+  ]),
+  empty,
+)
 
 export async function vms(lab: Lab, host?: string): Promise<Result> {
-  const vms = await lab.vms(host)
-  return { data: { vms }, text: guestTable(vms) }
+  const list = await lab.vms(host)
+  const empty = host ? `No VMs on ${host} yet.` : 'No VMs found on verified hosts yet.'
+  return { data: { vms: list }, text: guestTable(list, empty) }
 }
 
 export async function inspectHost(lab: Lab, name: string): Promise<Result> {
@@ -21,9 +36,20 @@ export async function inspectHost(lab: Lab, name: string): Promise<Result> {
   const [node, guests] = await Promise.all([lab.pve(host, 'status'), lab.guests(host, true)])
   const info = { name, generation: host.generation, address: host.address, uptime: node.uptime,
     cpu: node.cpuinfo.model, threads: node.cpuinfo.cpus, memoryBytes: node.memory.total, kernel: node.kversion }
-  return { data: { ...info, guests }, text: fields({ Host: name, Generation: host.generation, Address: host.address,
-    CPU: info.cpu, Threads: info.threads, RAM: gib(info.memoryBytes), Kernel: info.kernel, 'Uptime (seconds)': info.uptime }) +
-    '\n\n' + guestTable(guests) }
+  return {
+    data: { ...info, guests },
+    text: [
+      heading(`Host ${name}`, `generation ${host.generation} · ${host.address}`),
+      fields({
+        CPU: info.cpu,
+        Threads: info.threads,
+        RAM: gib(info.memoryBytes),
+        Kernel: info.kernel,
+        Uptime: duration(info.uptime),
+      }),
+      section('Guests', [guestTable(guests, `No VMs or containers on ${name} yet.`)]),
+    ].join('\n\n'),
+  }
 }
 
 export async function inspectVm(lab: Lab, selector: string, name?: string): Promise<Result> {
@@ -36,23 +62,33 @@ export async function inspectVm(lab: Lab, selector: string, name?: string): Prom
   const devices = Object.fromEntries(Object.entries(config).filter(([k]) =>
     /^(?:(?:scsi|virtio|sata|ide|hostpci|usb|net|unused)\d+|efidisk0|tpmstate0)$/.test(k)))
   const changes = pending.filter((p: Data) => 'pending' in p || p.delete).map((p: Data) => p.key)
-  return { data: { ...vm, onBoot: !!config.onboot, devices, pending: changes }, text: guestTable([vm]) +
-    '\n\n' + fields({ 'Boot with host': config.onboot ? 'yes' : 'no', Pending: changes.join(', ') || 'none', ...devices }) }
+  return {
+    data: { ...vm, onBoot: !!config.onboot, devices, pending: changes },
+    text: [
+      heading(`VM ${vm.name}`, `ID ${vm.id} on ${vm.host}`),
+      guestTable([vm]),
+      section('Configuration', [fields({
+        'Starts on boot': config.onboot ? 'yes' : 'no',
+        'Pending changes': changes.length ? badge(changes.join(', '), 'warn') : 'none',
+        ...devices,
+      }, '  ')]),
+    ].join('\n\n'),
+  }
 }
 
 export async function ssh(lab: Lab, selector: string, args: Data): Promise<Result> {
-  usage(lab.io.interactive, 'vm ssh opens an interactive terminal. Use vm inspect --json for automation.')
+  usage(lab.io.interactive, 'vm ssh requires an interactive terminal. Use vm inspect --json for scripts.')
   const vm = await lab.vm(selector, args.host)
-  check(vm.status === 'running', 'Start this VM before connecting.')
+  check(vm.status === 'running', `VM ${vm.name} is stopped. Start it first with homelab vm start ${vm.name}.`)
   const alias = args.alias ?? vm.name
   usage(vmName.test(alias) && (args.user === undefined || /^[a-z_][a-z0-9_-]{0,31}$/i.test(args.user)),
-    'Use an SSH alias and an optional username without SSH options.')
+    'Use an SSH config alias and optional username without extra SSH flags.')
   const cmd = executable('ssh')
   check(cmd, install.ssh)
-  lab.io.log(`Connecting to SSH alias ${alias} for ${vm.host}/${vm.name} (${vm.id}).`)
+  lab.io.step(`Connecting to ${vm.name} (VM ${vm.id} on ${vm.host}) using SSH alias ${alias}...`)
   const result = spawnSync(cmd[0], ['-o', 'StrictHostKeyChecking=yes', ...(args.user ? ['-l', args.user] : []), '--', alias],
     { env: childEnv('ssh'), stdio: 'inherit' })
-  check(result.status === 0, 'SSH exited unsuccessfully. Check your alias, host key and guest login.')
+  check(result.status === 0, 'SSH connection failed. Check your SSH config alias, known host key and guest login.')
   return { data: {}, text: '' }
 }
 
@@ -63,13 +99,16 @@ export async function capacity(lab: Lab, name?: string): Promise<Result> {
     const verified = rows.filter(h => h.state === 'verified')
     const results = await Promise.all(verified.map(h => capacity(lab, h.name)))
     const lines = results.map(r => r.text)
-    if (pending.length) lines.push('Awaiting verification  ' + pending.join(', '))
-    return { data: { hosts: results.map(r => r.data), pending }, text: lines.join('\n\n') || 'No hosts declared.' }
+    if (pending.length) lines.push(section('Awaiting verification', ['  ' + pending.join(', ')]))
+    return {
+      data: { hosts: results.map(r => r.data), pending },
+      text: lines.join('\n\n') || 'No hosts are enrolled yet. Add a host and deploy to see capacity.',
+    }
   }
   const host = await lab.host(name)
   const [node, stores, guests] = await Promise.all([lab.pve(host, 'status'), lab.pve(host, 'storage'), lab.guests(host, true)])
   const core = node.cpuinfo.cpus, ram = node.memory.total, reserve = 2 * 1024 ** 3
-  check(isId(core) && isId(ram), 'No complete capacity figures from Proxmox.')
+  check(isId(core) && isId(ram), 'Could not read complete capacity figures from Proxmox.')
   let cpu = 0, memory = 0
   for (const guest of guests) {
     const config = await lab.pve(host, `${guest.type}/${guest.id}/config`)
@@ -84,38 +123,53 @@ export async function capacity(lab: Lab, name?: string): Promise<Result> {
     totalBytes: s.total, physicalFreeBytes: s.avail, allocatableBytes: null }))
   const data = { host: name, vcpus: { total: core, committed: cpu, remaining: core - cpu },
     memoryBytes: { total: ram, committed: memory, reserve, remaining: ram - reserve - memory }, storage }
-  const note = 'Storage shows physical free space. Only Deploy can verify volume commitments and reserves.'
-  return { data: { ...data, note }, text: [
-    name + ' · including stopped guests',
-    table(['RESOURCE', 'TOTAL', 'ALLOCATED', 'RESERVED', 'REMAINING'], [
-      ['vCPU', core, cpu, 0, core - cpu], ['RAM', gib(ram), gib(memory), gib(reserve), gib(ram - reserve - memory)]]),
-    table(['STORE', 'TYPE', 'STATE', 'TOTAL', 'PHYSICAL FREE'], storage.map((s: Data) =>
-      [s.name, s.type, s.active ? 'active' : 'inactive', gib(s.totalBytes), gib(s.physicalFreeBytes)])), note,
-  ].join('\n\n') }
+  const note = 'Storage shows physical free space on disk. Only Deploy can verify thin-provisioned volume commitments and reserves.'
+  return {
+    data: { ...data, note },
+    text: [
+      heading(name, 'includes running and stopped guests'),
+      table(['RESOURCE', 'TOTAL', 'ALLOCATED', 'RESERVED', 'FREE'], [
+        ['vCPU', core, cpu, 0, core - cpu],
+        ['RAM', gib(ram), gib(memory), gib(reserve), gib(ram - reserve - memory)],
+      ]),
+      table(['STORE', 'TYPE', 'STATE', 'TOTAL', 'PHYSICAL FREE'], storage.map((s: Data) =>
+        [s.name, s.type, s.active ? badge('active', 'good') : badge('inactive', 'muted'), gib(s.totalBytes), gib(s.physicalFreeBytes)])),
+      note,
+    ].join('\n\n'),
+  }
 }
 
 export async function devices(lab: Lab, name: string): Promise<Result> {
   const host: Host = await lab.host(name)
   const requests = [
-    ['disks', 'disks/list', ['devpath', 'model', 'serial', 'size', 'type', 'health', 'used']],
-    ['network', 'network', ['iface', 'type', 'active', 'bridge_ports', 'address', 'address6']],
-    ['pci', 'hardware/pci?pci-class-blacklist=', ['id', 'vendor', 'device', 'subsystem_vendor', 'subsystem_device', 'device_name', 'iommugroup']],
-    ['usb', 'hardware/usb', ['busnum', 'usbpath', 'vendid', 'prodid', 'manufacturer', 'product']],
+    ['disks', 'Disks', 'disks/list',
+      ['devpath', 'model', 'serial', 'size', 'type', 'health', 'used'],
+      ['DEVICE', 'MODEL', 'SERIAL', 'SIZE', 'TYPE', 'HEALTH', 'USED']],
+    ['network', 'Network interfaces', 'network',
+      ['iface', 'type', 'active', 'bridge_ports', 'address', 'address6'],
+      ['INTERFACE', 'TYPE', 'ACTIVE', 'BRIDGE PORTS', 'IPV4', 'IPV6']],
+    ['pci', 'PCI devices', 'hardware/pci?pci-class-blacklist=',
+      ['id', 'vendor', 'device', 'subsystem_vendor', 'subsystem_device', 'device_name', 'iommugroup'],
+      ['SLOT', 'VENDOR', 'DEVICE', 'SUBVENDOR', 'SUBDEVICE', 'NAME', 'IOMMU']],
+    ['usb', 'USB devices', 'hardware/usb',
+      ['busnum', 'usbpath', 'vendid', 'prodid', 'manufacturer', 'product'],
+      ['BUS', 'PORT', 'VENDOR', 'PRODUCT', 'MANUFACTURER', 'NAME']],
   ] as const
   const results: Data = {}, unavailable: string[] = [], sections: string[] = []
-  for (const [category, path, keys] of requests) {
+  for (const [category, title, path, keys, labels] of requests) {
     let rows
     try { rows = await lab.pve(host, path) }
     catch {
       unavailable.push(category)
       continue
     }
-    check(Array.isArray(rows), 'Unexpected hardware inventory.')
+    check(Array.isArray(rows), 'Unexpected hardware inventory from Proxmox.')
     results[category] = rows.map(row => Object.fromEntries(keys.map(k => [k, row[k] ?? null])))
-    sections.push(category.toUpperCase() + '\n' + table([...keys], rows.map(row =>
-      keys.map(k => k === 'size' ? gib(row[k]) : row[k]))))
+    sections.push(section(title, [
+      table([...labels], rows.map(row => keys.map(k => k === 'size' ? gib(row[k]) : row[k])), `No ${title.toLowerCase()} found.`),
+    ]))
   }
   check(sections.length, 'No device inventory available. Check Proxmox reader access and connectivity.')
-  if (unavailable.length) sections.push('Unavailable with current access or connectivity · ' + unavailable.join(', '))
+  if (unavailable.length) sections.push('Unavailable with current access  ' + unavailable.join(', '))
   return { data: { host: name, ...results, unavailable }, text: sections.join('\n\n') }
 }

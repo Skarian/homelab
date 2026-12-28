@@ -64,8 +64,11 @@ export async function accounts(journal: Journal, environments: Environment[]) {
     check((previous === 'legacy' || pattern.test(previous)) && pattern.test(label) && previous !== label,
       'Review the service account names in 1Password.')
     io.guide('https://my.1password.com/developer-tools/infrastructure-secrets',
-      `Actions verified ${label}. Retire only the previous ${env.name} account (${previous}) after checking for other consumers.`)
-    await io.confirm('Has the previous account been retired or verified as still needed elsewhere?')
+      `GitHub Actions verified ${label}. Check whether anything else uses the previous ${env.name} account (${previous}) and revoke it if not.`,
+      `Retire old ${env.name} service account`)
+    await io.confirm('Has the previous service account been revoked or confirmed still needed elsewhere?', {
+      active: 'Yes, done', inactive: 'Not yet',
+    })
     delete record.previous
     journal.save()
   }

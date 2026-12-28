@@ -138,6 +138,13 @@ jobs:
           npm install -g --ignore-scripts https://github.com/$GH_REPO/releases/download/$tag/homelab.tgz
           ~~~"
             gh api "repos/$GH_REPO/releases/tags/$tag" > release.json
+          else
+            published_sha=$(jq -er .target_commitish release.json)
+            if [ "$published_sha" != "$GITHUB_SHA" ]; then
+              jq -e '.draft == false and .prerelease == false and ([.assets[] | select(.name == "homelab.tgz") | .state] == ["uploaded"])' release.json
+              echo "Release $tag already exists at $published_sha. Bump cli/package.json version to publish a new release."
+              exit 0
+            fi
           fi
           jq -e --arg digest "sha256:${checksum%% *}" '
             .draft == false and .prerelease == false and

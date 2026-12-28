@@ -15,7 +15,7 @@ export class GitHub {
   environments: string[] = []
 
   constructor(io: IO, repo: string) {
-    check(repoPattern.test(repo), 'Expected a GitHub owner/repository.')
+    check(repoPattern.test(repo), 'Use owner/repository for the GitHub repository.')
     this.io = io
     this.repo = repo
   }
@@ -25,7 +25,7 @@ export class GitHub {
     const args = [...githubApi, '--method', method, route]
     if (data !== undefined) args.push('--input', '-')
     const raw = this.io.run('gh', args, { data, reason: 'GitHub refused the request. Check gh auth status and repository permissions.' })
-    return raw ? decode(raw, 'Unexpected GitHub response.') : {}
+    return raw ? decode(raw, 'Could not read the GitHub response.') : {}
   }
 
   list(path: string, key: string) {
@@ -44,7 +44,7 @@ export class GitHub {
     const info = this.api('')
     check(info.full_name.toLowerCase() === this.repo.toLowerCase() && info.default_branch === 'main' &&
       info.permissions?.admin && info.owner?.login === this.login && this.login === info.full_name.split('/')[0],
-      'Use your personal fork with main as its default branch. Clone it as origin and sign in with gh as the owner.')
+      'Use your personal GitHub fork with main as its default branch, cloned as origin, and sign in with gh as the owner.')
     this.repo = info.full_name
     this.variables = Object.fromEntries(this.list('actions/variables', 'variables').map(v => [v.name, v.value]))
     return this
@@ -55,7 +55,7 @@ export class GitHub {
     this.environments = this.list('environments', 'environments').map(e => e.name)
     const forbidden = ['OP_SERVICE_ACCOUNT_TOKEN', 'STAGING_VAULT_TOKEN', 'STAGING_DENIED_FILE']
     check(!this.list('actions/secrets', 'secrets').some(s => forbidden.includes(s.name)),
-      'Remove shared lab secrets from GitHub repository scope before proceeding.')
+      'Remove lab secrets from GitHub repository scope before continuing. They belong only in protected environments.')
     return this
   }
 
@@ -64,7 +64,7 @@ export class GitHub {
       this.api('actions/variables', 'POST', { name: 'LAB_DOMAIN', value: domain })
       this.variables.LAB_DOMAIN = this.api('actions/variables/LAB_DOMAIN').value
     }
-    check(this.variables.LAB_DOMAIN === domain, 'GitHub LAB_DOMAIN changed. Rerun homelab credentials status.')
+    check(this.variables.LAB_DOMAIN === domain, 'GitHub LAB_DOMAIN changed. Run homelab credentials status.')
   }
 
   checkWorkflow(name: string) {
@@ -77,55 +77,69 @@ export class GitHub {
   dispatch(workflow: string, inputs: Data): number {
     let result
     try { result = this.api(`actions/workflows/${workflow}.yml/dispatches`, 'POST', { ref: 'main', inputs }) }
-    catch { throw new Stop('Dispatch unconfirmed. Inspect Actions before retrying.', 'unconfirmed') }
-    check(isId(result.workflow_run_id), 'Check Actions before retrying. The dispatch receipt was lost.')
+    catch { throw new Stop('Dispatch unconfirmed. Check GitHub Actions before retrying.', 'unconfirmed') }
+    check(isId(result.workflow_run_id), 'Check GitHub Actions before retrying. The run ID was not returned.')
     return result.workflow_run_id
   }
 
   url(id: number) {
-    check(isId(id), 'Invalid workflow receipt.')
+    check(isId(id), 'Invalid workflow run ID.')
     return `https://github.com/${this.repo}/actions/runs/${id}`
   }
 
   findDispatch(workflow: string, title: string): number | undefined {
     const recent = this.api(`actions/workflows/${workflow}.yml/runs?branch=main&event=workflow_dispatch&per_page=100`)
     const matches = recent.workflow_runs.filter((row: Data) => row.display_title === title)
-    check(matches.length <= 1, 'Duplicate workflow receipts. Review Actions before proceeding.')
+    check(matches.length <= 1, 'Multiple matching workflow runs found. Review GitHub Actions before continuing.')
     return matches[0]?.id
   }
 
   async wait(id: number, workflow: string, title?: string) {
-    this.io.log(this.url(id))
+    const runUrl = this.url(id)
+    this.io.log(runUrl)
+    const label = title ? (workflow === 'credentials' ? 'Credential check' : 'Credential rollout') : 'Enrollment dispatch test'
+    const spin = this.io.spin(`Waiting for ${label} on main...`, true)
     let run
-    for (;;) {
-      run = this.api('actions/runs/' + id)
-      check(run.id === id && run.event === 'workflow_dispatch' && run.head_branch === 'main' &&
-        run.path === `.github/workflows/${workflow}.yml`, 'Unexpected Actions run. Inspect the deployment before resuming.')
-      if (run.status === 'completed') break
-      await delay(10_000)
-    }
-    const jobs = this.list(`actions/runs/${id}/jobs`, 'jobs')
-    if (!title) {
-      check(run.conclusion === 'skipped' && run.display_title === 'Enrollment dispatch check' &&
-        jobs.length && jobs.every(j => j.conclusion === 'skipped'), 'The dispatch test did not skip every job. Inspect Actions.')
-    } else {
-      check(run.display_title === title && run.actor.login === this.login && run.run_attempt === 1,
-        'Unexpected verification run. Check Actions before continuing.')
-      const primary = workflow === 'credentials' ? 'verify' : 'deploy'
-      if (run.conclusion !== 'success' || !jobs.some(j => j.name.startsWith(primary) && j.conclusion === 'success'))
-        throw new Failed('The protected workflow did not pass. Correct the failure and resume the same command.')
+    try {
+      for (;;) {
+        run = this.api('actions/runs/' + id)
+        check(run.id === id && run.event === 'workflow_dispatch' && run.head_branch === 'main' &&
+          run.path === `.github/workflows/${workflow}.yml`, 'Unexpected GitHub Actions run. Inspect Actions before resuming.')
+        if (run.status === 'completed') break
+        await delay(10_000)
+      }
+      const jobs = this.list(`actions/runs/${id}/jobs`, 'jobs')
+      if (!title) {
+        check(run.conclusion === 'skipped' && run.display_title === 'Enrollment dispatch check' &&
+          jobs.length && jobs.every(j => j.conclusion === 'skipped'), 'The dispatch test did not skip every job. Inspect Actions.')
+      } else {
+        check(run.display_title === title && run.actor.login === this.login && run.run_attempt === 1,
+          'Unexpected verification run. Check Actions before continuing.')
+        const primary = workflow === 'credentials' ? 'verify' : 'deploy'
+        if (run.conclusion !== 'success' || !jobs.some(j => j.name.startsWith(primary) && j.conclusion === 'success'))
+          throw new Failed('The protected workflow did not pass. Fix the failure in Actions and run the same command to resume.')
+      }
+      spin.done(`${label} passed`)
+    } catch (err) {
+      spin.fail(`${label} failed`)
+      throw err
     }
   }
 
   async dispatchToken() {
     this.io.guide('https://github.com/settings/personal-access-tokens/new?name=Homelab+enrollment&target_name=' +
-      this.login + '&actions=write', 'Select only ' + this.repo + ' and Actions read and write. Generate a fine-grained token for an inert dispatch on main.')
-    const token = await this.io.ask('Paste the new fine-grained token (hidden).', true)
-    check(/^github_pat_[A-Za-z0-9_]{30,}$/.test(token), 'Expected a fine-grained GitHub token.')
+      this.login + '&actions=write', [
+      'Create a fine-grained GitHub token for enrollment workflows',
+      '1. Select only repository ' + this.repo,
+      '2. Grant Actions read and write permission',
+      '3. Generate the token and paste it below (setup tests it with a skipped run on main)',
+    ].join('\n'), 'GitHub enrollment token')
+    const token = await this.io.ask('Paste the new fine-grained GitHub token', { hidden: true })
+    check(/^github_pat_[A-Za-z0-9_]{30,}$/.test(token), 'Expected a fine-grained GitHub token starting with github_pat_.')
     const result = await this.io.request('api.github.com', `/repos/${this.repo}/actions/workflows/deploy.yml/dispatches`, {
       method: 'POST', bearer: token, headers: { 'X-GitHub-Api-Version': githubVersion },
       data: { ref: 'main', inputs: { check_dispatch: 'true', trial: '', reason: 'dispatch check' } },
-      reason: 'Dispatch check failed. Check Actions write permission on just this repo.',
+      reason: 'GitHub token test failed. Confirm Actions read and write permission on ' + this.repo + '.',
     })
     await this.wait(result.workflow_run_id, 'deploy')
     return token
@@ -156,11 +170,11 @@ export class Environment {
   verify(allowEmpty = false) {
     const policy = this.github.api(this.path).deployment_branch_policy
     check(policy?.custom_branch_policies === true && policy.protected_branches === false,
-      `Restrict GitHub ${this.name} to selected branches and tags with only the main branch.`)
+      `Restrict GitHub ${this.name} to selected branches and tags with only main allowed.`)
     const rules = this.github.list(this.path + '/deployment-branch-policies', 'branch_policies')
     this.policyMissing = !rules.length
     check((allowEmpty && !rules.length) || (rules.length === 1 && rules[0].name === 'main' && rules[0].type === 'branch'),
-      'Require exactly one main branch rule on ' + this.name + '.')
+      'Require exactly one main branch rule on the ' + this.name + ' environment.')
   }
 
   prepare() {
@@ -192,7 +206,7 @@ export class Environment {
     this.github.io.run('gh', ['secret', 'set', name, '--env', this.name, '--repo', this.github.repo],
       { data: value, reason: `Check permission to write the ${this.name} environment secret ${name}.` })
     const receipt = this.github.api(this.path + '/secrets/' + name)
-    check(receipt.name === name && receipt.updated_at, 'GitHub did not confirm the secret write.')
+    check(receipt.name === name && receipt.updated_at, 'GitHub did not confirm saving secret ' + name + '.')
     this.secrets[name] = receipt.updated_at
   }
 
@@ -210,18 +224,20 @@ export class Environment {
         'Check the reserved service account and its vaults.')
       if (this.secrets[name] && this.secrets[name] !== current.before) {
         check(current.verified, 'Unexpected new service account. Check access before retrying.')
-        check(await io.ask(`The GitHub secret changed during handoff. Type ${pending} to confirm this was your change.`) === pending,
+        check(await io.ask(`The GitHub secret changed during handoff. Type ${pending} to confirm this was your change`, { placeholder: pending }) === pending,
           'Handoff remains pending.')
         journal.state[key] = { target, label: pending, updated: this.secrets[name], request, previous: current.previous || '' }
         journal.save()
         return
       }
-      io.guide(tokensPage, 'Revoke the interrupted service account in 1Password if present. Its token cannot be retrieved twice.')
-      check(await io.ask('Type the reserved account name to retry ' + pending) === pending, 'Reservation retained.')
+      io.guide(tokensPage,
+        `An earlier setup attempt was interrupted while creating ${pending}. Revoke it in 1Password if present because its token cannot be read twice.`,
+        'Clean up interrupted service account')
+      check(await io.ask('Type the reserved account name to retry ' + pending, { placeholder: pending }) === pending, 'Reservation retained.')
     } else if (this.secrets[name] && (!rotate || request === current?.request)) {
       if (current) {
         check(stable(current.target) === stable(target) && current.updated === this.secrets[name],
-          'Service account changed outside setup. Verify it or use homelab credentials rotate vault.')
+          'Service account changed outside setup. Verify it or run homelab credentials rotate vault.')
         return
       }
       if (!recovery || this.get('RECOVERY_VAULT_ID') === recovery.id) return

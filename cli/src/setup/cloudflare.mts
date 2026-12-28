@@ -17,9 +17,9 @@ export function cf(io: IO, args: string[], account?: string) {
     reason, env: account ? { CLOUDFLARE_ACCOUNT_ID: account } : {},
     failure(stderr) {
       if (args.join(' ') === 'accounts tokens permission-groups list' && /\b403 Forbidden\b/i.test(stderr))
-        return new Stop('Cloudflare sign-in succeeded, but access to account token permissions was denied.', 'provider', 1, {
-          resolution: 'Check API Token Provisioning for the selected account. If the permission was left unchecked, ask before running cf auth login --force and select that permission on the consent screen.',
-          effect: 'Signing in again opens a browser and replaces the local Cloudflare session. No lab changes made.',
+        return new Stop('Cloudflare sign-in is missing API Token Provisioning permission.', 'provider', 1, {
+          resolution: 'Run cf auth login --force and enable API Token Provisioning on the consent screen.',
+          effect: 'Opens your browser and replaces the local Cloudflare session. Nothing in your lab was changed.',
           retry: 'homelab init --dry-run',
         })
     },
@@ -41,20 +41,21 @@ export async function chooseDomain(io: IO, requested?: string) {
     for (const row of rows) {
       if (row.status !== 'active') continue
       check(domainPattern.test(row.name) && !zones.has(row.name) && identifier.test(row.id),
-        'Ambiguous or invalid Cloudflare zones. Check the selected cf profile.')
+        'Ambiguous or invalid Cloudflare zones. Check your active cf profile.')
       zones.set(row.name, row.id)
     }
     if (rows.length < 50) break
   }
   const choices = [...zones.keys()].sort()
-  check(choices.length, 'No active Cloudflare domains. Add a zone or select another cf profile.')
+  check(choices.length, 'No active Cloudflare domains found. Add a domain or sign in to the right Cloudflare account.')
   let domain = requested ?? choices[0]
   if (!requested && choices.length > 1) {
-    io.log(choices.map((name, i) => (i + 1) + '. ' + name).join('\n'))
-    const selection = (await io.ask('Choose a Cloudflare domain by number or name, or use --domain.')).toLowerCase()
-    domain = /^\d+$/.test(selection) ? choices[Number(selection) - 1] : selection
+    domain = await io.choose(
+      'Choose the Cloudflare domain for this lab',
+      choices.map(name => ({ value: name, label: name })),
+    )
   }
-  check(zones.has(domain), 'Select an active Cloudflare domain from your profile. No changes made.')
+  check(zones.has(domain), 'Select an active Cloudflare domain from your account. Nothing was changed.')
   return { domain, zone: zones.get(domain) }
 }
 
@@ -70,13 +71,13 @@ export class Cloudflare implements Issuer {
     this.io = env.github.io
     const zones = cf(this.io, ['zones', 'list', '--name', domain])
     check(zones.length === 1 && zones[0].name === domain && zones[0].status === 'active',
-      'Choose a cf profile with exactly one active zone for the configured domain.')
+      'Sign in to a Cloudflare profile with one active zone for ' + domain + '.')
     this.zone = zones[0].id
     this.account = zones[0].account.id
     this.console = `https://dash.cloudflare.com/${this.account}/api-tokens`
     for (const [key, id] of [['CLOUDFLARE_ACCOUNT_ID', this.account], ['CLOUDFLARE_ZONE_ID', this.zone]])
       check(identifier.test(id) && (!env.get(key) || env.get(key) === id),
-        'Cloudflare disagrees with ' + key + '. Select the original account.')
+        'Cloudflare account does not match ' + key + '. Switch back to the original account.')
     this.groups = cf(this.io, ['accounts', 'tokens', 'permission-groups', 'list'], this.account)
     for (const bucket of ['homelab-recovery', 'homelab-state']) {
       const result = cf(this.io, ['r2', 'buckets', 'list', '--name-contains', bucket], this.account)
@@ -88,7 +89,7 @@ export class Cloudflare implements Issuer {
 
   published() {
     const rows = cf(this.io, ['workers', 'scripts', 'search', '--name', 'homelab-enroll'], this.account)
-    check(Array.isArray(rows) && rows.every(row => row.script_name), 'Cannot verify whether enrollment is already published.')
+    check(Array.isArray(rows) && rows.every(row => row.script_name), 'Could not check whether the enrollment Worker is published.')
     return rows.some(row => row.script_name === 'homelab-enroll')
   }
 
@@ -105,7 +106,7 @@ export class Cloudflare implements Issuer {
     }
     const group = (name: string) => {
       const ids = new Set(this.groups.filter(g => g.name === name || g.name === name.replace(/ Write$/, ' Edit')).map(g => g.id))
-      check(ids.size === 1, 'The current Cloudflare profile needs the ' + name + ' permission.')
+      check(ids.size === 1, 'Your Cloudflare profile needs the ' + name + ' permission.')
       return { id: [...ids][0] }
     }
     return rules[slot].map(([resource, names]) => ({
@@ -126,11 +127,11 @@ export class Cloudflare implements Issuer {
     const result = cf(this.io, ['accounts', 'tokens', 'create', '--name', name, '--policies', JSON.stringify(rules)], this.account)
     const id = result.id
     check(identifier.test(id) && result.name === name && result.status === 'active' && result.value.length > 20,
-      'Cloudflare did not return an active credential.')
+      'Cloudflare did not return an active token.')
     const details = cf(this.io, ['accounts', 'tokens', 'get', id], this.account)
     const normalized = (policies: Data[]) => stable(policies.map(p =>
       stable([p.effect, p.resources, p.permission_groups.map((g: Data) => g.id).sort()])).sort())
-    check(details.name === name && normalized(details.policies) === normalized(rules), 'Unexpected Cloudflare credential scope.')
+    check(details.name === name && normalized(details.policies) === normalized(rules), 'Cloudflare returned an unexpected token scope.')
     const values: Strings = slot === 'state' ? { 'access-key-id': id, 'secret-access-key': sha256(result.value) } :
       { [slots[slot][1][0]]: result.value }
     return { id, values }
@@ -144,7 +145,7 @@ export class Cloudflare implements Issuer {
   async apply(journal: Journal, env: Environment, rotate = false) {
     for (const bucket of this.missing) {
       const result = cf(this.io, ['r2', 'buckets', 'create', '--name', bucket], this.account)
-      check(result.name === bucket, 'R2 bucket creation unconfirmed.')
+      check(result.name === bucket, 'Cloudflare did not confirm creating R2 bucket ' + bucket + '.')
     }
     await issue(journal, this, Object.entries(slots).map(([slot, [title, keys]]) => [slot, title, keys]), rotate)
     env.setVariable('CLOUDFLARE_ACCOUNT_ID', this.account)

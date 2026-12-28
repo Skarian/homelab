@@ -4,8 +4,7 @@ import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSyn
 import { request as https } from 'node:https'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { createInterface } from 'node:readline'
-import { Writable } from 'node:stream'
+import { createUI } from './ui.mts'
 
 // Only controlled diagnostics may be shown. A tool error, command line or
 // provider body can include the very secret we were trying to save.
@@ -15,7 +14,7 @@ export interface Guidance {
   retry: string
 }
 export function instructions({ resolution, effect, retry }: Guidance) {
-  return [`  Resolution  ${resolution}`, `  Effect      ${effect}`, `  Retry       ${retry}`].join('\n')
+  return [resolution, effect, 'Run next  ' + retry].filter(Boolean).map(line => '  ' + line).join('\n')
 }
 
 export class Stop extends Error {
@@ -40,7 +39,7 @@ export function usage(ok: unknown, reason: string): asserts ok {
 // Provider-specific JSON is validated at the point where it is used.
 export type Data = Record<string, any>
 export type Strings = Record<string, string>
-export function decode(raw: string, message = 'Unexpected provider response.'): any {
+export function decode(raw: string, message = 'Could not read the service response.'): any {
   try { return JSON.parse(raw) } catch { throw new Stop(message) }
 }
 export const hex = (bytes: number) => randomBytes(bytes).toString('hex')
@@ -48,22 +47,83 @@ export const sha256 = (value: string | Buffer) => createHash('sha256').update(va
 export const repoPattern = /^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[\w.-]+$/
 export const domainPattern = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/
 export const isId = (id: unknown) => Number.isSafeInteger(id) && Number(id) > 0
-export const safe = (value: string) => value.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, '')
+// Strip full ANSI escape sequences and remaining C0/C1 control characters
+// from untrusted text (provider fields, filenames, host/VM names, etc.).
+export const safe = (value: string) => value.replace(
+  /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|[\x00-\x09\x0b-\x1f\x7f-\x9f]/g,
+  '',
+)
+
+// Strip any dangerous escapes or control bytes while preserving only
+// trusted SGR color/style sequences (\x1b[<digits;>m) produced by our UI.
+export const safeStyled = (value: string) => value.replace(
+  /\x1b\[[0-9;]*m|\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|[\x00-\x09\x0b-\x1f\x7f-\x9f]/g,
+  m => /^\x1b\[[0-9;]*m$/.test(m) ? m : '',
+)
 
 export const install: Strings = {
-  op: 'Locate 1Password CLI (op) on PATH or install it with desktop integration.',
-  gh: 'Locate GitHub CLI (gh) on PATH or install it.',
-  cf: 'Locate Cloudflare CLI (cf) on PATH or install it with npm install -g cf.',
-  tailscale: 'Locate the Tailscale CLI on PATH or install it.',
-  rclone: 'Install rclone for Drive consent or reauthorization (rclone.org/downloads).',
-  git: 'Install Git. Run from a trusted lab clone with a github.com origin.',
-  ssh: 'Install OpenSSH and configure a trusted SSH alias for this guest.',
-  'ssh-keygen': 'Install OpenSSH to verify the LAN recovery public key.',
-  openssl: 'Install OpenSSL to import the staging TLS certificate.',
-  lego: 'Install lego 4 or 5 for certificate issuance, or select an existing PEM pair.',
-  aws: 'AWS CLI unavailable.',
-  npm: 'Install Node.js with npm and ensure npm is on PATH.',
+  op: 'Install 1Password CLI (op) with desktop integration or add it to your PATH.',
+  gh: 'Install GitHub CLI (gh) or add it to your PATH.',
+  cf: 'Install Cloudflare CLI with npm install -g cf or add it to your PATH.',
+  tailscale: 'Install the Tailscale CLI or add it to your PATH.',
+  rclone: 'Install rclone from rclone.org/downloads to connect Google Drive.',
+  git: 'Install Git and run from your lab repo with a github.com origin.',
+  ssh: 'Install OpenSSH and add a trusted SSH config alias for this VM.',
+  'ssh-keygen': 'Install OpenSSH so setup can check your recovery SSH public key.',
+  openssl: 'Install OpenSSL to validate staging HTTPS certificates.',
+  lego: 'Install lego 4 or 5 for automatic staging HTTPS certificates, or import a PEM certificate pair.',
+  aws: 'AWS CLI is unavailable.',
+  npm: 'Install Node.js with npm and add npm to your PATH.',
 }
+
+export interface Choice<T extends string = string> {
+  value: T
+  label: string
+  hint?: string
+}
+export interface AskOptions {
+  hidden?: boolean
+  placeholder?: string
+  defaultValue?: string
+  validate?: (value: string) => string | undefined
+}
+export interface ConfirmOptions {
+  allowYes?: boolean
+  active?: string
+  inactive?: string
+  cancelMessage?: string
+}
+export interface SpinnerHandle {
+  update(message: string): void
+  done(message?: string): void
+  fail(message?: string): void
+  clear(): void
+}
+export interface ProgressHandle {
+  advance(step: number, message?: string): void
+  done(message?: string): void
+  fail(message?: string): void
+}
+export interface UIAdapter {
+  intro(title: string): void
+  outro(message: string): void
+  note(body: string, title?: string): void
+  step(message: string): void
+  info(message: string): void
+  success(message: string): void
+  warn(message: string): void
+  error(message: string): void
+  text(message: string, opts?: AskOptions): Promise<string | symbol>
+  password(message: string, opts?: AskOptions): Promise<string | symbol>
+  confirm(message: string, opts?: { active?: string, inactive?: string }): Promise<boolean | symbol>
+  select<T extends string>(message: string, options: Choice<T>[], initialValue?: T): Promise<T | symbol>
+  isCancel(value: unknown): boolean
+  spinner(message: string, timer?: boolean): SpinnerHandle
+  progress(max: number, message: string): ProgressHandle
+}
+
+const noopSpinner: SpinnerHandle = { update() {}, done() {}, fail() {}, clear() {} }
+const noopProgress: ProgressHandle = { advance() {}, done() {}, fail() {} }
 
 export function executable(tool: string, inaccessible?: () => void): string[] | undefined {
   const win = process.platform === 'win32'
@@ -151,7 +211,7 @@ export function localFile(path: string, max = 131072): string {
 
 export function readDomain(root: string) {
   const path = join(root, 'config/domain')
-  check(localFile(path, 1024) === path, 'Restore the regular config/domain file from Git.')
+  check(localFile(path, 1024) === path, 'Restore config/domain from Git so it is a regular file.')
   return readFileSync(path, 'utf8')
 }
 
@@ -161,9 +221,64 @@ export class IO {
   json = false
   nonInteractive = false
   yes = false
+  cancelHint?: string
 
   log(message: string) {
-    if (!this.json) process.stderr.write(safe(message) + '\n')
+    if (!this.json) process.stderr.write(safeStyled(message) + '\n')
+  }
+
+  private get tty() {
+    return this.interactive && !!process.stderr.isTTY
+  }
+
+  private ui(): UIAdapter {
+    return createUI()
+  }
+
+  intro(title: string) {
+    if (this.json) return
+    if (this.tty) this.ui().intro(safe(title))
+    else this.log(safe(title))
+  }
+
+  outro(message: string) {
+    if (this.json) return
+    if (this.tty) this.ui().outro(safe(message))
+    else this.log(safe(message))
+  }
+
+  note(body: string, title?: string) {
+    if (this.json) return
+    if (this.tty) this.ui().note(safeStyled(body), title ? safe(title) : undefined)
+    else this.log((title ? safe(title) + '\n' : '') + safeStyled(body))
+  }
+
+  step(message: string) {
+    if (this.json) return
+    if (this.tty) this.ui().step(safeStyled(message))
+    else this.log(safeStyled(message))
+  }
+
+  success(message: string) {
+    if (this.json) return
+    if (this.tty) this.ui().success(safeStyled(message))
+    else this.log(safeStyled(message))
+  }
+
+  warn(message: string) {
+    if (this.json) return
+    if (this.tty) this.ui().warn(safeStyled(message))
+    else this.log(safeStyled(message))
+  }
+
+  spin(message: string, timer = false): SpinnerHandle {
+    if (!this.tty) return noopSpinner
+    return this.ui().spinner(safe(message), timer)
+  }
+
+  progress(max: number, message: string): ProgressHandle {
+    if (!this.tty) return noopProgress
+    return this.ui().progress(max, safe(message))
   }
 
   run(tool: string, args: string[], options: RunOptions = {}): string {
@@ -244,33 +359,38 @@ export class IO {
     return !this.json && !this.nonInteractive && !!process.stdin.isTTY && !!process.stderr.isTTY
   }
 
-  async ask(message: string, hidden = false): Promise<string> {
-    if (!this.interactive) throw new Stop('Continue in a private interactive terminal. ' + message, 'input_required', 3)
-    const sink = new Writable({ write(_data, _encoding, done) { done() } })
-    const rl = createInterface({ input: process.stdin, output: hidden ? sink : process.stderr,
-      terminal: true, historySize: 0 })
-    try {
-      if (hidden) process.stderr.write(safe(message) + ' ')
-      return await new Promise((resolve, reject) => {
-        const stop = () => reject(new Stop('Stopped. Run the same command to resume.', 'cancelled', 130))
-        rl.once('SIGINT', stop)
-        rl.once('close', stop)
-        rl.question(hidden ? '' : safe(message) + ' ', answer => resolve(answer.trim()))
-      })
-    } finally {
-      rl.close()
-      if (hidden) process.stderr.write('\n')
-    }
+  async ask(message: string, hiddenOrOpts: boolean | AskOptions = false): Promise<string> {
+    const opts: AskOptions = typeof hiddenOrOpts === 'boolean' ? { hidden: hiddenOrOpts } : hiddenOrOpts
+    if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
+    const ui = this.ui()
+    const answer = opts.hidden ? await ui.password(safe(message), opts) : await ui.text(safe(message), opts)
+    if (ui.isCancel(answer)) throw new Stop(this.cancelHint ?? 'Cancelled. No changes were made.', 'cancelled', 130)
+    return String(answer ?? '').trim()
   }
 
-  async confirm(message: string, allowYes = false) {
-    if (allowYes && this.yes) return
-    const answer = await this.ask(message + ' Type yes to continue.')
-    if (answer !== 'yes') throw new Stop('Stopped. No further changes made.', 'cancelled', 130)
+  async confirm(message: string, allowYesOrOpts: boolean | ConfirmOptions = false) {
+    const opts: ConfirmOptions = typeof allowYesOrOpts === 'boolean' ? { allowYes: allowYesOrOpts } : allowYesOrOpts
+    if (opts.allowYes && this.yes) return
+    if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
+    const ui = this.ui()
+    const ok = await ui.confirm(safe(message), { active: opts.active ? safe(opts.active) : undefined, inactive: opts.inactive ? safe(opts.inactive) : undefined })
+    if (ui.isCancel(ok) || ok !== true)
+      throw new Stop(opts.cancelMessage ?? this.cancelHint ?? 'Cancelled. No changes were made.', 'cancelled', 130)
   }
 
-  guide(url: string, message: string) {
-    this.log(message + '\n  ' + url)
+  async choose<T extends string>(message: string, choices: Choice<T>[], initialValue?: T): Promise<T> {
+    if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
+    const ui = this.ui()
+    const clean = choices.map(c => ({ value: c.value, label: safe(c.label), ...(c.hint ? { hint: safe(c.hint) } : {}) }))
+    const selected = await ui.select<T>(safe(message), clean, initialValue)
+    if (ui.isCancel(selected)) throw new Stop(this.cancelHint ?? 'Cancelled. No changes were made.', 'cancelled', 130)
+    return selected as T
+  }
+
+  guide(url: string, message: string, title?: string) {
+    const body = safeStyled(message) + '\n\n' + safe(url)
+    if (this.tty) this.ui().note(body, title ? safe(title) : undefined)
+    else this.log(safeStyled(message) + '\n  ' + safe(url))
     if (!this.interactive) return
     const [cmd, ...args] = process.platform === 'win32' ? ['rundll32.exe', 'url.dll,FileProtocolHandler']
       : [process.platform === 'darwin' ? 'open' : 'xdg-open']
@@ -280,19 +400,19 @@ export class IO {
   }
 
   async file(message: string, pattern?: RegExp, privateFile = false) {
-    const value = (await this.ask(message)).replace(/^["']|["']$/g, '')
-    if (!value) throw new Stop('Stopped. Run the same command when the file is ready.', 'cancelled', 130)
+    const value = (await this.ask(message, { placeholder: 'Path to file' })).replace(/^["']|["']$/g, '')
+    if (!value) throw new Stop(this.cancelHint ?? 'Cancelled. Run the same command when the file is ready.', 'cancelled', 130)
     let path: string
     try { path = localFile(value) }
     catch (error) {
       if (error instanceof Stop) throw error
-      throw new Stop('Cannot open the selected file. Check its path and permissions, then run the same command to resume.')
+      throw new Stop('Could not open that file. Check its path and permissions, then run the same command to resume.')
     }
     if (privateFile) {
       const rel = relative(this.cwd, path)
-      check(isAbsolute(rel) || rel.startsWith('..' + sep), 'Move private material outside the checkout first.')
+      check(isAbsolute(rel) || rel.startsWith('..' + sep), 'Keep private files outside your Git repository first.')
     }
-    check(!pattern || pattern.test(path), 'Unexpected file type. Check the selected file.')
+    check(!pattern || pattern.test(path), 'That file has the wrong extension. Choose the matching file.')
     return path
   }
 }

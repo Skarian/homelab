@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { versions } from './commands.mts'
 import { check, childEnv, decode, IO, sha256, Stop, type Data } from './io.mts'
-import type { Result } from './output.mts'
+import { bytes, type Result } from './output.mts'
 
 // A lab fork controls its own infrastructure. It is never the update channel
 // of a CLI installed from the upstream project.
@@ -86,9 +86,9 @@ function probe(prefix: string, version: string, cwd: string) {
   check(result.status === 0 && decode(result.stdout, message).data?.version === version, message)
 }
 
-export function installRelease(io: IO, release: Release, bytes: Buffer) {
-  check(bytes.length === release.size && 'sha256:' + sha256(bytes) === release.digest,
-    'Release digest mismatch. Your installation is unchanged.')
+export function installRelease(io: IO, release: Release, bytesData: Buffer) {
+  check(bytesData.length === release.size && 'sha256:' + sha256(bytesData) === release.digest,
+    'Release digest mismatch. Your current installation was not changed.')
   const prefix = resolve(root, process.platform === 'win32' ? '../../..' : '../../../..')
   check(existsSync(installed(prefix)) && realpathSync(installed(prefix)) === realpathSync(root) &&
     resolve(root) === installed(prefix), 'Updates require a global installation. Install the GitHub bundle with npm install -g first.')
@@ -99,36 +99,45 @@ export function installRelease(io: IO, release: Release, bytes: Buffer) {
   const stage = join(dir, 'stage')
   let locked = false, retain = false
   const npm = (args: string[]) => io.run('npm', [...args, '--offline', '--ignore-scripts', '--no-audit', '--no-fund'],
-    { cwd: dir, reason: 'npm could not install the CLI. Check your global prefix and user permissions.' })
+    { cwd: dir, reason: 'npm could not install the CLI. Check your global prefix and folder permissions.' })
   const install = (file: string, to: string) => npm(['install', '--global', '--prefix', to, file])
+  const spin = io.spin(`Testing homelab ${release.latest} in a temporary folder...`)
   try {
     try {
       writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 })
       locked = true
-    } catch { throw new Stop('The install prefix is locked or not writable. Check permissions and other updates.') }
-    writeFileSync(next, bytes, { flag: 'wx', mode: 0o600 })
+    } catch { throw new Stop('Another update is running or the global folder is not writable. Check permissions and .homelab-update.lock.') }
+    writeFileSync(next, bytesData, { flag: 'wx', mode: 0o600 })
     install(next, stage)
     probe(stage, release.latest, dir)
     // Pack the exact working copy before replacing it. Keep npm in charge
     // of its platform-specific shims and permissions, including on Windows.
+    spin.update(`Backing up homelab ${release.current} and installing ${release.latest}...`)
     probe(prefix, release.current, dir)
     const prior = decode(npm(['pack', root, '--json']))[0]
     check(prior.version === release.current && prior.name === versions.name && /^[\w.-]+\.tgz$/.test(prior.filename),
-      'Cannot save the installed version for rollback.')
+      'Could not back up the current CLI version for rollback.')
     const backup = join(dir, prior.filename)
     try {
       install(next, prefix)
       probe(prefix, release.latest, dir)
+      spin.done(`Installed homelab ${release.latest}`)
     } catch {
+      spin.update(`Update failed. Restoring homelab ${release.current}...`)
       try {
         install(backup, prefix)
         probe(prefix, release.current, dir)
+        spin.fail(`Update failed. Restored homelab ${release.current}`)
       } catch {
         retain = true
-        throw new Stop('Update and rollback failed. Reinstall the saved package from ' + backup, 'rollback_failed')
+        spin.fail('Update and rollback failed')
+        throw new Stop('Update and automatic rollback failed. Reinstall the saved package with npm install -g ' + backup, 'rollback_failed')
       }
-      throw new Stop('Update failed. Restored the previous installation.', 'rolled_back')
+      throw new Stop('Update failed. Restored homelab ' + release.current + '.', 'rolled_back')
     }
+  } catch (err) {
+    if (!(err instanceof Stop && (err.code === 'rolled_back' || err.code === 'rollback_failed'))) spin.fail('Update stopped')
+    throw err
   } finally {
     if (locked) rmSync(lock, { force: true })
     if (!retain) rmSync(dir, { recursive: true, force: true })
@@ -136,21 +145,37 @@ export function installRelease(io: IO, release: Release, bytes: Buffer) {
 }
 
 export async function update(io: IO, checkOnly: boolean): Promise<Result> {
-  const response = await io.request('api.github.com', '/repos/' + source + '/releases/latest', {
-    reason: 'Cannot read the latest public CLI release. Check connectivity and GitHub API limits.',
-  })
+  const checkSpin = io.spin('Checking GitHub for a newer homelab CLI...')
+  let response: Data
+  try {
+    response = await io.request('api.github.com', '/repos/' + source + '/releases/latest', {
+      reason: 'Could not read the latest public CLI release. Check connectivity and GitHub API limits.',
+    })
+    checkSpin.clear()
+  } catch (err) {
+    checkSpin.fail('Could not check for updates')
+    throw err
+  }
   const release = releaseInfo(response, versions.version)
   const { current, latest, available } = release
   if (checkOnly || !available) return {
     data: { current, latest, available, updated: false },
-    text: available ? `homelab ${latest} is available (installed ${current}). Run homelab update.` :
-      `homelab ${current} is up to date.`,
+    text: available
+      ? `homelab ${latest} is available (installed ${current}). Run homelab update to install it.`
+      : `homelab ${current} is up to date.`,
   }
-  io.log(`Checking homelab ${latest} before replacing ${current}…`)
-  let bytes
-  try { bytes = await download(release) }
-  catch { throw new Stop('Could not download the GitHub asset securely. Your installation is unchanged.') }
-  installRelease(io, release, bytes)
-  return { data: { current: latest, previous: current, latest, available: false, updated: true },
-    text: `Updated homelab from ${current} to ${latest}.` }
+  const dlSpin = io.spin(`Downloading homelab ${latest} (${bytes(release.size)})...`)
+  let payload: Buffer
+  try {
+    payload = await download(release)
+    dlSpin.done(`Downloaded homelab ${latest}`)
+  } catch {
+    dlSpin.fail('Download failed')
+    throw new Stop('Could not download the GitHub release safely. Your current installation was not changed.')
+  }
+  installRelease(io, release, payload)
+  return {
+    data: { current: latest, previous: current, latest, available: false, updated: true },
+    text: `Updated homelab from ${current} to ${latest}.`,
+  }
 }

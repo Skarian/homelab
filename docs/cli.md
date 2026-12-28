@@ -18,8 +18,11 @@ homelab doctor --tools-only
 ```
 
 On Windows, use `npm.cmd` and `homelab.cmd` if PowerShell blocks npm script
-shims. The commands need no Python, TypeScript compiler or npm registry
-package. npm manages the executable and shell shims.
+shims. The release archive bundles its terminal UI libraries and third-party
+notices into `dist/` with no runtime npm dependencies. Downloading a release
+from GitHub requires network access, while `npm install` of the downloaded
+archive runs offline with `--ignore-scripts` and needs no Python, TypeScript
+compiler or npm registry access. npm manages the executable and shell shims.
 
 `homelab update --check` reads public release metadata. `homelab update` downloads a
 newer stable version from `Skarian/homelab`, checks its size and GitHub
@@ -259,11 +262,17 @@ your shell profile after completion has been enabled.
 
 ## Development and releases
 
-From `cli/`, run `npm ci --ignore-scripts` and `npm run check` for a local
-build and account-free tests. Use `node dist/main.mjs --help` or
-`npm run bundle`. The [release workflow](../.github/workflows/cli.yml)
-runs the install and update tests on Ubuntu, macOS and Windows. A version
+From `cli/`, run `npm ci --ignore-scripts` and `npm run check` to compile
+TypeScript, bundle the terminal UI libraries (`@clack/prompts`, `picocolors`,
+`cli-table3`) into `dist/vendor/ui.mjs` and run the account-free tests.
+Use `node dist/main.mjs --help` or `npm run bundle`.
+The [credential check workflow](../.github/workflows/credentials.yml) installs
+from the committed `cli/package-lock.json` with `npm ci --ignore-scripts`
+before loading any environment secrets.
+The [release workflow](../.github/workflows/cli.yml)
+runs the install and update tests on Ubuntu and Windows. A version
 change in `cli/package.json` merged to upstream `main` publishes the tested
-archive as `homelab-vX.Y.Z`. Keep the lockfile in sync with the manifest.
+archive as `homelab-vX.Y.Z`. Non-version edits to `cli/package.json` do not
+republish an existing tag. Keep the lockfile in sync with the manifest.
 A manual run on upstream `main` can retry publication. Published assets
 are never overwritten. Forks can test changes without publishing a release.
