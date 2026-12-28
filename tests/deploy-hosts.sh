@@ -117,11 +117,19 @@ else echo '{"resource_changes":[]}' > "$HOMELAB_WORKDIR/plan.json"; fi
 echo "$TF_CLI_ARGS_init" >> "$tmp/plans"
 if [[ -n ${barrier:-} ]]; then
   [[ $WORKLOAD_ONLY == 1 ]] || exit 2
+  # Model a child changing the file status flags while its peer starts
+  # Ansible. Both output streams must remain blocking on the second host.
+  if [[ $HOMELAB_NODE == first ]]; then
+    python3 -c 'import os; os.set_blocking(1, False); os.set_blocking(2, False)' || exit 4
+  fi
   touch "$tmp/in-flight-$HOMELAB_NODE"
   until [[ -e $tmp/in-flight-first && -e $tmp/in-flight-second ]]; do
     if (( SECONDS > 12 )); then echo "VM jobs did not overlap" >&2; exit 3; fi
     sleep 0.1
   done
+  if [[ $HOMELAB_NODE == second ]]; then
+    python3 -c 'import os, sys; sys.exit(0 if all(os.get_blocking(fd) for fd in (1, 2)) else "Shared nonblocking output")' || exit 5
+  fi
 fi
 if [[ -f $tmp/terraform/hosts/$HOMELAB_NODE.tf ]]; then
   cmp "$tmp/terraform/hosts/$HOMELAB_NODE.tf" "$TF_DIR/host.tf" || exit 1
@@ -451,7 +459,9 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
     : > plans
     : > verified
     : > dns
-    barrier=1 success=true GITHUB_EVENT_NAME=push bash deploy/hosts.sh
+    # Contain the simulated flag change even if isolation regresses.
+    barrier=1 success=true GITHUB_EVENT_NAME=push bash deploy/hosts.sh > concurrent.log 2>&1 ||
+      { cat concurrent.log >&2; exit 1; }
     test "$(wc -l < plans)" = 2
     test "$(wc -l < verified)" = 2
     test ! -s dns

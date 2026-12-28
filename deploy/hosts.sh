@@ -306,6 +306,9 @@ if (( multiple )) && [[ -s $work/scoped ]] &&
   declare -A jobs
   while read -r name address <&3; do
     mkdir -p "$work/nodes/$name"
+    # SSH may switch inherited output descriptors to nonblocking mode.
+    # Give each host private pipes so its peer can still start Ansible.
+    # Keep the job PID and exit status on the deployment itself.
     (
       set -e
       export HOMELAB_WORKDIR=$work/nodes/$name
@@ -314,7 +317,7 @@ if (( multiple )) && [[ -s $work/scoped ]] &&
       progress "Preparing independent VM changes on $name"
       preflight "$name" "$address"
       deploy_node "$name" "$address"
-    ) 3<&- &
+    ) 3<&- > >(cat) 2> >(cat >&2) &
     jobs[$name]=$!
   done 3< "$work/hosts.tsv"
   while read -r name _ <&3; do
