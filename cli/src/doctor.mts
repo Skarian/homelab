@@ -34,7 +34,19 @@ function compatibility(io: IO, preview: boolean) {
   }
 }
 
-function missingTool(tool: string) {
+export function toolStatus(tool: string, available: typeof executable) {
+  let denied = false
+  const found = available(tool, () => { denied = true })
+  return found ? 'found' : denied ? 'inaccessible' : 'missing'
+}
+
+function missingTool(tool: string, status: string) {
+  if (status === 'inaccessible') return {
+    message: `${tool} is on PATH but inaccessible to this process.`,
+    resolution: `Check ${tool} access in the owner's normal terminal before considering software changes.`,
+    effect: 'The local check uses help and version commands only. No account access.',
+    retry: 'homelab doctor',
+  }
   return {
     message: `${tool} is missing from PATH.`, resolution: install[tool],
     effect: 'Changing PATH or installing software affects this computer. Review the options with the owner first.',
@@ -43,10 +55,14 @@ function missingTool(tool: string) {
 }
 
 export function requireTools(io: IO, available: typeof executable, preview: boolean, tools = required) {
-  const missing = tools.filter(tool => !available(tool)).map(missingTool)
-  if (tools.includes('op') && available('op')) {
-    const issue = compatibility(io, preview)
-    if (issue) missing.push(issue)
+  const missing = []
+  for (const tool of tools) {
+    const status = toolStatus(tool, available)
+    if (status !== 'found') missing.push(missingTool(tool, status))
+    else if (tool === 'op') {
+      const issue = compatibility(io, preview)
+      if (issue) missing.push(issue)
+    }
   }
   if (missing.length) throw new Stop(missing.map(d => d.message).join(' '), 'prerequisite', 4, {
     resolution: missing.map(d => d.resolution).join(' '), effect: missing[0].effect, retry: missing[0].retry,
@@ -70,13 +86,17 @@ const accountChecks = 'Check GitHub and Cloudflare account access, the Tailscale
 export async function doctor(io: IO, args: Data, available = executable): Promise<Result> {
   const diagnostics: (Guidance & { message: string })[] = []
   const tools = [...required, ...Object.keys(optional)].map(tool => {
-    const found = !!available(tool)
+    const lookup = toolStatus(tool, available)
+    const found = lookup === 'found'
     const needed = required.includes(tool)
     const version = found && versions[tool] ? probe(io, tool, versions[tool]).split('\n')[0]
       .match(/\b[vV]?(\d+\.\d+(?:\.\d+)?(?:-[\w.-]+)?)/)?.[1] : undefined
-    const issue = !found && needed ? missingTool(tool) : found && tool === 'op' ? compatibility(io, false) : undefined
+    const issue = found && tool === 'op' ? compatibility(io, false) :
+      !found && needed ? missingTool(tool, lookup) : undefined
     if (issue) diagnostics.push(issue)
-    const status = !found ? needed ? 'missing' : 'optional, absent' : issue ? 'check flags' : tool === 'op' ? 'setup flags found' : 'found'
+    let status: string = lookup
+    if (!found && !needed) status = lookup === 'missing' ? 'optional, absent' : 'optional, inaccessible'
+    if (found && tool === 'op') status = issue ? 'check flags' : 'setup flags found'
     return { tool, purpose: optional[tool] ?? 'setup', required: needed, available: found, version, status }
   })
   let repo, domain

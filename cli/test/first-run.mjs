@@ -1,0 +1,54 @@
+// Explicit CI smoke test. The regular suite never needs provider software.
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { join } from 'node:path'
+import { mkdirSync } from 'node:fs'
+import { doctor } from '../dist/doctor.mjs'
+import { executable, IO } from '../dist/io.mjs'
+import { verifyKey } from '../dist/setup/access.mjs'
+import { Providers } from './providers.mjs'
+
+test('real op with a clean profile stops doctor and preview without a vault request', async t => {
+  const lab = new Providers(t)
+  const dir = join(lab.cwd, 'empty profile')
+  mkdirSync(dir, { mode: 0o700 })
+  const env = {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dir, USERPROFILE: dir,
+    LOCALAPPDATA: dir, APPDATA: dir, XDG_CONFIG_HOME: dir, OP_CONFIG_DIR: dir,
+    OP_BIOMETRIC_UNLOCK_ENABLED: 'false', OP_CACHE: 'false', NO_COLOR: '1',
+  }
+  const real = new IO()
+  real.cwd = dir
+  const op = (args, opts) => real.run('op', args, { ...opts, env, isolated: true })
+  if (process.env.TEST_OP_VERSION) assert.equal(op(['--version']), process.env.TEST_OP_VERSION)
+  const reads = []
+  const fake = lab.run.bind(lab)
+  lab.run = (tool, args, opts) => {
+    if (tool !== 'op') return args[0] === '--version' || args[0] === 'version' ? '1.0.0' : fake(tool, args, opts)
+    if (!['--version', '--help'].includes(args.at(-1))) {
+      reads.push(args)
+      assert.deepEqual(args, ['user', 'get', '--me', '--format=json'])
+    }
+    return op(args, opts)
+  }
+  const report = await doctor(lab, { providers: true, 'allow-providers': true },
+    tool => tool === 'op' ? executable(tool) : ['fixture'])
+  assert.equal(report.exit, 4)
+  assert.deepEqual(report.data.providers.filter(p => !p.ok), [{ tool: 'op', ok: false }])
+  assert.match(report.text, /cannot see an account from this terminal/)
+  assert.ok(!report.text.includes(dir))
+  assert.equal(reads.length, 1)
+  await assert.rejects(lab.execute('init', { 'dry-run': true }), /cannot see an account from this terminal/)
+  assert.equal(reads.length, 2)
+  assert.deepEqual(lab.writes, [])
+})
+
+test('real OpenSSH accepts the setup stdin format and rejects a malformed public key', () => {
+  const io = new IO()
+  const log = []
+  io.log = line => log.push(line)
+  const blob = Buffer.concat([Buffer.from('0000000b7373682d6564323535313900000020', 'hex'), Buffer.alloc(32, 1)])
+  verifyKey(io, 'ssh-ed25519 ' + blob.toString('base64') + ' test')
+  assert.match(log[0], /^LAN recovery fingerprint SHA256:/)
+  assert.throws(() => verifyKey(io, 'ssh-ed25519 AAAA test'), /Invalid LAN recovery public key/)
+})

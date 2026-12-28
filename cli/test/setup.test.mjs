@@ -73,6 +73,34 @@ test('new fork ignores upstream domain, pages through zones and remembers its ow
   await assert.rejects(p.execute(), /Cloudflare disagrees/)
 })
 
+test('Tailscale descriptions fit the API while exact GitHub subjects and existing labels survive', async t => {
+  for (const repo of ['owner/homelab', 'owner/my.home_lab', 'owner/' + 'x'.repeat(90)]) {
+    const p = new Providers(t)
+    p.repo = repo
+    await p.execute()
+    const trusted = Object.values(p.keys).find(k => k.keyType === 'federated')
+    assert.equal(trusted.subject, 'repo:' + repo + ':environment:production')
+    if (repo === 'owner/homelab') assert.equal(trusted.description, 'homelab-production-owner-homelab')
+    const before = p.snapshot()
+    await p.execute()
+    assert.deepEqual(p.snapshot(), before)
+  }
+})
+
+test('an unexpected service list cannot overwrite an existing Tailscale service or publish DNS', async t => {
+  const p = new Providers(t)
+  const request = p.request.bind(p)
+  p.request = async (host, path, opts) => path === '/api/v2/tailnet/-/services'
+    ? { services: [] } : request(host, path, opts)
+  await assert.rejects(p.execute('init', staging), /Cannot verify the Tailscale service list/)
+  assert.deepEqual(p.services, [])
+  assert.deepEqual(p.records, [])
+  p.request = request
+  await p.execute('init', staging)
+  assert.equal(p.services.length, 1)
+  assert.equal(p.records.length, 1)
+})
+
 test('invalid domain, declined consent and local edits stop before writes', async t => {
   const p = new Providers(t)
   writeFileSync(p.path, 'upstream.example\n')

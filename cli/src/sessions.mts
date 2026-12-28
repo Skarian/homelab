@@ -15,6 +15,24 @@ const sessions: Record<string, Guidance> = {
     effect: 'op user get --me checks the current profile only. It may ask you to unlock 1Password. It reads no vaults.', retry },
 }
 
+// Match only known failures. stderr may also contain an email, an account
+// URL or a local path, so never use any part of it in the diagnostic.
+export function opAccessError(stderr: string, code?: string, platform = process.platform) {
+  const problem = (message: string, resolution: string) =>
+    new Stop(message, 'provider', 1, { resolution, retry,
+      effect: 'Ask before changing permissions or retrying. The provider check may prompt once and reads no vaults.' })
+  if (code === 'ETIMEDOUT')
+    return problem('The 1Password check timed out.', 'Check for a pending 1Password approval in the terminal app that ran setup.')
+  if (/No accounts configured for use with 1Password CLI/i.test(stderr)) {
+    const mac = platform === 'darwin' ? ' On macOS 27, check System Settings > Privacy & Security > Files & Folders for the terminal or editor running setup. Look for “Data shared by 1Password” and restart that app after an approved change.' : ''
+    return problem('1Password CLI cannot see an account from this terminal.',
+      'Check the selected account and desktop CLI integration. An open desktop app alone cannot confirm terminal access.' + mac)
+  }
+  if (/LostConnectionToApp|connectionreset/i.test(stderr))
+    return problem('1Password CLI lost its connection to the desktop app.',
+      'Check that the desktop app stays open and unlocked with CLI integration enabled.')
+}
+
 function cloudflareSession(io: IO) {
   const uncertain = new Stop('Could not verify Cloudflare sign-in.', 'provider', 1, {
     resolution: 'Check connectivity and confirm cf is the Cloudflare CLI before proposing a login.',
@@ -30,9 +48,11 @@ function cloudflareSession(io: IO) {
 
 function account(io: IO, tool: string, args: string[], valid: (result: Data) => boolean): Data {
   try {
-    const result = decode(io.run(tool, args, { timeout: 45 }))
+    const result = decode(io.run(tool, args, { timeout: 45, failure: tool === 'op' ? opAccessError : undefined }))
     if (result && valid(result)) return result
-  } catch { /* Never include a provider response or account identifier. */ }
+  } catch (err) {
+    if (err instanceof Stop && err.guidance) throw err
+  }
   throw new Stop('Could not verify ' + tool + ' sign-in.', 'provider', 1, sessions[tool])
 }
 

@@ -14,8 +14,9 @@ Run `homelab doctor` on macOS, Linux or Windows. Outside a checkout use
 `homelab doctor --tools-only`. It checks the tools on PATH and reads local
 version and help output where useful. It never signs in, installs software,
 opens a vault or runs a package manager. A tool shown as found may still
-require a login. Check a missing option on the selected executable before
-proposing any upgrade.
+require a login. If a tool is marked inaccessible, check it in the owner's
+normal terminal. An agent sandbox can see a shortcut and still be unable to
+run its target. Check the selected executable before proposing an upgrade.
 
 If you're unsure about logins, `homelab doctor --providers` asks to check
 GitHub and Cloudflare sessions, local Tailscale connection and 1Password
@@ -30,6 +31,13 @@ with `op user get --me`. The desktop app may ask you to authorize the
 terminal even when the app is open. `op whoami` can report no session
 before that first request. If you decline or miss the prompt, the CLI
 stops. Ask before retrying. Never inspect vaults to diagnose a sign-in.
+
+If CLI integration is already enabled and the CLI sees no accounts on
+macOS 27, [check the terminal app's permissions](https://www.1password.dev/cli/app-integration).
+In System Settings → Privacy & Security → Files & Folders, find the app that
+runs the command. This can be an editor or agent app. Look for “Data shared
+by 1Password”. Ask before changing that permission, then quit and reopen
+the affected app if the owner approves the change.
 
 If you know the accounts are ready, go directly to `homelab init` to
 minimize repeated reads. Add `--staging` to include [interactive staging](staging.md)

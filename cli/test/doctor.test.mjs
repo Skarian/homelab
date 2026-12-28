@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { parse } from '../dist/commands.mjs'
 import { doctor } from '../dist/doctor.mjs'
 import { Stop } from '../dist/io.mjs'
+import { opAccessError } from '../dist/sessions.mjs'
 import { credentials, options } from '../dist/setup/wizard.mjs'
 import { Providers, domain, secret } from './providers.mjs'
 
@@ -64,6 +65,28 @@ test('missing tools or unsupported flags identify the exact fix and stop before 
   assert.deepEqual(p.writes, [])
 })
 
+test('an inaccessible tool is distinct from a missing installation, including on the setup plan', async t => {
+  const p = new Checks(t)
+  const denied = blocked => (tool, inaccessible) => blocked.includes(tool) ? inaccessible() : present()
+  const required = denied(['op'])
+  const report = await p.doctor(accounts, required)
+  assert.equal(report.exit, 4)
+  assert.match(report.text, /op is on PATH but inaccessible/)
+  assert.doesNotMatch(report.text, /install|missing from PATH/i)
+  await assert.rejects(credentials(p, options('init', preview, []), required), /op is on PATH but inaccessible/)
+  assert.deepEqual(p.reads, [])
+  const optional = denied(['rclone', 'lego'])
+  const local = await p.doctor({}, optional)
+  assert.equal(local.exit, 0)
+  assert.equal(local.data.tools.find(t => t.tool === 'rclone').status, 'optional, inaccessible')
+  const result = await credentials(p, options('init', preview, []), optional)
+  assert.match(result.text, /rclone is on PATH but inaccessible/)
+  assert.deepEqual(result.data.prerequisites, ['rclone'])
+  await assert.rejects(credentials(p, options('init', { ...preview, 'dry-run': false }, []), optional),
+    /rclone is on PATH but inaccessible/)
+  assert.deepEqual(p.writes, [])
+})
+
 test('read-only discovery can run without 1Password write features', async t => {
   const p = new Checks(t)
   p.unsupported = 'op service-account create --help'
@@ -120,6 +143,47 @@ test('a desktop account without an existing CLI session works in doctor and the 
   assert.ok(result.data.gaps.length)
   assert.deepEqual(p.reads.filter(c => c.startsWith('op ')), ['op user get --me --format=json', 'op vault list --format=json'])
   assert.deepEqual(p.writes, [])
+})
+
+test('1Password reports terminal access, desktop disconnect and timeout without exposing stderr or retrying', async t => {
+  const message = secret + ' No accounts configured for use with 1Password CLI. ' + secret
+  assert.doesNotMatch(opAccessError(message, undefined, 'win32').guidance.resolution, /macOS/)
+  assert.equal(opAccessError(secret), undefined)
+  for (const [stderr, code, expected] of [
+    [message, undefined, /Files & Folders.*Data shared by 1Password/],
+    ['LostConnectionToApp ' + secret, undefined, /lost its connection/],
+    [secret, 'ETIMEDOUT', /timed out/],
+  ]) {
+    const p = new Checks(t)
+    const run = p.run.bind(p)
+    p.run = (tool, args, opts) => {
+      if (tool !== 'op' || args.at(-1) === '--help') return run(tool, args, opts)
+      p.calls.push([tool, ...args].join(' '))
+      throw opts.failure(stderr, code, 'darwin')
+    }
+    const result = await p.doctor(accounts)
+    assert.equal(result.exit, 4)
+    assert.match(result.text, expected)
+    assert.doesNotMatch(JSON.stringify(result), /NEVER_ECHO/)
+    assert.deepEqual(p.reads.filter(c => c.startsWith('op ')), ['op user get --me --format=json'])
+    assert.deepEqual(p.writes, [])
+  }
+})
+
+test('a partially configured lab reports the same terminal issue on its first approved vault list', async t => {
+  const p = new Checks(t)
+  await p.execute()
+  const before = p.snapshot()
+  const run = p.run.bind(p)
+  p.calls = []
+  p.run = (tool, args, opts) => {
+    if (tool !== 'op' || args.at(-1) === '--help') return run(tool, args, opts)
+    p.calls.push([tool, ...args].join(' '))
+    throw opts.failure('No accounts configured for use with 1Password CLI. ' + secret)
+  }
+  await assert.rejects(p.execute('init', preview), /cannot see an account from this terminal/)
+  assert.deepEqual(p.reads.filter(c => c.startsWith('op ')), ['op vault list --format=json'])
+  assert.deepEqual(p.snapshot(), before)
 })
 
 test('an incomplete identity or a denied prompt stops before vault access without retrying', async t => {

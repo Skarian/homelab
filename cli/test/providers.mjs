@@ -306,13 +306,23 @@ export class Providers extends IO {
       if (path.endsWith('/oauth/token')) return { access_token: secret }
       assert.match(bearer, /^tskey-api-/)
       if (path.endsWith('device/node')) return { nodeId: 'node', name: 'desktop.lab.ts.net' }
-      if (path.includes('vip-services')) {
-        if (method === 'PUT') { this.services.push(data); this.writes.push('service') }
-        if (path.endsWith('/vip-services')) return { vipServices: this.services }
+      if (path === '/api/v2/tailnet/-/services') {
+        assert.equal(method, 'GET')
+        return { vipServices: this.services }
+      }
+      if (path === '/api/v2/tailnet/-/services/svc:backup-staging') {
+        if (method === 'PUT') {
+          assert.deepEqual(data, { name: 'svc:backup-staging', ports: ['tcp:443'] })
+          assert.equal(this.services.length, 0)
+          this.services.push(data)
+          this.writes.push('service')
+        } else assert.equal(method, 'GET')
         return { ...this.services[0], addrs: ['100.64.2.1'] }
       }
       if (path.endsWith('keys?all=true')) return { keys: Object.values(this.keys) }
       if (method === 'POST') {
+        assert.equal(path, '/api/v2/tailnet/-/keys')
+        assert.match(data.description, /^[A-Za-z0-9 -]{1,50}$/)
         this.writes.push('tailscale')
         const key = 'ts' + this.writes.length
         this.keys[key] = { ...data, id: key, audience: 'aud-' + key }

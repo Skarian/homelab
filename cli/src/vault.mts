@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto'
 import { check, decode, hex, IO, type Data, type Strings } from './io.mts'
+import { opAccessError } from './sessions.mts'
 
 export const metadata = 'homelab-setup'
 export const opId = /^[a-z0-9]{26}$/
@@ -10,7 +11,9 @@ export const password = () => Array.from({ length: 48 }, () => alphabet[randomIn
 
 export function op(io: IO, args: string[], data?: unknown, env?: Strings) {
   const reason = '1Password refused the operation. Check account access, vault permissions and CLI limits before retrying.'
-  const raw = io.run('op', [...args, '--format=json'], { data, env, reason })
+  // On an existing lab this may be the first desktop-authorized command.
+  const desktopList = !env && args[0] === 'vault' && args[1] === 'list'
+  const raw = io.run('op', [...args, '--format=json'], { data, env, reason, failure: desktopList ? opAccessError : undefined })
   if (args[0] === 'item' && args[1] === 'get' && args[2] === '-') return batch(raw)
   return decode(raw, reason)
 }

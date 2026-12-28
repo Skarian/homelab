@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { check, decode, domainPattern, executable, hex, IO, readDomain, Stop, usage, type Data } from '../io.mts'
 import { Environment, GitHub } from '../github.mts'
 import { rotationGroups } from '../commands.mts'
-import { requireTools, reviewReads } from '../doctor.mts'
+import { requireTools, reviewReads, toolStatus } from '../doctor.mts'
 import { signIns } from '../sessions.mts'
 import { fields, type Result } from '../output.mts'
 import { dedicated, Journal, metadata, op, stable, Vault } from '../vault.mts'
@@ -186,9 +186,13 @@ function plan(lab: Setup, available: typeof executable) {
   if (groups.has('drive') || !vault.get('backup', 'rclone-config') || !vault.get('vm-backup', 'rclone-config') ||
     (lab.test && !lab.test.get('backup', 'rclone-config'))) needed.push('rclone')
   if (lab.test && (groups.has('certificate') || missing(lab.test, { tls: trial.tls }).length)) needed.push('openssl')
-  const prerequisites = needed.filter(tool => !available(tool))
-  if (prerequisites.length) warnings.push('Needed to apply this plan only  ' + prerequisites.join(', ') +
-    '. Check PATH and ask the owner before installing software.')
+  const prerequisites = needed.filter(tool => {
+    const status = toolStatus(tool, available)
+    if (status === 'inaccessible') warnings.push(tool + ' is on PATH but inaccessible. Check access in the owner’s terminal before applying.')
+    if (status === 'missing') warnings.push('Needed to apply this plan only  ' + tool +
+      '. Check PATH and ask the owner before installing software.')
+    return status !== 'found'
+  })
   if (!github.variables.LAB_DOMAIN) gaps.push('Set GitHub repository variable LAB_DOMAIN to ' + domain)
   if (lab.sync) gaps.push('Update local config/domain to ' + domain + ' without committing or pushing')
   for (const v of lab.vaults) if (!v.id) gaps.push('Create vault ' + v.name)

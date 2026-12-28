@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { check, IO, type Data, type HttpOptions } from '../io.mts'
+import { check, IO, sha256, type Data, type HttpOptions } from '../io.mts'
 import { signIns } from '../sessions.mts'
 import { Environment } from '../github.mts'
 import { Journal, stable } from '../vault.mts'
@@ -105,7 +105,11 @@ export class Tailnet implements Issuer {
     const [client, audience, tag] = federation[env.name]
     const spec = { keyType: 'federated', issuer: 'https://token.actions.githubusercontent.com',
       subject: `repo:${env.github.repo}:environment:${env.name}`, scopes: ['auth_keys'], tags: [tag] }
-    const label = `homelab-${env.name}-${env.github.repo.replace('/', '-')}`
+    // GitHub permits longer names, dots and underscores. Preserve existing
+    // labels when possible, and always bind the actual, unmodified subject.
+    const prefix = `homelab-${env.name}-`
+    const name = prefix + env.github.repo.replace('/', '-')
+    const label = /^[a-zA-Z0-9-]{1,50}$/.test(name) ? name : prefix + sha256(env.github.repo).slice(0, 16)
     let id = env.get(client) || await this.lookup(label)
     if (!id) {
       check(!env.get(audience), 'Missing client ID for an existing Tailscale audience.')

@@ -65,8 +65,9 @@ export const install: Strings = {
   npm: 'Install Node.js with npm and ensure npm is on PATH.',
 }
 
-export function executable(tool: string): string[] | undefined {
+export function executable(tool: string, inaccessible?: () => void): string[] | undefined {
   const win = process.platform === 'win32'
+  let denied = false
   const dirs = (process.env.PATH ?? '').split(delimiter).map(d => d.replace(/^"|"$/g, '')).filter(isAbsolute)
   for (const alias of tool === 'cf' ? ['cloudflare', 'cf'] : [tool]) {
     for (const dir of dirs) {
@@ -79,7 +80,17 @@ export function executable(tool: string): string[] | undefined {
       try {
         accessSync(path, constants.X_OK)
         if (lstatSync(realpathSync(path)).isFile()) return [path]
-      } catch { /* try the next PATH entry */ }
+      } catch (err) {
+        // A sandbox can see a WinGet link but deny access to its target.
+        // An unreadable PATH directory alone is no evidence of an installation.
+        const code = (err as NodeJS.ErrnoException).code
+        if (code === 'EPERM' || code === 'EACCES') {
+          try {
+            const entry = lstatSync(path)
+            if (entry.isSymbolicLink() || entry.isFile()) denied = true
+          } catch { /* keep looking for a usable executable */ }
+        }
+      }
     }
   }
   if (win && tool === 'openssl') {
@@ -89,6 +100,7 @@ export function executable(tool: string): string[] | undefined {
       if (existsSync(path)) return [path]
     }
   }
+  if (denied) inaccessible?.()
 }
 
 export function childEnv(tool: string, extra?: Strings): NodeJS.ProcessEnv {
@@ -108,6 +120,7 @@ export interface RunOptions {
   cwd?: string
   timeout?: number
   reason?: string
+  failure?: (stderr: string, code?: string) => Stop | undefined
   isolated?: boolean
 }
 export interface HttpOptions {
@@ -158,7 +171,11 @@ export class IO {
       windowsHide: true, maxBuffer: 16 * 1024 * 1024, input: body(options.data),
       env: options.isolated ? options.env : childEnv(tool, options.env),
     })
-    check(!result.error && result.status === 0, options.reason ?? install[tool])
+    if (result.error || result.status !== 0) {
+      // A diagnostic may classify a known failure. Never forward command output.
+      throw options.failure?.(result.stderr?.toString('utf8') ?? '', (result.error as NodeJS.ErrnoException | undefined)?.code)
+        ?? new Stop(options.reason ?? install[tool])
+    }
     return result.stdout.toString('utf8').trim()
   }
 

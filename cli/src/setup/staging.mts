@@ -61,8 +61,9 @@ async function service(tenant: Tailnet, env: Environment, zone: string, domain: 
   let address = env.get('STAGING_VIP')
   if (!address || tenant.token) {
     await tenant.authorize(true)
-    const path = 'tailnet/-/vip-services'
-    const services = (await tenant.api(path)).vipServices ?? []
+    const path = 'tailnet/-/services'
+    const services = (await tenant.api(path)).vipServices
+    check(Array.isArray(services), 'Cannot verify the Tailscale service list. Check Services access before retrying.')
     if (!services.some((service: Data) => service.name === name)) {
       check(!address, 'Restore the missing Tailscale service and check its pinned address.')
       await tenant.api(path + '/' + name, 'PUT', { name, ports: ['tcp:443'] })
