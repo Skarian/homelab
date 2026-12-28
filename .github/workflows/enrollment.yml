@@ -108,8 +108,13 @@ jobs:
       - name: Capture installer screens on failure
         if: failure() || cancelled()
         run: |
-          tail -n 20 "$RUNNER_TEMP"/homelab-iso/*/qemu.log || true
+          # Build failures happen before there is a VM to inspect.
+          shopt -s nullglob
+          for log in "$RUNNER_TEMP"/homelab-iso/*/qemu.log; do
+            tail -n 20 "$log" || true
+          done
           for monitor in "$RUNNER_TEMP"/homelab-iso/*/monitor; do
+            [[ -S $monitor ]] || continue
             python3 -c 'import socket, sys, time
           s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
           s.send(f"screendump {sys.argv[1]}.ppm\n".encode()); time.sleep(2)' "$monitor" || true

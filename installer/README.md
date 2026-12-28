@@ -22,12 +22,13 @@ does not grant membership of a lab.
    runs just build and test.
 3. The **distribution** job checks out the installer directory alone.
    It checks the base ISO and package signing key, installs the console
-   fetcher and rebuilds the image using the original boot layout.
-   The Proxmox assistant then adds its small configuration file with
+   fetcher and imports the Proxmox assistant configuration with
    `https://enroll.invalid/answer` as an inert placeholder. There is no
-   per-lab URL file. The job reads back the BIOS and UEFI boot entries,
-   installer configuration, scripts and CA bundle, then checks the
-   2 GiB release limit.
+   per-lab URL file. The ISO targets x86-64 BIOS and UEFI systems and
+   omits the legacy Apple HFS+ boot layout. A Mac can still write it.
+   The job compares the USB EFI partition with the stock EFI image,
+   reads back the boot entries, configuration, scripts and CA bundle,
+   then checks the 2 GiB release limit.
 4. **iso** boots a different image in QEMU with Secure Boot. That image
    has a test certificate and extra serial output. It types addresses,
    cancels, retries and exercises installation and reinstallation.
