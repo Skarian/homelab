@@ -33,8 +33,12 @@ before that first request. If you decline or miss the prompt, the CLI
 stops. Ask before retrying. Never inspect vaults to diagnose a sign-in.
 If the terminal sets `OP_BIOMETRIC_UNLOCK_ENABLED=false`, it disables
 desktop integration for that process even when the app setting is on.
-If repeated authorizations would be disruptive, review the
-[session-only option](#avoid-desktop-unlock-prompts) before running setup.
+
+On macOS, keep setup in a single terminal window or tab. [1Password reuses
+authorization](https://www.1password.dev/cli/app-integration-security) for
+the same account in that session. Locking the app or leaving the CLI idle
+for ten minutes can trigger another prompt. If prompts repeat on consecutive
+calls, decline the request and check the terminal session before retrying.
 
 If CLI integration is already enabled and the CLI sees no accounts on
 macOS 27, [check the terminal app's permissions](https://www.1password.dev/cli/app-integration).
@@ -69,59 +73,6 @@ its own Google Cloud project. You can use one Google account for all of them.
 An [agent](cli.md#set-up-a-lab) can run approved batches for you. Have it
 explain what will happen before you approve, including any browser actions.
 
-## Avoid desktop unlock prompts
-
-With [desktop integration](https://www.1password.dev/cli/app-integration-security),
-1Password normally reuses authorization for the same account in one terminal
-session. Expect the first approval to last until the app locks, the session
-is idle for ten minutes, or twelve hours have elapsed. Changing terminals
-or launching commands from an agent can change which session 1Password sees.
-The CLI cannot count desktop prompts. If they repeat, decline the request.
-Setup stops. Keep the same terminal open for the whole run when possible.
-
-For a run with **desktop unlock disabled**, use `homelab init --no-unlock`
-from a private terminal with an existing [manual 1Password CLI session](https://www.1password.dev/cli/sign-in-manually).
-The flag also works with `doctor --providers`, `credentials status` and
-`credentials rotate`. It [disables desktop integration](https://www.1password.dev/cli/environment-variables)
-only for this command's `op` processes. With no exported session the command
-stops locally before contacting providers. It never starts a sign-in or falls
-back to a desktop prompt. Plan approvals and provider consent still apply.
-
-**Owner only.** 1Password recommends desktop integration for stronger
-isolation. A manual session can be accessible to other processes running
-as you. Keep it out of agent shells, chat, logs, shell profiles and scripts.
-If you already signed in manually in this terminal, skip the sign-in below.
-
-In a new, private terminal with a trusted `op` executable, use the commands
-for your shell. If this computer has only used the desktop app, replace
-`op signin` inside the second command with [`op account add --signin`](https://www.1password.dev/cli/reference/management-commands/account)
-**once**. That registers a local CLI account. Enter the sign-in address,
-email, Secret Key, password and any verification code directly in 1Password's
-prompt. Never run the inner command on its own or share its output.
-
-On macOS with zsh or bash, or on Linux with bash, run
-
-```sh
-export OP_BIOMETRIC_UNLOCK_ENABLED=false
-eval "$(op signin)"
-homelab init --no-unlock
-```
-
-On Windows with PowerShell, run
-
-```powershell
-$env:OP_BIOMETRIC_UNLOCK_ENABLED = 'false'
-Invoke-Expression "$(op signin)"
-homelab init --no-unlock
-```
-
-If you prefer a preview, append `--dry-run`. A manual session expires
-after 30 minutes of inactivity. If you lose the session, sign in again.
-Repeat `init` with the same flags. For a rotation use the [specific retry
-command](#interruption-and-recovery). Check any interrupted service account
-handoff before confirming a retry. Run `op signout` when finished with
-this session and close the temporary terminal to discard its settings.
-
 ## What you need once
 
 Use Node.js 22.18 or later, Git, OpenSSH and the four provider tools below.
@@ -131,7 +82,7 @@ diagnostics that may contain secrets and uses hidden prompts for tokens.
 
 | Tool | Prepare the owner session |
 | --- | --- |
-| [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Use [desktop integration](https://www.1password.dev/cli/app-integration) or a [manual session](#avoid-desktop-unlock-prompts). Doctor checks the user, item and [service account](https://developer.1password.com/docs/cli/reference/management-commands/service-account/) flags. The account needs permission to create vaults and service accounts. |
+| [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Enable [desktop integration](https://www.1password.dev/cli/app-integration). Doctor checks the user, item and [service account](https://developer.1password.com/docs/cli/reference/management-commands/service-account/) flags. The account needs permission to create vaults and service accounts. |
 | [GitHub CLI](https://cli.github.com/manual/gh_auth_login) `gh` | Run `gh auth login --web` as the repository owner. The GitHub `origin` must have `main` as its default branch and contain the enabled Deploy and Credential check workflows. |
 | [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) `cf` | Use `cf auth login` with the active zone, R2 enabled and [account token provisioning](https://developers.cloudflare.com/changelog/post/2026-10-01-account-api-token-provisioning/) plus permission to manage the listed resources. |
 | [Tailscale](https://tailscale.com/docs/reference/tailscale-cli) `tailscale` | Connect to the lab tailnet. Check `tailscale status`. Have an administrator session available for the initial trust setup and future issuer rotations. |
@@ -297,7 +248,7 @@ enrollment and refreshes configured consumers. It skips Terraform apply,
 storage bootstrap, tunnel reconciliation and workload deployment.
 
 If interrupted, run `homelab credentials status` with the same staging
-and `--no-unlock` choices. Use the exact `homelab credentials rotate --resume ID`
+choice. Use the exact `homelab credentials rotate --resume ID`
 command it prints. The saved request resumes its groups, follows an
 already-dispatched run and reuses saved replacements. If the final save
 could not be confirmed, the CLI also prints this command in the error.

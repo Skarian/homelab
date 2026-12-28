@@ -10,7 +10,7 @@ class Interrupted extends Providers {
   writesSeen = 0
   ownerCalls = 0
   serviceCalls = 0
-  pastExpiry = 0
+  pastDenial = 0
   issued = new Map()
 
   checkpoint(writes, jobs) {
@@ -20,19 +20,14 @@ class Interrupted extends Providers {
     throw new Stop('Simulated lost response')
   }
   run(tool, args, opts) {
-    if (this.expired) this.pastExpiry++
+    if (this.denied) this.pastDenial++
     if (tool === 'op' && args.at(-1) !== '--help') {
       assert.ok(!['signin', 'whoami'].includes(args[0]))
-      if (this.strict) {
-        assert.equal(this.noUnlock, true)
-        const env = this.commandEnv('op', { isolated: true, env: { OP_BIOMETRIC_UNLOCK_ENABLED: 'true', ...opts?.env } })
-        assert.equal(env.OP_BIOMETRIC_UNLOCK_ENABLED, 'false')
-      }
       if (opts?.env?.OP_SERVICE_ACCOUNT_TOKEN) this.serviceCalls++
-      else if (++this.ownerCalls === this.expire) {
-        this.expired = true
+      else if (++this.ownerCalls === this.deny) {
+        this.denied = true
         this.lostCheck = this.jobs.some(j => j.conclusion === 'skipped') && !this.item(0, 'github')
-        throw new Stop(opts?.reason ?? 'Manual session expired')
+        throw new Stop(opts?.reason ?? '1Password authorization declined')
       }
     }
     const writes = this.writes.length, jobs = this.jobs.length
@@ -42,23 +37,23 @@ class Interrupted extends Providers {
     return result
   }
   async request(...args) {
-    if (this.expired) this.pastExpiry++
+    if (this.denied) this.pastDenial++
     const writes = this.writes.length, jobs = this.jobs.length
     const result = await super.request(...args)
     this.checkpoint(writes, jobs)
     return result
   }
-  async expireBefore(i, run) {
-    this.expire = i
+  async denyAt(i, run) {
+    this.deny = i
     let failure
     await assert.rejects(run(this), error => {
-      assert.match(error.message, /manual 1Password CLI session|Desktop unlock remains disabled|Check your manual session|Final rotation receipt unconfirmed/)
+      assert.match(error.message, /Could not verify op sign-in|1Password refused the operation|Check permission to create 1Password service accounts|Final rotation receipt unconfirmed/)
       failure = error
       return true
     })
     assert.equal(this.ownerCalls, i)
-    assert.equal(this.pastExpiry, 0, 'continued after expiry at owner call ' + i)
-    this.expired = false
+    assert.equal(this.pastDenial, 0, 'continued after denial at owner call ' + i)
+    this.denied = false
     return failure
   }
   async ask(message, hidden) {
@@ -75,19 +70,18 @@ class Interrupted extends Providers {
 }
 
 for (const mode of ['new', 'partial', 'with staging']) {
-  for (const strict of [false, true]) {
-    const fault = strict ? 'manual session expiry before each owner op call' : 'every setup write'
-    test('resume after ' + fault + ', then run unchanged — ' + mode, { timeout: 120000 }, t => rehearse(t, mode, strict))
+  for (const denyAccess of [false, true]) {
+    const fault = denyAccess ? 'denied authorization at each owner op call' : 'every setup write'
+    test('resume after ' + fault + ', then run unchanged — ' + mode, { timeout: 120000 }, t => rehearse(t, mode, denyAccess))
   }
 }
 
-async function rehearse(t, mode, strict) {
+async function rehearse(t, mode, denyAccess) {
   const staging = mode === 'with staging'
   const reference = new Providers(t)
   const cert = staging && pair(reference.cwd, 'backup.staging.' + domain)
   const fixture = () => {
     const p = new Interrupted(t)
-    p.strict = strict
     if (mode === 'partial') {
       p.op(['vault', 'create', domain])
       p.envs.production = {
@@ -100,19 +94,19 @@ async function rehearse(t, mode, strict) {
       message.includes('full chain') ? cert.chain : cert.key
     return p
   }
-  const run = p => p.execute('init', { staging, 'no-unlock': strict })
+  const run = p => p.execute('init', { staging })
   const complete = fixture()
   await run(complete)
-  const count = strict ? complete.ownerCalls : complete.writesSeen
+  const count = denyAccess ? complete.ownerCalls : complete.writesSeen
   assert.ok(count > 0)
-  if (strict) {
+  if (denyAccess) {
     assert.equal(complete.serviceCalls, staging ? 2 : 1)
     assert.ok(count <= (staging ? 140 : 100), 'Review the owner call budget')
   }
   for (let i = 1; i <= count; i++) {
     const p = fixture()
-    if (strict) {
-      await p.expireBefore(i, run)
+    if (denyAccess) {
+      await p.denyAt(i, run)
     } else {
       p.drop = i
       await assert.rejects(run(p), /Simulated lost response|Dispatch unconfirmed/)
@@ -138,19 +132,17 @@ async function rehearse(t, mode, strict) {
     await run(p)
     assert.deepEqual(p.snapshot(), before)
   }
-  t.diagnostic('Recovered at ' + count + (strict ? ' owner operations' : ' write boundaries'))
+  t.diagnostic('Recovered at ' + count + (denyAccess ? ' owner operations' : ' write boundaries'))
 }
 
-test('renewing the session mid-rotation never leaves duplicate Cloudflare or Tailscale grants', { timeout: 120000 }, async t => {
-  const strict = { 'no-unlock': true }
+test('resuming after denied authorization never leaves duplicate Cloudflare or Tailscale grants', { timeout: 120000 }, async t => {
   const fixture = async () => {
     const p = new Interrupted(t)
-    p.strict = true
-    await p.execute('init', strict)
+    await p.execute()
     p.ownerCalls = 0
     return p
   }
-  const rotate = p => p.rotate(['cloudflare', 'tailscale'], strict)
+  const rotate = p => p.rotate(['cloudflare', 'tailscale'])
   const complete = await fixture()
   await rotate(complete)
   assert.ok(complete.ownerCalls > 0)
@@ -158,7 +150,7 @@ test('renewing the session mid-rotation never leaves duplicate Cloudflare or Tai
   for (let i = 1; i <= complete.ownerCalls; i++) {
     const p = await fixture()
     const oldTokens = Object.keys(p.tokens)
-    const failure = await p.expireBefore(i, rotate)
+    const failure = await p.denyAt(i, rotate)
     if (p.jobs.length < complete.jobs.length) {
       assert.ok(oldTokens.every(id => Object.hasOwn(p.tokens, id)), 'retired a grant before verification')
     }
@@ -167,7 +159,6 @@ test('renewing the session mid-rotation never leaves duplicate Cloudflare or Tai
       finalSave.add(finished)
       const before = p.snapshot()
       const { name, args, parts } = parse(failure.guidance.retry.split(' ').slice(1))
-      assert.equal(args['no-unlock'], true)
       assert.match(args.resume, /^[a-f0-9]{32}$/)
       assert.notEqual(args.resume, (p.state().last ?? p.state().rotation).id)
       const result = await p.execute(name, args, parts)
@@ -176,7 +167,7 @@ test('renewing the session mid-rotation never leaves duplicate Cloudflare or Tai
         assert.deepEqual(p.snapshot(), before)
       }
     } else if (p.state().rotation) {
-      const status = await p.execute('credentials status', strict)
+      const status = await p.execute('credentials status')
       const { name, args, parts } = parse(status.data.resume.split(' ').slice(1))
       assert.match(args.resume, /^[a-f0-9]{32}$/)
       assert.ok(!JSON.stringify(status).includes(p.state().rotation.id))
@@ -191,7 +182,7 @@ test('renewing the session mid-rotation never leaves duplicate Cloudflare or Tai
     assert.equal(p.state().rotation, undefined)
     assert.ok(oldTokens.every(id => !Object.hasOwn(p.tokens, id)))
     for (const k of ['tokens', 'keys', 'access'])
-      assert.equal(Object.keys(p[k]).length, Object.keys(complete[k]).length, k + ' after expiry at ' + i)
+      assert.equal(Object.keys(p[k]).length, Object.keys(complete[k]).length, k + ' after denial at ' + i)
   }
   assert.deepEqual(finalSave, new Set([true, false]))
   t.diagnostic('Recovered at ' + complete.ownerCalls + ' owner operations during rotation')

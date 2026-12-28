@@ -27,7 +27,6 @@ test('real op with a clean profile stops doctor and preview without a vault requ
   const fake = lab.run.bind(lab)
   lab.run = (tool, args, opts) => {
     if (tool !== 'op') return args[0] === '--version' || args[0] === 'version' ? '1.0.0' : fake(tool, args, opts)
-    real.noUnlock = lab.noUnlock
     if (!['--version', '--help'].includes(args.at(-1))) {
       reads.push(args)
       assert.deepEqual(args, ['user', 'get', '--me', '--format=json'])
@@ -43,9 +42,6 @@ test('real op with a clean profile stops doctor and preview without a vault requ
   assert.equal(reads.length, 1)
   await assert.rejects(lab.execute('init', { 'dry-run': true }), /cannot see an account from this terminal/)
   assert.equal(reads.length, 2)
-  await assert.rejects(lab.execute('init', { 'dry-run': true, 'no-unlock': true }), /manual 1Password CLI session/)
-  assert.equal(real.noUnlock, true)
-  assert.equal(reads.length, 3)
   assert.deepEqual(lab.writes, [])
 })
 

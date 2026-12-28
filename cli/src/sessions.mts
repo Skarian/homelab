@@ -3,20 +3,6 @@ import { decode, IO, Stop, type Data, type Guidance } from './io.mts'
 export const githubVersion = '2026-03-10'
 export const githubApi = ['api', '--hostname', 'github.com', '-H', 'X-GitHub-Api-Version: ' + githubVersion]
 export const retry = 'homelab doctor --providers'
-export const sessionRetry = retry + ' --no-unlock'
-
-export const manualSession = {
-  message: 'No manual 1Password CLI session in this terminal. Desktop unlock is disabled for this command.',
-  guidance: {
-    resolution: 'Sign in manually in a private owner terminal. See docs/credentials.md. Never paste a session token into chat or a CLI argument.',
-    effect: 'Stops without switching to the desktop app, signing you in or inspecting vaults.',
-    retry: sessionRetry,
-  },
-}
-
-function signInFailure(io: IO, message: string, guidance: Guidance) {
-  return new Stop(message, 'provider', 1, io.noUnlock ? { ...guidance, retry: sessionRetry } : guidance)
-}
 
 const sessions: Record<string, Guidance> = {
   gh: { resolution: 'Check gh auth status. If signed out, propose gh auth login --hostname github.com.',
@@ -51,7 +37,7 @@ export function opAccessError(stderr: string, code?: string, platform = process.
 }
 
 function cloudflareSession(io: IO) {
-  const uncertain = signInFailure(io, 'Could not verify Cloudflare sign-in.', {
+  const uncertain = new Stop('Could not verify Cloudflare sign-in.', 'provider', 1, {
     resolution: 'Check connectivity and confirm cf is the Cloudflare CLI before proposing a login.',
     effect: 'Checks the active Cloudflare session without opening a browser.', retry,
   })
@@ -59,20 +45,18 @@ function cloudflareSession(io: IO) {
   try { status = decode(io.run('cf', ['auth', 'whoami'], { timeout: 30 })) }
   catch { throw uncertain }
   if (status?.authenticated === false || status?.tokenValid === false)
-    throw signInFailure(io, 'Cloudflare is signed out or the session has expired.', sessions.cf)
+    throw new Stop('Cloudflare is signed out or the session has expired.', 'provider', 1, sessions.cf)
   if (status?.authenticated !== true || status.tokenValid !== true) throw uncertain
 }
 
 function account(io: IO, tool: string, args: string[], valid: (result: Data) => boolean): Data {
   try {
-    const result = decode(io.run(tool, args, { timeout: 45, failure: tool === 'op' && !io.noUnlock ? opAccessError : undefined }))
+    const result = decode(io.run(tool, args, { timeout: 45, failure: tool === 'op' ? opAccessError : undefined }))
     if (result && valid(result)) return result
   } catch (err) {
-    if (err instanceof Stop && err.guidance && !(tool === 'op' && io.noUnlock)) throw err
+    if (err instanceof Stop && err.guidance) throw err
   }
-  if (tool === 'op' && io.noUnlock)
-    throw new Stop('Cannot verify the manual 1Password CLI session. Check for expiry or a connection problem.', 'provider', 1, manualSession.guidance)
-  throw signInFailure(io, 'Could not verify ' + tool + ' sign-in.', sessions[tool])
+  throw new Stop('Could not verify ' + tool + ' sign-in.', 'provider', 1, sessions[tool])
 }
 
 // These perform just the read needed by the wizard. Doctor discards account

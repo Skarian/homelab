@@ -52,12 +52,6 @@ Choose the next command based on what you want to review.
 | `homelab init --dry-run` or `homelab credentials status` | The same two read steps. Stop before applying the plan. |
 | `homelab credentials rotate --dry-run` | Review the read steps and the selected rotation plan. |
 
-Add `--no-unlock` to any command above to require an existing manual
-1Password CLI session. Setup disables desktop authorization for its own
-1Password calls and stops if the session expires. See [how to avoid desktop
-unlock prompts](credentials.md#avoid-desktop-unlock-prompts) for the security
-tradeoff and the owner-only sign-in steps for both operating systems.
-
 If an agent is helping, have it explain the intended batch and its effects
 first. The agent runs the approved commands. You handle the browser consent
 or unlock prompts. It should pause if another permission, installation or

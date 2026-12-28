@@ -1,5 +1,5 @@
 import { domainPattern, executable, install, instructions, IO, readDomain, Stop, type Data, type Guidance } from './io.mts'
-import { manualSession, retry, sessionRetry, signIns } from './sessions.mts'
+import { retry, signIns } from './sessions.mts'
 import { table, type Result } from './output.mts'
 
 const required = ['git', 'op', 'gh', 'cf', 'tailscale', 'ssh-keygen']
@@ -81,10 +81,9 @@ export async function reviewReads(io: IO, scope: 'providers' | 'vaults', effect:
 }
 
 const accountChecks = 'Check GitHub and Cloudflare account access, the Tailscale connection and the current 1Password user. ' +
-  'No vault listings, item reads or settings changes. '
+  '1Password may ask you to unlock and authorize this terminal. No vault listings, item reads or settings changes.'
 
 export async function doctor(io: IO, args: Data, available = executable): Promise<Result> {
-  io.noUnlock = !!args['no-unlock']
   const diagnostics: (Guidance & { message: string })[] = []
   const tools = [...required, ...Object.keys(optional)].map(tool => {
     const lookup = toolStatus(tool, available)
@@ -115,11 +114,8 @@ export async function doctor(io: IO, args: Data, available = executable): Promis
   }
 
   const providers: { tool: string, ok: boolean }[] = []
-  if (io.noUnlock && !io.hasManualSession()) diagnostics.push({ message: manualSession.message, ...manualSession.guidance })
   if (args.providers && !diagnostics.length) {
-    const mode = io.noUnlock ? 'Use only an existing manual 1Password CLI session. Desktop unlock is disabled.' :
-      '1Password may ask you to unlock and authorize this terminal.'
-    await reviewReads(io, 'providers', accountChecks + mode, args['allow-providers'], io.noUnlock ? sessionRetry : retry)
+    await reviewReads(io, 'providers', accountChecks, args['allow-providers'], retry)
     for (const [tool, identity] of Object.entries(signIns)) {
       try {
         identity(io)
@@ -133,11 +129,10 @@ export async function doctor(io: IO, args: Data, available = executable): Promis
   }
   const issues = diagnostics.map(d => d.message)
   const next = issues.length ? 'Review the fixes with the owner before making changes. Do not inspect vaults to diagnose sign-in.' :
-    args.providers ? 'Use homelab init' + (io.noUnlock ? ' --no-unlock' : '') + ' for a guided plan. Review provider settings and vault reads before applying changes.' :
+    args.providers ? 'Use homelab init for a guided plan. Review provider settings and vault reads before applying changes.' :
       args['tools-only'] ? 'Run homelab doctor from the lab checkout.' :
         'Review the next batch with the owner before running it.\n' +
         '  homelab doctor --providers   Check sign-ins only. 1Password may ask to unlock.\n' +
-        '  homelab doctor --providers --no-unlock   Use an existing manual op session without desktop prompts.\n' +
         '  homelab init                 Review provider settings, lab vault reads and changes in one session.'
   const lines = ['Local checks  Node ' + process.version + (repo ? ' · ' + repo + (domain ? ' · ' + domain : '') : ''),
     table(['TOOL', 'NEEDED FOR', 'VERSION', 'STATUS'], tools.map(t => [t.tool, t.purpose, t.version, t.status])),

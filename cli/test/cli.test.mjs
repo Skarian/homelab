@@ -26,23 +26,6 @@ function temporary(t) {
   return dir
 }
 
-test('with no session the CLI refuses even pre-approved reads before looking for tools', t => {
-  const cwd = temporary(t)
-  for (const args of [['init', '--dry-run'], ['credentials', 'status'], ['credentials', 'rotate', '--dry-run']]) {
-    const result = spawnSync(process.execPath, [bin, ...args, '--no-unlock', '--allow-providers', '--allow-vaults', '--json'],
-      { cwd, env: { SystemRoot: process.env.SystemRoot, PATH: '', HOME: cwd, USERPROFILE: cwd,
-        OP_BIOMETRIC_UNLOCK_ENABLED: 'true', OP_SERVICE_ACCOUNT_TOKEN: forbidden },
-      encoding: 'utf8', timeout: 10000 })
-    assert.equal(result.status, 3)
-    assert.equal(result.stderr, '')
-    assert.ok(!result.stdout.includes(forbidden))
-    const { error } = JSON.parse(result.stdout)
-    assert.equal(error.code, 'input_required')
-    assert.match(error.message, /No manual 1Password CLI session/)
-    assert.equal(error.retry, 'homelab doctor --providers --no-unlock')
-  }
-})
-
 test('version, contextual help and JSON work outside any configured lab', () => {
   assert.equal(cli('-V').stdout.trim(), 'homelab ' + versions.version)
   assert.match(cli().stdout, /homelab doctor/)
@@ -159,6 +142,20 @@ test('external tools receive only the intended credentials', () => {
       else process.env[key] = before[key]
     }
   }
+})
+
+test('owner calls keep desktop integration and service checks cannot prompt the owner', t => {
+  const original = process.env
+  t.after(() => { process.env = original })
+  process.env = { OP_BIOMETRIC_UNLOCK_ENABLED: 'true', op_biometric_unlock_enabled: 'true', OP_SESSION_test: forbidden }
+  assert.equal(childEnv('op').OP_BIOMETRIC_UNLOCK_ENABLED, 'true')
+  for (const extra of [{ OP_SERVICE_ACCOUNT_TOKEN: 'scoped' }, { OP_BIOMETRIC_UNLOCK_ENABLED: 'false' }]) {
+    const env = childEnv('op', extra)
+    assert.equal(env.OP_BIOMETRIC_UNLOCK_ENABLED, 'false')
+    assert.equal(env.op_biometric_unlock_enabled, undefined)
+    assert.equal(env.OP_SESSION_test, undefined)
+  }
+  assert.equal(process.env.OP_BIOMETRIC_UNLOCK_ENABLED, 'true')
 })
 
 test('a real clone keeps local edits, Git index and unrelated files intact during domain sync', t => {
