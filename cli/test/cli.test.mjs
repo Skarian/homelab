@@ -144,6 +144,20 @@ test('external tools receive only the intended credentials', () => {
   }
 })
 
+test('owner calls keep desktop integration and service checks cannot prompt the owner', t => {
+  const original = process.env
+  t.after(() => { process.env = original })
+  process.env = { OP_BIOMETRIC_UNLOCK_ENABLED: 'true', op_biometric_unlock_enabled: 'true', OP_SESSION_test: forbidden }
+  assert.equal(childEnv('op').OP_BIOMETRIC_UNLOCK_ENABLED, 'true')
+  for (const extra of [{ OP_SERVICE_ACCOUNT_TOKEN: 'scoped' }, { OP_BIOMETRIC_UNLOCK_ENABLED: 'false' }]) {
+    const env = childEnv('op', extra)
+    assert.equal(env.OP_BIOMETRIC_UNLOCK_ENABLED, 'false')
+    assert.equal(env.op_biometric_unlock_enabled, undefined)
+    assert.equal(env.OP_SESSION_test, undefined)
+  }
+  assert.equal(process.env.OP_BIOMETRIC_UNLOCK_ENABLED, 'true')
+})
+
 test('a real clone keeps local edits, Git index and unrelated files intact during domain sync', t => {
   const io = new IO()
   io.cwd = temporary(t)

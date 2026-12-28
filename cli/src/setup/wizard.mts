@@ -1,21 +1,23 @@
 import { renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { check, decode, domainPattern, executable, hex, IO, readDomain, Stop, usage, type Data } from '../io.mts'
+import { check, decode, domainPattern, executable, hex, IO, readDomain, sha256, Stop, usage, type Data } from '../io.mts'
 import { Environment, GitHub } from '../github.mts'
 import { rotationGroups } from '../commands.mts'
-import { requireTools, reviewReads } from '../doctor.mts'
+import { requireTools, reviewReads, toolStatus } from '../doctor.mts'
 import { signIns } from '../sessions.mts'
 import { fields, type Result } from '../output.mts'
 import { dedicated, Journal, metadata, op, stable, Vault } from '../vault.mts'
 import { chooseDomain, Cloudflare, slots as cfSlots } from './cloudflare.mts'
 import { clientFields, federation, slots as tsSlots, Tailnet, verifyClient } from './tailnet.mts'
-import { email, generate, otp, owner, terms, verifyKey } from './access.mts'
-import { drive } from './drive.mts'
+import { collectOwner, email, generate, otp, terms, verifyKey } from './access.mts'
+import { drive, savedDriveProjects } from './drive.mts'
+import { savedCredential } from './issuance.mts'
 import { staging } from './staging.mts'
 import { production, trial, type Schema } from './proof.mts'
 import { accounts, verifyBinding, workflow } from './rollout.mts'
 
 const legacyStage = 'homelab-staging'
+const rotationId = /^[a-f0-9]{32}$/
 const missing = (v: Vault, schema: Schema) => Object.entries(schema).flatMap(([title, keys]) =>
   keys.filter(key => !v.get(title, key)).map(key => title + '/' + key))
 
@@ -23,12 +25,16 @@ export function options(command: string, args: Data, parts: string[]) {
   const rotating = command === 'credentials rotate'
   usage(!args.all || !parts.length, 'Use --all or explicit credential groups.')
   const groups = args.all ? ['all'] : parts
+  usage(!args.resume || (rotating && rotationId.test(args.resume) && !groups.length),
+    'Use the --resume ID from credentials status without --all or credential groups.')
   usage(groups.every(group => rotationGroups.includes(group) || (groups.length === 1 && ['all', 'routine'].includes(group))),
     'Use routine, --all or named groups. See homelab credentials rotate --help.')
   usage(!args.domain || domainPattern.test(args.domain), 'Check the selected domain.')
   const retry = ['homelab', command, ...parts, ...(args.all ? ['--all'] : []), ...(args.staging ? ['--staging'] : []),
+    ...(args.resume ? ['--resume', args.resume] : []),
     ...(args.domain ? ['--domain', args.domain] : []), ...(args['dry-run'] ? ['--dry-run'] : [])].join(' ')
-  return { command, retry, providers: !!args['allow-providers'], vaults: !!args['allow-vaults'],
+  return { command, retry, resume: args.resume as string | undefined,
+    providers: !!args['allow-providers'], vaults: !!args['allow-vaults'],
     rotating, groups, stage: !!args.staging || groups.some(g => ['staging', 'certificate'].includes(g)),
     requested: args.domain as string | undefined, preview: !!args['dry-run'] || command === 'credentials status' }
 }
@@ -94,7 +100,7 @@ async function inspect(io: IO, opts: Options) {
     `the staging vault pinned for ${domain} or ${stage.secrets.STAGING_VAULT_TOKEN ? legacyStage : domain + '-staging'}`)
   const recoveryId = env.get('RECOVERY_VAULT_ID')
   await reviewReads(io, 'vaults', [
-    `Find missing credentials for ${domain}. 1Password may prompt to unlock.`,
+    `Find missing credentials for ${domain}. 1Password may ask you to authorize this terminal.`,
     '• List accessible vault names and IDs. Check recovery vault identity only.',
     `• List item metadata including archives in ${name}${stageLabel ? ' and ' + stageLabel : ''}. Read only managed lab items, including secrets, into memory.`,
     '• Test stored Tailscale clients for short-lived access tokens and validate the recovery public key.',
@@ -147,7 +153,12 @@ async function inspect(io: IO, opts: Options) {
   const active = github.variables.LAB_ENABLED === 'true'
   const targets: [Environment, Vault, Schema][] = [[env, vault, production]]
   if (stage && test) targets.push([stage, test, trial])
-  const groups = selectGroups(opts, active, journal.state.rotation)
+  if (opts.resume) {
+    const saved = journal.state.rotation ?? journal.state.last
+    check(saved && resumeId(saved) === opts.resume && saved.staging === opts.stage,
+      'No matching rotation. Check credentials status and the staging choice. No changes made.')
+  }
+  const groups = opts.resume && !journal.state.rotation ? new Set<string>() : selectGroups(opts, active, journal.state.rotation)
   const fleet = [...groups].some(g => !['staging', 'certificate'].includes(g))
   return { io, github, env, stage, previous, sync, domain, cf, tenant, vault, recovery, test, vaults,
     journal, identity, active, targets, groups, fleet }
@@ -179,18 +190,42 @@ export function selectGroups(opts: Options, active: boolean, pending?: Data): Se
   return selected
 }
 
+function resumeId(rotation: Data) {
+  // The internal operation ID is also stored in concealed Login fields.
+  // Use a separate public reference for retries. It grants no authority.
+  check(typeof rotation.id === 'string' && rotationId.test(rotation.id), 'Invalid rotation receipt. Check vault history.')
+  return sha256('homelab resume ' + rotation.id).slice(0, 32)
+}
+
+function resumeCommand(rotation: Data) {
+  return 'homelab credentials rotate --resume ' + resumeId(rotation) + (rotation.staging ? ' --staging' : '')
+}
+
 function plan(lab: Setup, available: typeof executable) {
   const { github, env, domain, cf, active, vault, journal, targets, groups, tenant } = lab
   const gaps: string[] = [], warnings: string[] = []
-  const needed: string[] = []
-  if (groups.has('drive') || !vault.get('backup', 'rclone-config') || !vault.get('vm-backup', 'rclone-config') ||
-    (lab.test && !lab.test.get('backup', 'rclone-config'))) needed.push('rclone')
+  const needed: string[] = [], prepare: string[] = []
+  const newClients = targets.reduce((count, [, v, schema]) => count + Object.keys(schema)
+    .filter(title => schema[title].includes('rclone-config') && !v.get(title, 'rclone-config')).length, 0)
+  if (groups.has('drive') || newClients) needed.push('rclone')
   if (lab.test && (groups.has('certificate') || missing(lab.test, { tls: trial.tls }).length)) needed.push('openssl')
-  const prerequisites = needed.filter(tool => !available(tool))
-  if (prerequisites.length) warnings.push('Needed to apply this plan only  ' + prerequisites.join(', ') +
-    '. Check PATH and ask the owner before installing software.')
+  const prerequisites = needed.filter(tool => {
+    const status = toolStatus(tool, available)
+    if (status === 'inaccessible') warnings.push(tool + ' is on PATH but inaccessible. Check access in the owner’s terminal before applying.')
+    if (status === 'missing') warnings.push('Needed to apply this plan only  ' + tool +
+      '. Check PATH and ask the owner before installing software.')
+    return status !== 'found'
+  })
   if (!github.variables.LAB_DOMAIN) gaps.push('Set GitHub repository variable LAB_DOMAIN to ' + domain)
   if (lab.sync) gaps.push('Update local config/domain to ' + domain + ' without committing or pushing')
+  if (!vault.get('recovery', 'public-key'))
+    prepare.push('Have a recovery SSH public key (.pub) ready. Setup checks it before making changes. Keep its private key on your device.')
+  if (!vault.get('github', 'actions-token') || groups.has('github'))
+    prepare.push('Generate a fine-grained GitHub token for this repository when prompted. Setup tests Actions write access with a skipped run.')
+  if (newClients) prepare.push(`Choose ${newClients} Google Desktop client JSON file${newClients === 1 ? '' : 's'} outside Git. Use a separate Google Cloud project per client. One Google account is fine.`)
+  if (needed.includes('openssl')) prepare.push(toolStatus('lego', available) === 'found' ?
+    'Choose automatic staging certificate issuance with lego or import a matching certificate and private key.' :
+    'Have a staging certificate chain and matching private key ready to import, or ask before installing lego for automatic issuance.')
   for (const v of lab.vaults) if (!v.id) gaps.push('Create vault ' + v.name)
   if (cf.missing.length) gaps.push('Create private R2 buckets  ' + cf.missing.join(', '))
   for (const [target, v, schema] of targets) {
@@ -228,9 +263,9 @@ function plan(lab: Setup, available: typeof executable) {
     'Save setup records as needed and run protected GitHub credential checks when verification is due.',
     ...(active && lab.fleet ? ['Run Deploy on main to roll out credentials to the active fleet.'] : []),
   ]
-  const data = { repo: github.repo, domain, tailnet: tenant.suffix, active, gaps, warnings, effects, prerequisites,
+  const data = { repo: github.repo, domain, tailnet: tenant.suffix, active, gaps, warnings, effects, prerequisites, prepare,
     vaults: lab.vaults.map(v => ({ name: v.name, action: v.id ? 'reuse' : 'create' })),
-    rotate: [...groups].sort(), resume: pending ? 'homelab credentials rotate' + (pending.staging ? ' --staging' : '') : null }
+    rotate: [...groups].sort(), resume: pending ? resumeCommand(pending) : null }
   const text = [fields({ Repository: github.repo, Domain: domain, Tailnet: tenant.suffix,
     Vaults: data.vaults.map(v => v.name + ' (' + v.action + ')').join(', '),
     Management: 'https://home.' + domain, Backups: 'https://backup.' + domain, Enrollment: 'https://enroll.' + domain + '/status',
@@ -238,6 +273,7 @@ function plan(lab: Setup, available: typeof executable) {
     ...(data.resume ? ['Interrupted rotation. Resume with ' + data.resume] : []),
     ...(gaps.length ? gaps.map(g => '• ' + g) : ['Required entries present.']),
     ...(groups.size ? ['Rotate  ' + data.rotate.join(', ')] : []), ...warnings,
+    ...(prepare.length ? ['', 'What you’ll need', ...prepare.map(e => '• ' + e)] : []),
     '', 'If approved', ...effects.map(e => '• ' + e)].join('\n')
   return { data, text }
 }
@@ -274,17 +310,23 @@ async function validate(lab: Setup, gaps: string[]) {
   if (groups.size || active) check(cf.published() === active,
     'Production activation and the published enrollment Worker disagree. Reconcile them before rotating.')
   if (active && fleet && !journal.state.rotation) await checkEnrollment(lab)
-  for (const [slot, [title, keys]] of Object.entries(cfSlots))
-    if (groups.has('cloudflare') || !vault.get(title, keys[0])) cf.policies(slot)
-  for (const [title] of Object.values(tsSlots)) {
-    const pair = clientFields.map(key => vault.get(title, key))
-    check(!pair.some(Boolean) || pair.every(Boolean), 'Restore the incomplete Tailscale client in ' + title + '.')
-    if (pair.every(Boolean) && !groups.has('tailscale')) await verifyClient(io, pair[0], pair[1])
+  if (!groups.size || groups.has('drive')) savedDriveProjects(vault, lab.test, lab.stage)
+  for (const [title, label] of [['dashboards', 'owner'], ['dashboards', 'email'], ['monitoring', 'email']]) {
+    const address = vault.get(title, label)
+    check(!address || email.test(address), 'Check the email address in ' + title + '/' + label + ' in the lab vault.')
+  }
+  for (const [slot, [title, keys]] of Object.entries(cfSlots)) {
+    const { existing } = savedCredential(vault, slot, title, keys)
+    if (groups.has('cloudflare') || !existing[0]) cf.policies(slot)
   }
   const key = vault.get('recovery', 'public-key'), seed = vault.get('installer', 'otp')
   if (key) verifyKey(io, key)
   check(!seed || otp.test(seed), 'Check the existing installer OTP in 1Password.')
   check(!env.get('ACME_TERMS') || terms.test(env.get('ACME_TERMS')), 'Check the accepted Let’s Encrypt agreement.')
+  for (const [slot, [title]] of Object.entries(tsSlots)) {
+    const { existing: [client, secret] } = savedCredential(vault, slot, title, clientFields)
+    if (client && !groups.has('tailscale')) await verifyClient(io, client, secret)
+  }
   github.checkWorkflow('deploy')
   github.checkWorkflow('credentials')
 }
@@ -294,6 +336,7 @@ async function reconcile(lab: Setup) {
   const init = !groups.size
   const rotation = init ? undefined : journal.begin([...groups].sort(), !!stage)
   if (init) {
+    const saveOwner = await collectOwner(vault, tenant, env)
     if (sync) checkCheckout(io, previous)
     github.pinDomain(domain)
     if (sync) saveDomain(io, previous, domain)
@@ -302,7 +345,7 @@ async function reconcile(lab: Setup) {
     journal.save()
     env.prepare()
     stage?.prepare()
-    await owner(vault, tenant, env)
+    saveOwner()
   }
   if (init || groups.has('access') || groups.has('github')) await generate(journal, github, rotation)
   if (init || groups.has('cloudflare')) await cf.apply(journal, env, !init)
@@ -336,7 +379,17 @@ async function reconcile(lab: Setup) {
     journal.save()
   }
   await accounts(journal, lab.targets.map(([env]) => env))
-  if (rotation) journal.finish()
+  if (rotation) {
+    try { journal.finish() }
+    catch (error) {
+      if (!(error instanceof Stop)) throw error
+      throw new Stop('Final rotation receipt unconfirmed. Do not start a new rotation.', 'unconfirmed', 1, {
+        resolution: 'Check 1Password access and resume only this rotation.',
+        effect: 'If the final receipt was saved, the retry makes no changes.',
+        retry: resumeCommand(rotation),
+      })
+    }
+  }
 }
 
 export async function credentials(io: IO, opts: Options, available = executable): Promise<Result> {
@@ -348,13 +401,17 @@ export async function credentials(io: IO, opts: Options, available = executable)
     })
   requireTools(io, available, opts.preview)
   const lab = await inspect(io, opts)
+  if (opts.resume && !lab.journal.state.rotation)
+    return { data: { repo: lab.github.repo, domain: lab.domain, rotated: [], alreadyFinished: true },
+      text: 'This rotation already finished. No changes made.' }
   const result = plan(lab, available)
   await validate(lab, result.data.gaps)
   if (opts.preview) return result
   io.log(result.text)
   requireTools(io, available, false, result.data.prerequisites)
   if (lab.groups.size) {
-    await io.confirm('Rotate these credentials and retire old managed tokens after verification?', true)
+    const action = lab.journal.state.rotation ? 'Resume this rotation' : 'Start a new rotation'
+    await io.confirm(action + ' and retire old managed tokens after verification?', true)
     if (!io.interactive && [...lab.groups].some(g => ['tailscale', 'github', 'certificate', 'drive', 'vault'].includes(g)))
       throw new Stop('This rotation needs owner consent. Continue in a private interactive terminal.', 'input_required', 3)
   } else {

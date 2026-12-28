@@ -40,11 +40,17 @@ export async function verifyBinding(journal: Journal, env: Environment, vault: V
   const batch = journal.state.rotation?.id ?? null
   const prior = checks[env.name]
   if (prior?.fingerprint !== fingerprint || (batch && batch !== prior.batch)) {
-    checks[env.name] = { fingerprint, ticket: hex(16), batch }
-    journal.save()
+    checks[env.name] = { fingerprint, ticket: hex(16), batch, attempt: hex(12) }
   }
   const entry = checks[env.name]
-  vault.put(metadata, { 'homelab-check': stable({ ...target, ticket: entry.ticket }, true) })
+  const verification = stable({ ...target, ticket: entry.ticket }, true)
+  // Save the dispatch attempt and the matching receipt before starting a run.
+  // Production keeps both fields on the same Login. Staging is a separate vault.
+  if (vault === journal.vault) journal.save(verification)
+  else {
+    journal.save()
+    vault.put(metadata, { 'homelab-check': verification })
+  }
   await workflow(journal, gh, entry, 'credentials', 'Credential check', { target: env.name, ticket: entry.ticket })
 }
 

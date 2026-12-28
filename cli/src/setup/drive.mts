@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { check, decode, IO, type Strings } from '../io.mts'
+import { check, decode, IO, Stop, type Strings } from '../io.mts'
 import { Environment } from '../github.mts'
 import { Journal, stable, Vault } from '../vault.mts'
 
@@ -24,21 +24,54 @@ export function parseDrive(config: string) {
   }
   check(drive.type === 'drive' && drive.scope === 'drive.file' && clientId.test(drive.client_id) &&
     drive.client_secret && !drive.team_drive, reason)
-  const refresh = decode(drive.token, 'Invalid rclone OAuth data.').refresh_token
+  const refresh = decode(drive.token, 'Invalid rclone OAuth data.')?.refresh_token
   check(typeof refresh === 'string' && refresh, 'The Drive client needs offline consent.')
-  return { ...drive, client: drive.client_id, secret: drive.client_secret, refresh, team: Object.hasOwn(drive, 'team_drive') }
+  return { ...drive, client: drive.client_id, secret: drive.client_secret, refresh,
+    project: clientId.exec(drive.client_id)![1], team: Object.hasOwn(drive, 'team_drive') }
 }
 
-async function authorize(io: IO, label: string, prior?: ReturnType<typeof parseDrive>) {
+// Read only the entries already approved for this setup. Do not refresh a
+// Google token or launch a browser to validate a preview.
+export function savedDriveProjects(lab: Vault, staging?: Vault, env?: Environment) {
+  const entries: [Vault, string][] = [[lab, 'vm-backup'], [lab, 'backup']]
+  if (staging) entries.push([staging, 'backup'])
+  const projects = new Set<string>()
+  for (const [vault, title] of entries) {
+    const config = vault.get(title, field)
+    if (!config) continue
+    let parsed: ReturnType<typeof parseDrive>
+    try { parsed = parseDrive(config) }
+    catch (error) {
+      if (!(error instanceof Stop)) throw error
+      throw new Stop(`Check ${vault.name}/${title}/${field}. ${error.message}`)
+    }
+    const { project, client } = parsed
+    check(!projects.has(project), 'Use separate Google Cloud projects for each backup client.')
+    projects.add(project)
+    if (vault === staging && env) checkStaging(env, client, vault.get(title, 'homelab-account'))
+  }
+  return projects
+}
+
+function checkStaging(env: Environment, client: string, owner?: string) {
+  check(['', client].includes(env.get('STAGING_DRIVE_CLIENT_ID')) &&
+    (!owner || ['', owner].includes(env.get('STAGING_DRIVE_ACCOUNT'))), 'Unexpected staging Drive grant.')
+}
+
+async function authorize(io: IO, label: string, projects: Set<string>, stage?: Environment, prior?: ReturnType<typeof parseDrive>) {
   let client = prior?.client, secret = prior?.secret
   if (!client || !secret) {
     io.guide('https://console.cloud.google.com/auth/clients',
       `Google Drive for ${label}. Select a dedicated Google Cloud project. Enable the Drive API, configure an External audience, add only drive.file and publish to Production. Download a Desktop client JSON outside Git.`)
     const path = await io.file('Path to the downloaded Desktop client JSON', /.+\.json$/, true)
-    const app = decode(readFileSync(path, 'utf8'), 'Choose a Google Desktop client JSON.').installed
-    check(app && clientId.test(app.client_id) && /^[a-zA-Z0-9_.-]{8,}$/.test(app.client_secret), 'Use a Google Desktop client.')
+    const app = decode(readFileSync(path, 'utf8'), 'Choose a Google Desktop client JSON.')?.installed
+    check(typeof app?.client_id === 'string' && clientId.test(app.client_id) &&
+      typeof app.client_secret === 'string' && /^[a-zA-Z0-9_.-]{8,}$/.test(app.client_secret),
+      'Use a Google Desktop client JSON containing both a client ID and a client secret.')
     client = app.client_id as string
     secret = app.client_secret as string
+    check(!projects.has(clientId.exec(client)![1]), 'Use separate Google Cloud projects for each backup client.')
+    if (stage) checkStaging(stage, client)
   }
   io.log(`Authorize ${label} in the browser opened by rclone. Use the intended Google One account.`)
   const dir = mkdtempSync(join(tmpdir(), 'homelab-oauth-'))
@@ -62,8 +95,7 @@ async function authorize(io: IO, label: string, prior?: ReturnType<typeof parseD
 }
 
 async function grant(io: IO, config: string) {
-  const { client, secret, refresh } = parseDrive(config)
-  const project = clientId.exec(client)![1]
+  const { client, secret, refresh, project } = parseDrive(config)
   const result = await io.request('oauth2.googleapis.com', '/token', {
     method: 'POST', headers: form, data: new URLSearchParams({ client_id: client, client_secret: secret,
       grant_type: 'refresh_token', refresh_token: refresh }).toString(),
@@ -99,13 +131,16 @@ async function sentinel(api: Awaited<ReturnType<typeof grant>>['api'], name: str
 }
 
 export async function drive(journal: Journal, staging?: Vault, env?: Environment, operation?: string) {
-  const projects = new Set<string>()
+  // Reserve all saved projects up front. A partial setup may already have a
+  // grant for a later step, even if the very first client is missing.
+  const projects = savedDriveProjects(journal.vault, staging, env)
   async function connect(label: string, vault: Vault, title: string) {
     let config = vault.get(title, field)
+    const stage = vault === staging ? env : undefined
     const changed = !config || (operation && vault.get(title, 'homelab-consent') !== operation)
-    if (changed) config = await authorize(vault.io, label, config ? parseDrive(config) : undefined)
+    if (changed) config = await authorize(vault.io, label, projects, stage, config ? parseDrive(config) : undefined)
     const access = await grant(vault.io, config)
-    check(!projects.has(access.project), 'Use separate Google Cloud projects for each backup client.')
+    if (stage) checkStaging(stage, access.client, access.owner)
     projects.add(access.project)
     const previous = vault.get(title, 'homelab-account')
     check(!previous || previous === access.owner, 'Select the original Google Drive account.')
@@ -117,8 +152,6 @@ export async function drive(journal: Journal, staging?: Vault, env?: Environment
   await connect('disposable installer and backup tests', journal.vault, 'backup')
   if (!staging || !env) return
   const trial = await connect('interactive staging', staging, 'backup')
-  check(['', trial.client].includes(env.get('STAGING_DRIVE_CLIENT_ID')) &&
-    ['', trial.owner].includes(env.get('STAGING_DRIVE_ACCOUNT')), 'Unexpected staging Drive grant.')
   const marker = await sentinel(production.api, 'homelab-sentinel-' + journal.vault.id, !journal.state.sentinel)
   const actual = await production.api('files/' + marker + '?fields=id,trashed')
   check(actual.id === marker && actual.trashed === false &&

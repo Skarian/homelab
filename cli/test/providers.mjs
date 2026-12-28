@@ -96,6 +96,7 @@ export class Providers extends IO {
     const { data, env } = opts
     assert.doesNotMatch(args.join(' '), /NEVER_ECHO|otpauth:|ops_|tskey-api-|github_pat_/)
     if (tool === 'op' && args.at(-1) === '--help') return {
+      'user get': '--me',
       'item list': '--include-archive', 'item get': '--reveal', 'item edit': '--reveal', 'item create': '--reveal',
       'service-account create': '--raw --vault',
     }[args.slice(0, 2).join(' ')]
@@ -139,7 +140,12 @@ export class Providers extends IO {
 
   op(args, data, env) {
     const [kind, action, key] = args
-    if (kind === 'whoami') return json({ email: 'me@example.test', account_uuid: secret })
+    // A desktop app account can authorize a read without an existing CLI session.
+    if (kind === 'whoami') throw new Error('account is not signed in')
+    if (kind === 'user') {
+      assert.deepEqual(args, ['user', 'get', '--me', '--format=json'])
+      return json({ id: 'u'.repeat(26), email: 'me@example.test', name: secret })
+    }
     if (kind === 'service-account') {
       const token = 'ops_' + hex(24)
       const names = args.flatMap((v, i) => v === '--vault' ? [args[i + 1]] : [])
@@ -300,13 +306,23 @@ export class Providers extends IO {
       if (path.endsWith('/oauth/token')) return { access_token: secret }
       assert.match(bearer, /^tskey-api-/)
       if (path.endsWith('device/node')) return { nodeId: 'node', name: 'desktop.lab.ts.net' }
-      if (path.includes('vip-services')) {
-        if (method === 'PUT') { this.services.push(data); this.writes.push('service') }
-        if (path.endsWith('/vip-services')) return { vipServices: this.services }
+      if (path === '/api/v2/tailnet/-/services') {
+        assert.equal(method, 'GET')
+        return { vipServices: this.services }
+      }
+      if (path === '/api/v2/tailnet/-/services/svc:backup-staging') {
+        if (method === 'PUT') {
+          assert.deepEqual(data, { name: 'svc:backup-staging', ports: ['tcp:443'] })
+          assert.equal(this.services.length, 0)
+          this.services.push(data)
+          this.writes.push('service')
+        } else assert.equal(method, 'GET')
         return { ...this.services[0], addrs: ['100.64.2.1'] }
       }
       if (path.endsWith('keys?all=true')) return { keys: Object.values(this.keys) }
       if (method === 'POST') {
+        assert.equal(path, '/api/v2/tailnet/-/keys')
+        assert.match(data.description, /^[A-Za-z0-9 -]{1,50}$/)
         this.writes.push('tailscale')
         const key = 'ts' + this.writes.length
         this.keys[key] = { ...data, id: key, audience: 'aud-' + key }

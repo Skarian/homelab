@@ -14,8 +14,9 @@ Run `homelab doctor` on macOS, Linux or Windows. Outside a checkout use
 `homelab doctor --tools-only`. It checks the tools on PATH and reads local
 version and help output where useful. It never signs in, installs software,
 opens a vault or runs a package manager. A tool shown as found may still
-require a login. Check a missing option on the selected executable before
-proposing any upgrade.
+require a login. If a tool is marked inaccessible, check it in the owner's
+normal terminal. An agent sandbox can see a shortcut and still be unable to
+run its target. Check the selected executable before proposing an upgrade.
 
 If you're unsure about logins, `homelab doctor --providers` asks to check
 GitHub and Cloudflare sessions, local Tailscale connection and 1Password
@@ -24,6 +25,27 @@ each check passed, without printing account details, listing vaults or
 reading items. A signed-out Cloudflare session, for example, prompts a
 proposal to run `cf auth login`. That opens a browser and saves a local
 session. Approve that separately, then retry the check.
+
+For 1Password the check requests your [current user profile](https://www.1password.dev/cli/reference/management-commands/user)
+with `op user get --me`. The desktop app may ask you to authorize the
+terminal even when the app is open. `op whoami` can report no session
+before that first request. If you decline or miss the prompt, the CLI
+stops. Ask before retrying. Never inspect vaults to diagnose a sign-in.
+If the terminal sets `OP_BIOMETRIC_UNLOCK_ENABLED=false`, it disables
+desktop integration for that process even when the app setting is on.
+
+On macOS, keep setup in a single terminal window or tab. [1Password reuses
+authorization](https://www.1password.dev/cli/app-integration-security) for
+the same account in that session. Locking the app or leaving the CLI idle
+for ten minutes can trigger another prompt. If prompts repeat on consecutive
+calls, decline the request and check the terminal session before retrying.
+
+If CLI integration is already enabled and the CLI sees no accounts on
+macOS 27, [check the terminal app's permissions](https://www.1password.dev/cli/app-integration).
+In System Settings → Privacy & Security → Files & Folders, find the app that
+runs the command. This can be an editor or agent app. Look for “Data shared
+by 1Password”. Ask before changing that permission, then quit and reopen
+the affected app if the owner approves the change.
 
 If you know the accounts are ready, go directly to `homelab init` to
 minimize repeated reads. Add `--staging` to include [interactive staging](staging.md)
@@ -45,7 +67,9 @@ now or later. The wizard explains each batch before proceeding.
 
 `homelab init --dry-run` and `homelab credentials status` stop after the
 two read steps and the plan. These commands can still ask to unlock
-1Password. They show missing tools needed to apply that specific plan.
+1Password. They show missing tools and what to have ready for that plan,
+including how many Google Desktop client files you need. Each client needs
+its own Google Cloud project. You can use one Google account for all of them.
 An [agent](cli.md#set-up-a-lab) can run approved batches for you. Have it
 explain what will happen before you approve, including any browser actions.
 
@@ -58,7 +82,7 @@ diagnostics that may contain secrets and uses hidden prompts for tokens.
 
 | Tool | Prepare the owner session |
 | --- | --- |
-| [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Enable desktop integration. Doctor checks the actual item and [service account](https://developer.1password.com/docs/cli/reference/management-commands/service-account/) flags. The account needs permission to create vaults and service accounts. |
+| [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Enable [desktop integration](https://www.1password.dev/cli/app-integration). Doctor checks the user, item and [service account](https://developer.1password.com/docs/cli/reference/management-commands/service-account/) flags. The account needs permission to create vaults and service accounts. |
 | [GitHub CLI](https://cli.github.com/manual/gh_auth_login) `gh` | Run `gh auth login --web` as the repository owner. The GitHub `origin` must have `main` as its default branch and contain the enabled Deploy and Credential check workflows. |
 | [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) `cf` | Use `cf auth login` with the active zone, R2 enabled and [account token provisioning](https://developers.cloudflare.com/changelog/post/2026-10-01-account-api-token-provisioning/) plus permission to manage the listed resources. |
 | [Tailscale](https://tailscale.com/docs/reference/tailscale-cli) `tailscale` | Connect to the lab tailnet. Check `tailscale status`. Have an administrator session available for the initial trust setup and future issuer rotations. |
@@ -81,9 +105,11 @@ without the local rclone executable.
    `example.com`, `example.com-recovery` and, with `--staging`,
    `example.com-staging`. The production vault contains `homelab-setup`
    with private progress and verification receipts. Keep it with the lab.
-3. Confirm the dashboard owner, certificate contact, alert recipient and
-   current Let's Encrypt agreement. Choose the LAN recovery **public**
-   key. The matching private key stays with you. Setup generates the
+3. Confirm any missing dashboard owner and contact details, select the LAN
+   recovery **public** key and review the Let's Encrypt agreement. The
+   matching private key stays with you. These prompts and key validation
+   finish before setup changes the checkout or writes to a provider.
+   Setup generates the
    installer OTP, deployment and monitoring passwords, and the optional
    staging password. Never paste a password, key or one-time code into
    a GitHub workflow input or a chat.
@@ -96,7 +122,9 @@ without the local rclone executable.
 5. Rerun the identical setup. An unchanged setup reuses its successful
    verification and performs no writes. It still reads providers. Initial
    vault reads are batched, and the same Node process runs the CLI calls.
-   1Password controls unlock prompts and session expiry.
+   [1Password controls authorization](https://www.1password.dev/cli/app-integration-security).
+   Keep setup in one terminal session. Locking the app or pausing for
+   more than ten minutes can require another approval.
 
 **Setup leaves activation switches, enrollment and USB media unchanged.**
 It does not create VMs. The separate
@@ -219,10 +247,14 @@ existing placements from R2 and uses pinned host access. It republishes
 enrollment and refreshes configured consumers. It skips Terraform apply,
 storage bootstrap, tunnel reconciliation and workload deployment.
 
-If interrupted, run `homelab credentials status` and then
-`homelab credentials rotate` with the same staging choice.
-The saved request resumes its groups, follows an already-dispatched run,
-and reuses saved replacements. A failed setup resumes with `homelab init`.
+If interrupted, run `homelab credentials status` with the same staging
+choice. Use the exact `homelab credentials rotate --resume ID`
+command it prints. The saved request resumes its groups, follows an
+already-dispatched run and reuses saved replacements. If the final save
+could not be confirmed, the CLI also prints this command in the error.
+It makes no changes if that rotation already finished and refuses a
+different request. Without `--resume`, a rotation command can start a new
+rotation if the last one finished. A failed setup resumes with `homelab init`.
 An old managed Cloudflare or Tailscale token is retired only after the
 selected checks and rollout succeed. Legacy grants with no ownership
 receipt and provider accounts requiring a browser get a guided handoff.

@@ -51,12 +51,19 @@ test('install, update --check, bad digest, rollback and upgrade through the actu
   const run = io.run.bind(io)
   io.run = (name, args, options = {}) => run(name, args, { ...options, env: { npm_config_cache: cache } })
   function npm(...args) { return io.run('npm', [...args, '--offline', '--ignore-scripts', '--no-fund', '--no-audit']) }
-  function cli(...args) {
+  function invoke(...args) {
     const result = spawnSync(win ? 'powershell.exe' : 'homelab', win ?
       ['-NoProfile', '-NonInteractive', '-Command', '& homelab.cmd ' + args.join(' ') + ' --json; exit $LASTEXITCODE'] :
       [...args, '--json'], { cwd: tmp, env: { ...childEnv('node'), PATH: bin + delimiter + process.env.PATH }, encoding: 'utf8' })
-    assert.equal(result.status, 0, result.stdout + result.stderr)
-    return JSON.parse(result.stdout).data
+    assert.equal(result.stderr, '')
+    const response = JSON.parse(result.stdout)
+    assert.equal(response.ok, result.status === 0)
+    return { status: result.status, ...response }
+  }
+  function cli(...args) {
+    const response = invoke(...args)
+    assert.equal(response.status, 0)
+    return response.data
   }
   // Pack the actual build. Test a second release in an isolated copy.
   function pack(path) {
@@ -68,6 +75,29 @@ test('install, update --check, bad digest, rollback and upgrade through the actu
   assert.equal(cli('version').version, versions.version)
   assert.ok(cli('health', '--help').commands.some(c => c.name === 'health'))
   assert.equal(cli('backup', 'restore', '302', '--help').name, 'backup restore')
+  // Check the installed command from a fresh checkout, never an owner's lab.
+  // No account access is authorized here, even if all tools are installed.
+  run('git', ['init', '--quiet', '--template=', '--initial-branch=main'])
+  run('git', ['remote', 'add', 'origin', 'https://github.com/example/lab.git'])
+  mkdirSync(join(tmp, 'config'))
+  writeFileSync(join(tmp, 'config/domain'), 'lab.example\n')
+  const local = invoke('doctor')
+  assert.equal(local.data.repo, 'example/lab')
+  assert.equal(local.data.domain, 'lab.example')
+  assert.deepEqual(local.data.providers, [])
+  assert.ok([0, 4].includes(local.status))
+  const preview = invoke('init', '--dry-run')
+  if (local.ok) {
+    assert.equal(preview.status, 3)
+    assert.equal(preview.error.code, 'input_required')
+    assert.match(preview.error.retry, /--allow-providers --json$/)
+    assert.equal(invoke('doctor', '--providers').status, 3)
+  } else {
+    // A read-only preview can still run when just a write flag is absent.
+    assert.ok(['prerequisite', 'input_required'].includes(preview.error.code))
+  }
+  assert.equal(invoke('init').status, 3)
+  assert.equal(readFileSync(join(tmp, 'config/domain'), 'utf8'), 'lab.example\n')
   mkdirSync(packageDir)
   cpSync(join(root, 'dist'), join(packageDir, 'dist'), { recursive: true })
   const next = (Number(versions.version.split('.')[0]) + 1) + '.0.0'

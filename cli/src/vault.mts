@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto'
 import { check, decode, hex, IO, type Data, type Strings } from './io.mts'
+import { opAccessError } from './sessions.mts'
 
 export const metadata = 'homelab-setup'
 export const opId = /^[a-z0-9]{26}$/
@@ -9,8 +10,10 @@ const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
 export const password = () => Array.from({ length: 48 }, () => alphabet[randomInt(alphabet.length)]).join('')
 
 export function op(io: IO, args: string[], data?: unknown, env?: Strings) {
-  const reason = '1Password refused the operation. Check op whoami, vault permissions and CLI limits, then retry.'
-  const raw = io.run('op', [...args, '--format=json'], { data, env, reason })
+  const reason = '1Password refused the operation. Check account access, vault permissions and CLI limits before retrying.'
+  // On an existing lab this may be the first desktop-authorized command.
+  const desktopList = !env && args[0] === 'vault' && args[1] === 'list'
+  const raw = io.run('op', [...args, '--format=json'], { data, env, reason, failure: desktopList ? opAccessError : undefined })
   if (args[0] === 'item' && args[1] === 'get' && args[2] === '-') return batch(raw)
   return decode(raw, reason)
 }
@@ -141,7 +144,8 @@ export class Vault {
     if (this.id) return
     this.id = op(this.io, ['vault', 'create', this.name, '--description', 'Managed by homelab setup']).id
     const matches = op(this.io, ['vault', 'list']).filter((v: Data) => v.name.toLowerCase() === this.name.toLowerCase())
-    check(matches.length === 1 && matches[0].id === this.id && !Object.keys(this.index()).length,
+    check(this.id && opId.test(this.id) && matches.length === 1 && matches[0].id === this.id &&
+      matches[0].name === this.name && (!this.titles.size || !Object.keys(this.index()).length),
       'Check the newly created 1Password vault.')
   }
 
@@ -191,8 +195,8 @@ export class Journal {
     check(stable(this.state.target) === stable(target), 'This vault belongs to a different lab or repository.')
   }
 
-  save() {
-    this.vault.put(metadata, { receipts: stable(this.state) })
+  save(verification?: string) {
+    this.vault.put(metadata, { receipts: stable(this.state), ...(verification && { 'homelab-check': verification }) })
   }
 
   begin(groups: string[], staging: boolean): Data {
