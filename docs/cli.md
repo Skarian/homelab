@@ -15,15 +15,13 @@ npm install --global --ignore-scripts https://github.com/Skarian/homelab/release
 homelab --version
 homelab --help
 homelab doctor --tools-only
-homelab update --check
-homelab update
 ```
 
 On Windows, use `npm.cmd` and `homelab.cmd` if PowerShell blocks npm script
 shims. The commands need no Python, TypeScript compiler or npm registry
 package. npm manages the executable and shell shims.
 
-`update --check` reads public release metadata. `update` downloads a
+`homelab update --check` reads public release metadata. `homelab update` downloads a
 newer stable version from `Skarian/homelab`, checks its size and GitHub
 SHA-256 digest, then installs and tests it under a temporary prefix.
 It saves the installed version for rollback before replacing it and
@@ -40,16 +38,24 @@ your fork, lab, hosts or credentials.
 ## Set up a lab
 
 Follow [guided setup](credentials.md) inside your own trusted checkout.
-The command discovers the GitHub fork from `origin`. `doctor` checks tools
-and the local checkout without opening a vault or contacting providers.
+Start with `homelab doctor`. It checks the local Git origin, `config/domain`,
+tool availability and the 1Password options used by setup. It leaves
+provider sign-ins unchecked. It never runs a package manager. Optional tools
+can stay absent until the corresponding feature is needed.
 
-```sh
-homelab doctor
-homelab init --dry-run
-homelab init
-homelab credentials status
-homelab credentials rotate --dry-run
-```
+Choose the next command based on what you want to review.
+
+| Command | What you approve |
+| --- | --- |
+| `homelab doctor --providers` | Check account sessions only. 1Password may ask to unlock. No vault listing or item access. |
+| `homelab init` | Review provider settings, then lab vault reads, then the proposed changes, all in one session. |
+| `homelab init --dry-run` or `homelab credentials status` | The same two read steps. Stop before applying the plan. |
+| `homelab credentials rotate --dry-run` | Review the read steps and the selected rotation plan. |
+
+If an agent is helping, have it explain the intended batch and its effects
+first. The agent runs the approved commands. You handle the browser consent
+or unlock prompts. It should pause if another permission, installation or
+change becomes necessary.
 
 For a new fork select a listed Cloudflare zone, or pass `--domain example.org`
 to `init`. Add `--staging` to include the optional backup rehearsal. The
@@ -57,6 +63,42 @@ wizard saves its progress in 1Password. Use the same setup or rotation
 command to resume. See [credential groups and approvals](credentials.md#rotate)
 before changing live credentials. Continue with the [first-host checks](first-host.md#before-using-the-usb)
 before preparing a USB.
+
+## USB and enrollment
+
+These commands work in PowerShell and the macOS terminal. Downloading
+the generic installer needs only the CLI and public GitHub access. You
+can do this outside a checkout, for example in your Downloads directory.
+
+| Command | What happens |
+| --- | --- |
+| `homelab usb download --dry-run` | Read public release metadata and show the file path, size and checksum. |
+| `homelab usb download` | Ask before saving `homelab-installer.iso`. Verify its size and SHA-256 from disk. An existing file is checked and never replaced. |
+| `homelab usb verify "my installer.iso"` | Check a named file against the current public installer. Use another filename to keep a previous version. |
+
+If no installer release exists, the CLI stops. The CLI and USB have
+separate releases. A release checksum checks the download against GitHub.
+It cannot establish trust in whoever published it. Follow the
+[media guide](operations.md#usb-image) to flash the selected USB.
+
+From the trusted lab checkout, after the updated Worker is deployed,
+review the following separately from downloading or flashing media.
+
+| Command | What happens |
+| --- | --- |
+| `homelab enrollment status` | Show the trusted HTTPS address, enrollment gate and each host's declared and recorded generation. |
+| `homelab enrollment open --dry-run` | Preview the change, including whether the gate is locked. |
+| `homelab enrollment open` | Confirm the inventory, open the gate or clear a lockout, then read it back. |
+| `homelab enrollment close` | Close the gate and cancel outstanding grants. A machine that already received its install answer can still finish. |
+
+These owner commands ask before checking GitHub settings and before
+reading the private setup receipt and deployment login in 1Password.
+Status uses a derived read-only password. Opening and closing require
+separate confirmation, and repeating the same state leaves it alone.
+After an uncertain result check `homelab enrollment status` before
+trying again. Scoped operations and inventory credentials cannot open
+enrollment. Keep the rotating installer code between you and the
+verified console.
 
 ## Day-to-day use
 
@@ -180,9 +222,17 @@ homelab backup history --json
 
 `--json` writes a single result with `ok`, `command` and `data`, or an
 `error` containing `code` and `message`. A failed health or doctor check
-returns `ok: false` with diagnostic `data`. Both `--json` and `--no-input`
-disable prompts. `--yes` is available only for the actions listed in
-each command's help. Provider consent still requires a person.
+returns `ok: false` with diagnostic `data`. Doctor's `data.diagnostics` and
+guided setup errors can include `resolution`, `effect` and `retry`. Explain
+those to the owner before following a suggestion that needs approval.
+
+`--json` and `--no-input` disable CLI prompts. To preview after the owner
+has approved **both** read steps together, an agent can run
+`homelab init --dry-run --allow-providers --allow-vaults --json`. With only
+provider approval, omit `--allow-vaults`. The command stops before 1Password
+and reports what it would read. These flags apply to one invocation and
+never approve writes. `--yes` for rotation cannot approve reads. The flags
+record the caller's intent and cannot prove who gave consent.
 
 | Exit | Meaning |
 | --- | --- |

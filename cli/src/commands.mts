@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
-import { domainPattern, executable, install, IO, readDomain, Stop, usage, type Data } from './io.mts'
-import { fields, table, type Result } from './output.mts'
+import { Stop, usage, type Data } from './io.mts'
+import { fields, type Result } from './output.mts'
 
 export const versions = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-export const baseTools = ['git', 'op', 'gh', 'cf', 'tailscale', 'ssh-keygen']
 const globalOptions = ['help', 'json', 'no-input']
 const common = ['repo']
 const write = ['repo', 'yes']
-const plan = ['staging', 'domain', 'dry-run']
+const reads = ['allow-providers', 'allow-vaults']
+const plan = ['staging', 'domain', 'dry-run', ...reads]
 const power = ['repo', 'dry-run', 'confirm']
 const options: Record<string, [string, string]> = {
   help: ['', 'Show usage and command options'],
@@ -37,6 +37,9 @@ const options: Record<string, [string, string]> = {
   run: ['ID', 'Select an active staging run'],
   check: ['', 'Report available updates without installing'],
   'tools-only': ['', 'Check programs without looking for a lab checkout'],
+  providers: ['', 'Check signed-in accounts only, with approval. 1Password may unlock.'],
+  'allow-providers': ['', 'Owner approved the indicated provider checks for this invocation'],
+  'allow-vaults': ['', 'Owner approved lab discovery including managed 1Password items for this invocation'],
 }
 
 interface Command {
@@ -48,7 +51,12 @@ interface Command {
 
 export const commands: Command[] = [
   { name: 'init', summary: 'Set up or reconcile the current fork and its vaults', flags: plan },
-  { name: 'doctor', summary: 'Check local tools and checkout without accessing providers', flags: ['tools-only'] },
+  { name: 'doctor', summary: 'Check local tools and checkout. Provider checks are opt-in.', flags: ['tools-only', 'providers', 'allow-providers'] },
+  { name: 'usb download', summary: 'Download and verify the public installer without writing a USB drive', flags: ['dry-run', 'yes'], positional: '[FILE.iso]' },
+  { name: 'usb verify', summary: 'Check an existing ISO against the current public release', flags: [], positional: '[FILE.iso]' },
+  { name: 'enrollment status', summary: 'Show the trusted installer URL, enrollment gate and host generations', flags: [...common, ...reads] },
+  { name: 'enrollment open', summary: 'Allow eligible installs with a fresh code and reset a lockout', flags: [...write, 'dry-run', ...reads] },
+  { name: 'enrollment close', summary: 'Block new installs and cancel unspent grants', flags: [...write, 'dry-run', ...reads] },
   { name: 'status', summary: 'Summarize host reports, jobs and dashboard URLs', flags: [...common, 'live'] },
   { name: 'health', summary: 'Check host health, backups and incidents (exit 4 if unhealthy or unknown)', flags: [...common, 'host', 'live'] },
   { name: 'host list', summary: 'List enrolled and pending hosts', flags: common },
@@ -70,8 +78,8 @@ export const commands: Command[] = [
   { name: 'alerts list', summary: 'Show active incidents and recent changes', flags: common },
   { name: 'alerts mute', summary: 'Mute email while leaving monitoring on', flags: write },
   { name: 'alerts resume', summary: 'Resume alert emails', flags: write },
-  { name: 'credentials status', summary: 'Review provider access and missing settings, read-only', flags: ['staging', 'domain'] },
-  { name: 'credentials rotate', summary: 'Rotate routine credentials or the selected groups and verify rollout', positional: '[GROUP ...]', flags: ['staging', 'all', 'dry-run', 'yes'] },
+  { name: 'credentials status', summary: 'Preview missing settings after provider and vault approval', flags: ['staging', 'domain', ...reads] },
+  { name: 'credentials rotate', summary: 'Rotate routine credentials or the selected groups and verify rollout', positional: '[GROUP ...]', flags: ['staging', 'all', 'dry-run', 'yes', ...reads] },
   { name: 'staging start', summary: 'Run a time-limited backup rehearsal', flags: [...write, 'minutes', 'revision'] },
   { name: 'staging status', summary: 'List active staging sessions', flags: common },
   { name: 'staging stop', summary: 'Request early teardown of one staging run', flags: [...write, 'run'] },
@@ -95,9 +103,13 @@ export function help(name: string): Result {
     ['Homelab  ' + versions.version, 'Usage  homelab ' + (name ? name + ' ' : '') + '<command> [options]',
       fields(Object.fromEntries(entries.map(c => [usageFor(c), c.summary])))]
   if (name === 'credentials rotate') text.push('Groups  ' + rotationGroups.join(', ') + '\nUse --all for all groups and add --staging to include staging.')
+  if (name === 'doctor') text.push('Local checks never install or update tools. --providers checks GitHub, Cloudflare, Tailscale and 1Password sign-ins without listing vaults or reading items.')
+  if (name.startsWith('usb ')) text.push('Defaults to homelab-installer.iso in the current directory. Uses the public upstream GitHub release. No sign-in or lab checkout required. Never writes to a device.')
+  if (name.startsWith('enrollment ')) text.push('Review GitHub settings, then the 1Password setup receipt and deployment login. Check the domain and generations before opening enrollment. Never give your rotating code to an agent.')
+  else if (match?.flags.includes('allow-vaults')) text.push('Review provider settings, then vault access, then the proposed changes. Even a preview reads managed items. Explain these batches to the owner before using approval flags. Read approvals cannot authorize writes.')
   if (match?.flags.includes('confirm')) text.push('Review --dry-run before changing power. Only the owner can authorize this action.')
   if (name === 'backup restore') text.push('Example  homelab backup restore 302 --source first --snapshot vm/302/2026-12-23T02:32:41Z --to second --id 402 --storage local-lvm')
-  if (!name) text.push('Start with homelab doctor, then homelab init --dry-run.\nUse homelab <command> --help for details or homelab --version for the version.')
+  if (!name) text.push('Start with homelab doctor. Review each proposed batch with the owner before continuing.\nUse homelab <command> --help for details or homelab --version for the version.')
   text.push(fields(Object.fromEntries(description)))
   return { data: { name, commands: entries, options: Object.fromEntries(description) }, text: text.join('\n\n') }
 }
@@ -129,7 +141,7 @@ export function parse(argv: string[]) {
   const name = group && parts.length ? head + ' ' + parts.shift() : head
   const def = commands.find(c => c.name === name)
   const positional = def?.positional
-  const validCount = positional === '[GROUP ...]' || (positional === '[HOST]' ? parts.length <= 1 :
+  const validCount = positional === '[GROUP ...]' || (positional?.startsWith('[') ? parts.length <= 1 :
     parts.length === (positional ? 1 : 0))
   if (args.help || (!def && (!name || (group && name === head)))) {
     usage(!parts.length || validCount, 'Unexpected help argument.')
@@ -138,29 +150,9 @@ export function parse(argv: string[]) {
   usage(def, 'Unknown command. Run homelab --help.')
   usage(Object.keys(args).every(k => flagsFor(def).includes(k)) && validCount,
     'Check the arguments with homelab ' + name + ' --help.')
+  usage(!(args.providers && args['tools-only']), 'Choose either --tools-only or --providers.')
+  usage(name !== 'doctor' || !args['allow-providers'] || args.providers, 'Use --allow-providers only with doctor --providers.')
   return { name, args, parts, help: false }
-}
-
-export function doctor(io: IO, toolsOnly: boolean): Result {
-  const uses: Record<string, string> = {
-    rclone: 'Drive consent', openssl: 'staging TLS', lego: 'automatic staging TLS', ssh: 'VM login', npm: 'CLI updates',
-  }
-  const tools = [...baseTools, ...Object.keys(uses)].map(tool => ({
-    tool, required: baseTools.includes(tool), purpose: uses[tool] ?? 'setup', available: !!executable(tool),
-  }))
-  const issues = tools.filter(t => t.required && !t.available).map(t => install[t.tool])
-  let repo, domain
-  if (!toolsOnly) {
-    try {
-      repo = io.checkout()
-      domain = readDomain(io.cwd).trim()
-      if (!domainPattern.test(domain)) { domain = undefined; issues.push('Invalid config/domain.') }
-    } catch { issues.push('Run inside a trusted lab clone with a GitHub origin and a regular config/domain.') }
-  }
-  const lines = ['Node ' + process.version + (repo ? ' · ' + repo + (domain ? ' · ' + domain : '') : ''),
-    table(['TOOL', 'NEEDED FOR', 'AVAILABLE'], tools.map(t => [t.tool, t.purpose, t.available ? 'yes' : 'no'])),
-    ...issues, 'Use homelab credentials status to check provider access.']
-  return { data: { node: process.version, repo, domain, tools, issues }, text: lines.join('\n'), exit: issues.length ? 4 : 0 }
 }
 
 export function completion(shell: string): Result {

@@ -6,11 +6,13 @@ doesn't have to take a running VM or its backups down with it.
 
 ## Before using the USB
 
-1. Run `homelab doctor` and [`homelab init`](credentials.md) in your own fork and review
+1. Start with local `homelab doctor` in your own fork. Use
+   `homelab doctor --providers` if you need to check sign-ins. Review
+   the access and change prompts in [`homelab init`](credentials.md) and the
    [provider setup](operations.md#one-time-setup) together. Check the
    repository, the protected main-only environment, job permissions, vault
    access, tailnet policy and ownership of the DNS names. Verify that
-   `config/domain` matches the domain shown by setup before building media.
+   `config/domain` matches the domain shown by setup before enrollment.
    Keep `LAB_ENABLED`
    off while testing. A successful pull request or a manual rehearsal
    doesn't authorize a production install.
@@ -18,12 +20,12 @@ doesn't have to take a running VM or its backups down with it.
    vault from a second device. Check that you hold the private key matching
    the **LAN recovery** public key in the vault. In a private terminal,
    compare the two SHA256 fingerprints below. Use a trusted public-key
-   copy. Neither file belongs in Git or Actions.
+   copy. Neither file belongs in Git or Actions. Use these commands in
+   PowerShell or a macOS terminal. Stop if either command fails.
 
    ```bash
-   set -o pipefail
-   ssh-keygen -y -f /secure/path/recovery-key | ssh-keygen -lf -
-   ssh-keygen -lf /secure/path/trusted-recovery-key.pub
+   ssh-keygen -y -f ./recovery-key | ssh-keygen -lf -
+   ssh-keygen -lf ./trusted-recovery-key.pub
    ```
 
 3. Run **Enrollment preflight** on main. After approving the recovery vault,
@@ -40,7 +42,7 @@ doesn't have to take a running VM or its backups down with it.
 4. Stop if any required check failed, the wrong account is selected or the
    recovery material is missing.
    Get approval before provisioning real credentials, changing access,
-   enabling production or preparing private media. Confirm the exact
+   enabling production or writing [the USB](operations.md#usb-image). Confirm the exact
    physical machine, intended erase target and connected drives separately.
 
 ## First enrollment, after approval
@@ -55,9 +57,13 @@ doesn't have to take a running VM or its backups down with it.
 - Once the real provider setup is complete, enable `LAB_ENABLED` and run
   **Deploy** on main. Check that the correct recovery Login exists in
   1Password, the right Worker is published and its ledger matches the
-  inventory. Only then [open enrollment](operations.md#live-test).
+  inventory using `homelab enrollment status`. Only then review and run
+  [`homelab enrollment open`](operations.md#enrollment-controls).
 - Use the [current installer](operations.md#usb-image) on the approved
-  machine. Record the USB insertion time. If replacing an old filesystem,
+  machine. Record the USB insertion time. Type the lab domain and compare
+  the full HTTPS address with the CLI before typing `yes`. Enter the
+  rotating installer code on the machine, keeping it out of agent chat.
+  If replacing an old filesystem,
   choose `reuse` at the code prompt and select just the exported OS disk.
   Check the name, generation, model, size and disk identity at
   the console before confirming. Cancel on any discrepancy. A reinstall
@@ -66,6 +72,7 @@ doesn't have to take a running VM or its backups down with it.
   boot, registration, Tailscale join and the Deploy callback. Check the
   verified commit and the host's SSH and HTTPS identities. A failed
   callback after a successful join usually needs a **Deploy** retry.
+  After verification, use `homelab enrollment close` until the next install.
   Check the ledger before authorizing another erase. Record the time
   when the first VM answers the owner SSH login. Keep the elapsed time
   separate from the installer prompt, reboot and runner queue timings.

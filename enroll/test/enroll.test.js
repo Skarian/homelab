@@ -44,6 +44,35 @@ const ready = () => call('POST', '/ready', '', { network_interfaces: [{ mac: a }
 const authorize = (code, mac = a) =>
   call('POST', '/authorize', code, { network_interfaces: [{ mac }] })
 
+test('public media and a known URL cannot claim a pending host or get a network key', async () => {
+  // Even with enrollment open and exactly one eligible machine.
+  expect(await (await ready()).text()).toBe('ready')
+  const unknown = '0'.repeat(64)
+  for (const [method, path] of [['GET', '/hosts'], ['GET', '/export'], ['GET', '/status'],
+    ['POST', '/open'], ['POST', '/close'], ['POST', '/import']]) {
+    expect((await call(method, path, '', method === 'POST' ? {} : undefined)).status).toBe(401)
+  }
+  expect((await authorize('')).status).toBe(401)
+  expect((await answer(a, unknown)).status).toBe(401)
+  expect((await call('GET', '/first-boot/' + unknown, '')).status).toBe(404)
+  expect((await keys(unknown)).status).toBe(401)
+  expect((await call('POST', '/enroll/joined', unknown, { node_id: '1' })).status).toBe(401)
+  expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual({})
+
+  // Even a real installer code cannot replace the grant or first-boot secret.
+  const code = new TOTP({ secret: seed }).generate()
+  const grant = await (await authorize(code)).json()
+  expect((await answer(a, code)).status).toBe(401)
+  const nonce = nonceOf(await (await answer(a, grant.token)).text())
+  for (const token of [code, grant.token, unknown]) {
+    expect((await call('GET', '/first-boot/' + token, '')).status).toBe(404)
+    expect((await keys(token)).status).toBe(401)
+    expect((await call('POST', '/enroll/joined', token, { node_id: '1' })).status).toBe(401)
+  }
+  expect((await (await deploy('GET', '/hosts')).json()).hosts['enroll-test'].state).toBe('answered')
+  expect((await keys(nonce)).status).toBe(200)
+})
+
 test('only a correct code can check GitHub and the check cannot request a deployment', async () => {
   const stub = env.STORE.get(env.STORE.idFromName('enrollment'))
   const requests = []
@@ -116,6 +145,21 @@ test('enrollment closing between ready and the code is distinct from a failed di
   expect((await authorize(code)).status).toBe(503)
   await deploy('POST', '/open')
   expect((await authorize(code)).status).toBe(200)
+})
+
+test('closing enrollment invalidates unspent grants, preserves replay checks and permits first boot', async () => {
+  const code = new TOTP({ secret: seed }).generate()
+  const { token } = await (await authorize(code)).json()
+  expect((await call('POST', '/close', token)).status).toBe(401)
+  expect(await (await deploy('POST', '/close')).json()).toEqual({ open: false })
+  expect((await ready()).status).toBe(503)
+  expect((await answer(a, token)).status).toBe(503)
+  await deploy('POST', '/open')
+  expect((await answer(a, token)).status).toBe(401)
+  expect((await authorize(code)).status).toBe(401)
+  const nonce = nonceOf(await (await claim()).text())
+  await deploy('POST', '/close')
+  expect((await keys(nonce)).status).toBe(200)
 })
 
 test('misconfigured installer codes refuse readiness and legacy USB access', async () => {
@@ -484,13 +528,32 @@ test.each([{ run: 123 }, { dispatch_failed: true }, {}])('join dispatches once a
   expect((await refusal()).status).toBe(409)
 })
 
-async function statusPage() {
+async function statusPage(accept = 'text/html') {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(env.DEPLOY_TOKEN + ':status'))
   const auth = 'Basic ' + btoa('lab:' + new Uint8Array(digest).toHex())
-  const page = await exports.default.fetch('https://enroll.test/status', { headers: { Authorization: auth } })
+  const page = await exports.default.fetch('https://enroll.test/status', { headers: { Authorization: auth, Accept: accept } })
   expect(page.status).toBe(200)
-  return page.text()
+  expect(page.headers.get('Cache-Control')).toBe('no-store')
+  return accept === 'application/json' ? page.json() : page.text()
 }
+
+test('owner enrollment checks disclose generations and lockout without machine credentials', async () => {
+  const read = () => statusPage('application/json')
+  const pending = { name: 'enroll-test', generation: 1, recorded: null, state: 'pending' }
+  expect(await read()).toEqual({ domain: 'lab.test', open: true, locked: false, hosts: [pending] })
+  for (let i = 0; i < 5; ++i) await authorize('bad')
+  expect((await read()).locked).toBe(true)
+  await deploy('POST', '/import', {})
+  expect((await read()).open).toBe(false)
+  const open = await exports.default.fetch('https://enroll.test/open', { method: 'POST',
+    headers: { Authorization: 'Bearer deploy-test-token', Accept: 'application/json' } })
+  expect(await open.json()).toEqual({ open: true })
+  expect((await read()).locked).toBe(false)
+  const nonce = nonceOf(await (await claim()).text())
+  expect((await keys(nonce)).status).toBe(200)
+  await declare({ 'enroll-test': { generation: 2 } })
+  expect((await read()).hosts).toEqual([{ ...pending, generation: 2, recorded: 1, state: 'registered' }])
+})
 
 test('only a whole-VM report can satisfy the VM deadline and redeploy preserves its evidence', async () => {
   const nonce = nonceOf(await (await claim()).text())

@@ -47,7 +47,7 @@ export class Store extends DurableObject {
       'GET alerts': alerts, 'PUT alerts': alerts, 'GET inventory': inventory,
       'POST report': report, 'POST event': this.deployer(event),
       'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
-      'POST open': this.deployer(this.open),
+      'POST open': this.deployer(this.open), 'POST close': this.deployer(this.close),
     }[`${request.method} ${route}`]
     if (!handler) return text('not found', 404)
     const response = await handler.call(this, request, arg)
@@ -412,6 +412,15 @@ ordering = "network-online"
     const password = await sha256(this.env.DEPLOY_TOKEN + ':status')
     if (!this.env.DEPLOY_TOKEN || request.headers.get('Authorization') !== 'Basic ' + btoa('lab:' + password))
       return new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Homelab"' } })
+    if (request.headers.get('Accept') === 'application/json') {
+      const hosts = Object.entries(JSON.parse(this.env.HOSTS ?? '{}')).map(([name, { generation }]) => {
+        const record = this.kv.get('host:' + name)
+        return { name, generation, recorded: record?.generation ?? null, state: record?.state ?? 'pending' }
+      })
+      return Response.json({ domain: this.env.DOMAIN, open: Boolean(this.kv.get('open')),
+        locked: this.kv.get('code')?.attempts >= maxAttempts, hosts },
+      { headers: { 'Cache-Control': 'no-store', Vary: 'Accept' } })
+    }
     const escape = value => String(value ?? '—').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
     const rows = Object.entries(JSON.parse(this.env.HOSTS ?? '{}')).map(([name, { alias }]) => {
       const h = this.kv.get('host:' + name) ?? {}
@@ -472,10 +481,19 @@ ordering = "network-online"
     return text('imported; enrollment closed')
   }
 
-  open() {
+  open(request) {
     const code = this.kv.get('code')
     if (code?.attempts) this.kv.put('code', { counter: code.counter })
     this.kv.put('open', true)
+    if (request.headers.get('Accept') === 'application/json')
+      return Response.json({ open: true }, { headers: { 'Cache-Control': 'no-store' } })
     return text('enrollment open')
+  }
+
+  close() {
+    // Do not disturb an answered install, code replay protection or registered hosts.
+    this.kv.put('open', false)
+    this.kv.delete('grant')
+    return Response.json({ open: false }, { headers: { 'Cache-Control': 'no-store' } })
   }
 }

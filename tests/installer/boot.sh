@@ -34,14 +34,17 @@ source ../tests/installer/qemu.sh
 prepare_test_installer
 cert=$work/build/src/test-ca.pem
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" -out "$cert" \
-  -subj /CN=installer-test -addext subjectAltName=IP:10.0.2.2
+  -subj /CN=installer-test -addext subjectAltName=DNS:enroll.lab.test
+# Route the typed host over QEMU user networking, retaining TLS hostname checks.
+sed -i 's| -qsS --proto | -qsS --connect-to enroll.lab.test:443:10.0.2.2:8788 --proto |' "$work/build/src/authorize.sh"
+grep -q -- '--connect-to' "$work/build/src/authorize.sh"
 route() {
   if [[ -n ${proxy:-} ]]; then kill "$proxy"; wait "$proxy" || true; fi
   socat "OPENSSL-LISTEN:8788,bind=127.0.0.1,reuseaddr,fork,cert=$cert,key=$work/key.pem,verify=0" "TCP:127.0.0.1:$port" &
   proxy=$!
 }
 route
-(umask 077; "$work/build/build-iso.sh" "$work/enroll.iso" https://10.0.2.2:8788/answer)
+(umask 077; "$work/build/build-iso.sh" "$work/enroll.iso" --fixture)
 
 boot() {
   local vm=$work/$1 lease=${4:-10.0.2.15}
@@ -91,7 +94,11 @@ boot() {
   echo $! > "$vm/pid"
 }
 boot enroll-test 2221 52:54:00:00:00:11
-console_wait "$work/enroll-test" 'Waiting for enrollment authorization'
+console_wait "$work/enroll-test" 'Lab domain'
+send_keys enroll-test bad..name 'Invalid address'
+send_keys enroll-test typo.test 'https://enroll.typo.test'
+send_keys enroll-test no 'Lab domain'
+enter_address enroll-test lab.test enroll.lab.test 'Waiting for enrollment authorization'
 api open -X POST
 console_wait "$work/enroll-test" 'Installer code'
 send_keys enroll-test '' Cancelled
@@ -104,7 +111,7 @@ echo 'PASS: cancelled before claiming a generation or overwriting disk markers'
 # Select an old exported filesystem on purpose, even with a fresh spare present.
 mkfs.ext4 -q -L exported-old "$work/enroll-test/tie-nvme.raw"
 boot enroll-test 2221 52:54:00:00:00:11
-console_wait "$work/enroll-test" 'Installer code'
+enter_address enroll-test enroll.lab.test enroll.lab.test 'Installer code'
 invalid=$(node --input-type=module -e '
   import { TOTP } from "otpauth"
   const otp = new TOTP({secret:process.argv[1]})
@@ -130,7 +137,7 @@ echo 'PASS: enroll-test claimed using automatically reported NIC identity'
 echo '::endgroup::'
 
 boot unreserved 2220 52:54:00:00:00:10
-console_wait "$work/unreserved" 'No eligible install'
+enter_address unreserved lab.test enroll.lab.test 'No eligible install'
 echo '::group::Refuse a second machine after the reservation is consumed'
 until grep -q 'refused new machine: 0 pending names' "$work/worker.log"; do kill -0 "$(cat "$work/unreserved/pid")"; sleep 5; done
 for disk in "$work/unreserved"/{large,tie-sata,usb-data}.raw; do test "$(head -c ${#marker} "$disk")" = "$marker"; done
@@ -282,7 +289,7 @@ for generation in 2 3; do
   api open -X POST
   route
   boot enroll-test 2221 52:54:00:00:00:11 10.0.2.45 reinstall
-  console_wait "$vm" 'Installer code'
+  enter_address enroll-test lab.test enroll.lab.test 'Installer code'
   enter_code enroll-test
   grep -F "Host enroll-test, generation $generation" "$vm/serial"
   grep -F 'TIE-NVME' "$vm/serial"

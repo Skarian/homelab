@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { parse } from '../dist/commands.mjs'
+import { doctor } from '../dist/doctor.mjs'
+import { Stop } from '../dist/io.mjs'
+import { credentials, options } from '../dist/setup/wizard.mjs'
+import { Providers, domain, secret } from './providers.mjs'
+
+const present = () => ['synthetic']
+const accounts = { providers: true, 'allow-providers': true }
+const preview = { 'dry-run': true, 'allow-providers': true, 'allow-vaults': true }
+
+class Checks extends Providers {
+  calls = []
+  version = '2.32.0'
+  session = { authenticated: true, tokenValid: true, email: secret }
+  get interactive() { return !this.json && !this.nonInteractive }
+
+  run(tool, args, opts) {
+    const cmd = [tool, ...args].join(' ')
+    this.calls.push(cmd)
+    if (cmd.endsWith(' --version') || cmd === 'openssl version')
+      return (tool === 'op' ? this.version : 'v1.2.3') + '\n' + secret
+    if (cmd === 'cf auth whoami') return this.session === null ? secret : JSON.stringify(this.session)
+    if (cmd === this.unsupported) return '--unrelated --reveal-all'
+    if (this.failures?.includes(tool) && !cmd.endsWith(' --help')) throw new Error(secret)
+    return super.run(tool, args, opts)
+  }
+
+  get reads() { return this.calls.filter(call => !/ (?:--help|--version|version)$/.test(call)) }
+  doctor(args = {}, available = present) { return doctor(this, args, available) }
+}
+
+test('local doctor checks 1Password capabilities without sign-in, package managers or version floors', async t => {
+  const p = new Checks(t)
+  const report = await p.doctor({}, tool => ['lego', 'rclone'].includes(tool) ? undefined : present())
+  assert.equal(report.exit, 0)
+  assert.ok(p.calls.every(cmd => /^(?:(?:git|gh|op) --version|openssl version|op (?:item (?:list|get|create|edit)|service-account create) --help)$/.test(cmd)))
+  assert.ok(p.calls.includes('op service-account create --help'))
+  assert.deepEqual(p.reads, [])
+  assert.deepEqual(report.data.providers, [])
+  assert.equal(report.data.tools.find(t => t.tool === 'op').version, '2.32.0')
+  assert.match(report.text, /Provider sign-ins unchecked/)
+  assert.match(report.data.next, /owner/)
+  assert.doesNotMatch(JSON.stringify(report), /NEVER_ECHO|upgrade/i)
+  assert.equal(p.prompts.length, 0)
+  assert.deepEqual(p.writes, [])
+})
+
+test('missing tools or unsupported flags identify the exact fix and stop before provider reads', async t => {
+  const p = new Checks(t)
+  p.version = '99.0.0'
+  p.unsupported = 'op item get --help'
+  const report = await p.doctor(accounts, tool => ['gh', 'ssh-keygen'].includes(tool) ? undefined : present())
+  assert.equal(report.exit, 4)
+  assert.equal(report.data.diagnostics.length, 3)
+  assert.match(report.text, /op item get supports --reveal/)
+  assert.match(report.text, /gh is missing/)
+  assert.match(report.text, /ssh-keygen is missing/)
+  assert.ok(report.data.diagnostics.every(d => d.effect && d.resolution && d.retry))
+  await assert.rejects(p.execute('init', preview), { code: 'prerequisite', exit: 4 })
+  assert.deepEqual(p.reads, [])
+  assert.deepEqual(p.writes, [])
+})
+
+test('read-only discovery can run without 1Password write features', async t => {
+  const p = new Checks(t)
+  p.unsupported = 'op service-account create --help'
+  await assert.rejects(p.execute(), /--raw and --vault/)
+  assert.deepEqual(p.reads, [])
+  const plan = await p.execute('init', preview)
+  assert.ok(plan.data.gaps.length)
+  assert.deepEqual(p.writes, [])
+})
+
+test('a preview names tools needed for this plan without requiring them to be installed first', async t => {
+  const p = new Checks(t)
+  const available = tool => ['rclone', 'openssl', 'lego'].includes(tool) ? undefined : present()
+  const run = dry => credentials(p, options('init', { ...preview, staging: true, 'dry-run': dry }, []), available)
+  assert.deepEqual((await run(true)).data.prerequisites, ['rclone', 'openssl'])
+  await assert.rejects(run(false), { code: 'prerequisite', exit: 4 })
+  assert.ok(!p.prompts.length)
+  assert.deepEqual(p.writes, [])
+})
+
+test('provider doctor needs permission and checks only sessions with no account details in the report', async t => {
+  const p = new Checks(t)
+  p.json = true
+  await assert.rejects(p.doctor({ providers: true }), err => {
+    assert.equal(err.exit, 3)
+    assert.match(err.guidance.effect, /unlock/)
+    assert.match(err.guidance.retry, /--allow-providers/)
+    return true
+  })
+  assert.deepEqual(p.reads, [])
+  p.json = false
+  p.decline = 'provider checks'
+  await assert.rejects(p.doctor({ providers: true }), { exit: 130 })
+  assert.deepEqual(p.reads, [])
+  p.decline = ''
+  const report = await p.doctor({ providers: true })
+  assert.deepEqual(p.reads, ['gh api --hostname github.com -H X-GitHub-Api-Version: 2026-03-10 --method GET /user', 'cf auth whoami',
+    'tailscale status --json --peers=false', 'op whoami --format=json'])
+  assert.equal(report.exit, 0)
+  assert.ok(report.data.providers.every(p => p.ok))
+  assert.doesNotMatch(JSON.stringify(report), /NEVER_ECHO|me@example|owner@lab|lab\.ts\.net/)
+  assert.deepEqual(p.writes, [])
+})
+
+test('a signed-out Cloudflare response with exit zero gives browser, effect and retry guidance before vault access', async t => {
+  const p = new Checks(t)
+  for (const session of [{ authenticated: false, error: secret }, { authenticated: true, tokenValid: false }]) {
+    p.session = session
+    await assert.rejects(p.execute('init', preview), err => {
+      assert.match(err.guidance.resolution, /cf auth login/)
+      assert.match(err.guidance.effect, /browser.*local session/)
+      assert.equal(err.guidance.retry, 'homelab doctor --providers')
+      assert.doesNotMatch(JSON.stringify(err), /NEVER_ECHO/)
+      return true
+    })
+  }
+  assert.deepEqual(p.reads, ['cf auth whoami', 'cf auth whoami'])
+  const report = await p.doctor(accounts)
+  assert.equal(report.exit, 4)
+  assert.match(report.text, /cf auth login/)
+  assert.doesNotMatch(JSON.stringify(report), /NEVER_ECHO/)
+  assert.deepEqual(p.writes, [])
+})
+
+test('a provider outage is not presented as an expired session and failures are collected without raw errors', async t => {
+  const p = new Checks(t)
+  p.failures = ['op', 'gh', 'tailscale']
+  for (const session of [null, { authenticated: true, tokenValid: null }, { error: secret }]) {
+    p.session = session
+    const report = await p.doctor(accounts)
+    assert.equal(report.exit, 4)
+    assert.equal(report.data.diagnostics.length, 4)
+    assert.match(report.text, /connectivity.*Cloudflare CLI/)
+    assert.doesNotMatch(JSON.stringify(report), /NEVER_ECHO|cf auth login/)
+  }
+  assert.deepEqual(p.writes, [])
+})
+
+test('init reuses sign-in diagnostics on failure and never falls back to a vault scan', async t => {
+  const p = new Checks(t)
+  for (const tool of ['gh', 'tailscale', 'op']) {
+    p.failures = [tool]
+    await assert.rejects(p.execute('init', preview), err => {
+      assert.equal(err.code, 'provider')
+      assert.ok(err.guidance.effect && err.guidance.resolution)
+      assert.equal(err.guidance.retry, 'homelab doctor --providers')
+      assert.doesNotMatch(JSON.stringify(err), /NEVER_ECHO/)
+      return true
+    })
+  }
+  assert.ok(!p.reads.some(c => c.startsWith('op vault')))
+  assert.deepEqual(p.writes, [])
+})
+
+test('status, preview, setup and rotation cannot read accounts or vaults before their respective approvals', async t => {
+  const p = new Checks(t)
+  p.yes = true
+  for (const command of ['credentials status', 'init', 'credentials rotate']) {
+    p.calls = []
+    p.decline = 'provider checks'
+    await assert.rejects(p.execute(command), { exit: 130 })
+    assert.deepEqual(p.reads, [])
+    p.decline = 'lab vault checks'
+    await assert.rejects(p.execute(command, { 'dry-run': true }), { exit: 130 })
+    assert.ok(p.reads.includes('cf auth whoami'))
+    assert.ok(p.reads.every(cmd => !cmd.startsWith('op ')))
+    assert.match(p.output.at(-1), /example\.test.*managed lab items/)
+    assert.match(p.output.at(-1), /recovery vault identity only/)
+  }
+  assert.deepEqual(p.writes, [])
+})
+
+test('one approved batch may combine both reads in JSON mode but cannot authorize setup writes', async t => {
+  const p = new Checks(t)
+  p.nonInteractive = true
+  const first = { staging: true, domain, 'dry-run': true }
+  await assert.rejects(p.execute('init', first), err => {
+    assert.equal(err.exit, 3)
+    assert.match(err.guidance.effect, /owner\/homelab.*production and staging/)
+    assert.match(err.guidance.retry, /--staging --domain example\.test --dry-run --allow-providers/)
+    return true
+  })
+  assert.deepEqual(p.reads, [])
+  await assert.rejects(p.execute('init', { ...first, 'allow-providers': true }), err => {
+    assert.equal(err.exit, 3)
+    assert.match(err.guidance.effect, /example\.test-staging/)
+    assert.match(err.guidance.retry, /--allow-providers --allow-vaults/)
+    return true
+  })
+  assert.ok(p.reads.every(cmd => !cmd.startsWith('op ')))
+  p.json = true
+  const report = await p.execute('init', { ...first, ...preview })
+  assert.ok(report.data.effects.some(e => e.includes('Drive marker')))
+  assert.ok(report.data.effects.some(e => e.includes('GitHub credential checks')))
+  assert.ok(p.reads.includes('op vault list --format=json'))
+  assert.ok(!p.reads.some(c => c.startsWith('op item ')))
+  assert.deepEqual(p.prompts, [])
+  p.nonInteractive = p.json = false
+  p.decline = 'Apply these'
+  await assert.rejects(p.execute('init', { ...preview, 'dry-run': false }), { exit: 130 })
+  assert.deepEqual(p.writes, [])
+})
+
+test('an existing lab still requires approval before reconciliation, with no recovery item discovery', async t => {
+  const p = new Checks(t)
+  await p.execute()
+  const before = p.snapshot()
+  p.calls = []
+  p.decline = 'Apply these'
+  await assert.rejects(p.execute(), { exit: 130 })
+  assert.match(p.output.at(-1), /Required entries present/)
+  assert.equal(p.reads.filter(c => c.startsWith('op item get - ')).length, 1)
+  assert.ok(!p.reads.some(c => c.includes(p.vaults[1].id)))
+  assert.deepEqual(p.snapshot(), before)
+})
+
+test('mistaken production or staging bindings never enumerate recovery items', async t => {
+  const p = new Checks(t)
+  await p.execute('init', { staging: true })
+  const recovery = p.vaults[1]
+  for (const [target, key] of [['production', 'OP_VAULT'], ['staging', 'STAGING_VAULT']]) {
+    p.calls = []
+    const variables = p.envs[target].variables
+    const previous = variables[key]
+    variables[key] = recovery.name
+    await assert.rejects(p.execute('init', { staging: true, ...preview }), /distinct vaults/)
+    assert.ok(!p.reads.some(c => c.includes(recovery.id)))
+    variables[key] = previous
+  }
+})
+
+test('approval switches cannot be applied to unrelated commands or override tools-only mode', () => {
+  for (const args of [['doctor', '--tools-only', '--providers'], ['doctor', '--allow-providers'],
+    ['doctor', '--providers', '--allow-vaults'], ['init', '--yes'], ['health', '--allow-providers']])
+    assert.throws(() => parse(args), { exit: 2 })
+})

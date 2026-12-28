@@ -56,6 +56,18 @@ test('appending help to a command with arguments shows usage without contacting 
   assert.throws(() => parse(['vm', 'ssh']), { exit: 2 })
 })
 
+test('noninteractive setup directs agents to preview without reading any provider or repeating approval', () => {
+  const result = cli('init', '--domain', 'example.test', '--allow-providers', '--allow-vaults', '--json')
+  assert.equal(result.status, 3)
+  assert.equal(result.stderr, '')
+  const { error } = JSON.parse(result.stdout)
+  assert.equal(error.code, 'input_required')
+  assert.match(error.effect, /vault access/)
+  assert.match(error.resolution, /private interactive terminal/)
+  assert.equal(error.retry, 'homelab init --domain example.test --dry-run --json')
+  assert.doesNotMatch(result.stdout, /secret-never-printed/)
+})
+
 test('every recognized command is discoverable, parses its own syntax and supports help', () => {
   const all = help('').text
   for (const cmd of commands) {

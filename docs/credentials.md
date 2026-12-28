@@ -8,17 +8,46 @@ lab's 1Password vault. There is no setup server or bootstrap vault. Never run it
 unreviewed branch. Anyone who controls this code would have your provider
 permissions.
 
-```sh
-homelab doctor
-homelab init --dry-run
-homelab init
-```
+## Start with a local check
 
-Use the same commands on macOS, Linux and Windows. Add `--staging` to include
-[interactive staging](staging.md). You can add it later by rerunning setup.
-Use `homelab doctor --tools-only` to check local prerequisites outside a checkout.
-Use `homelab credentials status` or `homelab init --dry-run` for a read-only preview. These commands can
-ask you to unlock 1Password and can test existing OAuth clients.
+Run `homelab doctor` on macOS, Linux or Windows. Outside a checkout use
+`homelab doctor --tools-only`. It checks the tools on PATH and reads local
+version and help output where useful. It never signs in, installs software,
+opens a vault or runs a package manager. A tool shown as found may still
+require a login. Check a missing option on the selected executable before
+proposing any upgrade.
+
+If you're unsure about logins, `homelab doctor --providers` asks to check
+GitHub and Cloudflare sessions, local Tailscale connection and 1Password
+identity together. It may trigger an unlock prompt. It reports whether
+each check passed, without printing account details, listing vaults or
+reading items. A signed-out Cloudflare session, for example, prompts a
+proposal to run `cf auth login`. That opens a browser and saves a local
+session. Approve that separately, then retry the check.
+
+If you know the accounts are ready, go directly to `homelab init` to
+minimize repeated reads. Add `--staging` to include [interactive staging](staging.md)
+now or later. The wizard explains each batch before proceeding.
+
+- **Provider settings** include GitHub ownership, variables, environment
+  rules and secret names, Cloudflare zones, permissions and R2 buckets,
+  and local Tailscale status. This step leaves 1Password alone.
+- **Lab vault access** lists accessible vault names and IDs to resolve
+  bindings. In the selected lab and optional staging vaults it lists item
+  metadata including archived items, then loads only the managed entries,
+  including their secret fields, in memory. It checks recovery vault
+  identity only. Existing Tailscale clients can be tested by requesting
+  short-lived tokens. The wizard also checks the recovery public key,
+  workflows and applicable enrollment state.
+- **Changes** include the missing settings, grants and verification steps
+  shown in the plan. Review this even on a repeat run. You can decline
+  before any setup writes.
+
+`homelab init --dry-run` and `homelab credentials status` stop after the
+two read steps and the plan. These commands can still ask to unlock
+1Password. They show missing tools needed to apply that specific plan.
+An [agent](cli.md#set-up-a-lab) can run approved batches for you. Have it
+explain what will happen before you approve, including any browser actions.
 
 ## What you need once
 
@@ -29,12 +58,12 @@ diagnostics that may contain secrets and uses hidden prompts for tokens.
 
 | Tool | Prepare the owner session |
 | --- | --- |
-| [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Use 2.41 or later with desktop integration. Check `op whoami`. The account must be able to create vaults and [service accounts](https://developer.1password.com/docs/cli/reference/management-commands/service-account/). |
+| [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Enable desktop integration. Doctor checks the actual item and [service account](https://developer.1password.com/docs/cli/reference/management-commands/service-account/) flags. The account needs permission to create vaults and service accounts. |
 | [GitHub CLI](https://cli.github.com/manual/gh_auth_login) `gh` | Run `gh auth login --web` as the repository owner. The GitHub `origin` must have `main` as its default branch and contain the enabled Deploy and Credential check workflows. |
 | [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) `cf` | Use `cf auth login` with the active zone, R2 enabled and [account token provisioning](https://developers.cloudflare.com/changelog/post/2026-10-01-account-api-token-provisioning/) plus permission to manage the listed resources. |
 | [Tailscale](https://tailscale.com/docs/reference/tailscale-cli) `tailscale` | Connect to the lab tailnet. Check `tailscale status`. Have an administrator session available for the initial trust setup and future issuer rotations. |
 
-For new Drive consent install [rclone](https://rclone.org/drive/). For
+New Drive consent uses [rclone](https://rclone.org/drive/). For
 staging use OpenSSL and either an existing certificate or
 [lego](https://go-acme.github.io/lego/obtain/) 4 or 5. Git for Windows
 usually provides OpenSSL. The wizard can reuse existing Drive grants
@@ -46,7 +75,8 @@ without the local rclone executable.
    Cloudflare profile. Choose a number or enter a listed domain. If
    there's just one, setup proposes it automatically. A preview saves
    nothing, so a later setup will ask again if you have several domains.
-2. Review the repository, domain, tailnet, URLs, vaults and proposed
+2. Review the vault read scope. After discovery, review the repository,
+   domain, tailnet, URLs, vaults and proposed
    changes. Type `yes` to apply. For `example.com`, the default vaults are
    `example.com`, `example.com-recovery` and, with `--staging`,
    `example.com-staging`. The production vault contains `homelab-setup`
@@ -78,18 +108,19 @@ provider rehearsals and restore tests. Keep those checks before activation.
 
 Setup saves the domain as the GitHub Actions repository variable
 `LAB_DOMAIN` so runners use it immediately. It also updates the local
-[`config/domain`](../config/domain) used by the USB builder and local
+[`config/domain`](../config/domain) used by local
 commands. It leaves your changes to that file alone and never commits
 or pushes. You can commit this one non-secret file through your usual
 review process. Run `homelab init` in a fresh clone to synchronize the local
-file before building media if you have not committed it.
+file if you have not committed it. Public installer media has no lab
+configuration. Compare the address at boot with `homelab enrollment status`.
 
 Later runs reuse the pinned domain. A legacy lab with existing credentials
 and no `LAB_DOMAIN` starts from its checked-in domain. Existing
 `OP_VAULT`, `RECOVERY_VAULT_ID` and `STAGING_VAULT` bindings are preserved.
 An existing staging token without a vault setting keeps `homelab-staging`.
 Setup stops on conflicting account, zone or vault identities. Run
-`setup --staging` once before rotating a lab with legacy staging.
+`homelab init --staging` once before rotating a lab with legacy staging.
 
 Use one lab per Cloudflare account and Tailscale network. The R2 buckets
 `homelab-state` and `homelab-recovery`, the `homelab-enroll` Worker and

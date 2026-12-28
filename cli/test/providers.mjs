@@ -95,6 +95,11 @@ export class Providers extends IO {
   run(tool, args, opts = {}) {
     const { data, env } = opts
     assert.doesNotMatch(args.join(' '), /NEVER_ECHO|otpauth:|ops_|tskey-api-|github_pat_/)
+    if (tool === 'op' && args.at(-1) === '--help') return {
+      'item list': '--include-archive', 'item get': '--reveal', 'item edit': '--reveal', 'item create': '--reveal',
+      'service-account create': '--raw --vault',
+    }[args.slice(0, 2).join(' ')]
+    if (tool === 'cf' && args.join(' ') === 'auth whoami') return json({ authenticated: true, tokenValid: true })
     if (tool === 'git') return this.dirty ? ' M config/domain' : ''
     if (tool === 'ssh-keygen') return '256 SHA256:AAAA test key'
     if (tool === 'tailscale') return json({ BackendState: 'Running', CurrentTailnet: { MagicDNSSuffix: 'lab.ts.net' },

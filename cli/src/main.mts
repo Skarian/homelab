@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 import { alerts, health } from './health.mts'
 import { approve, backups, power, restore, staging } from './actions.mts'
-import { completion, doctor, help, parse, versions } from './commands.mts'
+import { completion, help, parse, versions } from './commands.mts'
+import { doctor } from './doctor.mts'
+import { enrollment } from './enrollment.mts'
 import { credentials, options } from './setup/wizard.mts'
 import { capacity, devices, hosts, inspectHost, inspectVm, ssh, vms } from './inventory.mts'
 import { hostName, Lab, vmName } from './lab.mts'
-import { IO, safe, Stop, usage } from './io.mts'
+import { instructions, IO, safe, Stop, usage } from './io.mts'
 import { update } from './update.mts'
+import { usb } from './usb.mts'
 import type { Result } from './output.mts'
 
 async function run(io: IO, input: ReturnType<typeof parse>): Promise<Result> {
@@ -17,7 +20,9 @@ async function run(io: IO, input: ReturnType<typeof parse>): Promise<Result> {
   if (name === 'version') return { data: { version: versions.version }, text: 'homelab ' + versions.version }
   if (name === 'completion') return completion(key)
   if (name === 'update') return update(io, !!args.check)
-  if (name === 'doctor') return doctor(io, !!args['tools-only'])
+  if (name === 'doctor') return doctor(io, args)
+  if (area === 'usb') return usb(io, action, key, !!args['dry-run'])
+  if (area === 'enrollment') return enrollment(io, action, args)
   if (name === 'init' || area === 'credentials') return credentials(io, options(name, args, parts))
 
   for (const h of [args.host, args.source, args.to, ...(area === 'host' && key ? [key] : [])])
@@ -59,8 +64,8 @@ try {
   if (io.json) console.log(JSON.stringify({ ok: !result.exit, command, data: result.data }))
   else if (result.text) console.log(safe(result.text))
 } catch (error) {
-  const err = error instanceof Stop ? error : new Stop('Unexpected response or local file error. Check homelab doctor and your provider versions.')
+  const err = error instanceof Stop ? error : new Stop('Unexpected response or local file error. Start with homelab doctor before changing tools or checking accounts.')
   process.exitCode = err.exit
-  if (io.json) console.log(JSON.stringify({ ok: false, command, error: { code: err.code, message: safe(err.message) } }))
-  else console.error('homelab · ' + safe(err.message))
+  if (io.json) console.log(JSON.stringify({ ok: false, command, error: { code: err.code, message: safe(err.message), ...err.guidance } }))
+  else console.error('homelab · ' + safe(err.message + (err.guidance ? '\n' + instructions(err.guidance) : '')))
 }
