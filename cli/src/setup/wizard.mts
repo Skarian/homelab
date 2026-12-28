@@ -153,6 +153,13 @@ async function inspect(io: IO, opts: Options) {
   const active = github.variables.LAB_ENABLED === 'true'
   const targets: [Environment, Vault, Schema][] = [[env, vault, production]]
   if (stage && test) targets.push([stage, test, trial])
+  const conflicts = targets.flatMap(([target, v, schema]) =>
+    v.duplicates(schema).map(path => target.name + '/' + path))
+  if (conflicts.length) throw new Stop('Multiple 1Password fields match ' + conflicts.join(', ') + '.', 'ambiguous_field', 1, {
+    resolution: 'Check the listed items in 1Password. Each field must match only once by label or ID across all sections. Keep the intended field and rename conflicting labels.',
+    effect: 'No changes made. Setup cannot safely choose a credential.',
+    retry: 'homelab credentials status' + (stage ? ' --staging' : ''),
+  })
   if (opts.resume) {
     const saved = journal.state.rotation ?? journal.state.last
     check(saved && resumeId(saved) === opts.resume && saved.staging === opts.stage,
@@ -218,7 +225,8 @@ function plan(lab: Setup, available: typeof executable) {
   })
   if (!github.variables.LAB_DOMAIN) gaps.push('Set GitHub repository variable LAB_DOMAIN to ' + domain)
   if (lab.sync) gaps.push('Update local config/domain to ' + domain + ' without committing or pushing')
-  if (!vault.get('recovery', 'public-key'))
+  const needsKey = !vault.get('recovery', 'public-key')
+  if (needsKey)
     prepare.push('Have a recovery SSH public key (.pub) ready. Setup checks it before making changes. Keep its private key on your device.')
   if (!vault.get('github', 'actions-token') || groups.has('github'))
     prepare.push('Generate a fine-grained GitHub token for this repository when prompted. Setup tests Actions write access with a skipped run.')
@@ -254,7 +262,8 @@ function plan(lab: Setup, available: typeof executable) {
   const pending = journal.state.rotation
   const effects = [
     ...(groups.size ? ['Replace the selected credentials, verify them, then retire superseded managed tokens.'] : [
-      'Fill missing settings above. Owner choices can open provider pages, request consent and list local SSH public keys.',
+      'Fill missing settings above. Owner choices can open provider pages and request consent.' +
+        (needsKey ? ' List local SSH public keys for selection.' : ''),
     ]),
     ...(!groups.size || groups.has('drive') ? ['Verify Drive grants. Missing or renewed grants require browser consent.' +
       (lab.stage ? ' Check staging isolation and create a private Drive marker if needed.' : '')] : []),
@@ -307,26 +316,44 @@ async function validate(lab: Setup, gaps: string[]) {
   if (groups.size) check(!gaps.length && journal.state.binding, 'Run homelab init before rotating credentials.')
   if (active) check(recovery.id && vault.id && !cf.missing.length && env.get('RECOVERY_VAULT_ID'),
     'Production is enabled. Restore the original vault and bucket bindings before setup.')
+  // Collect only local validation errors from the already approved batch.
+  // Never continue on to a provider after an access failure or invalid binding.
+  const problems = new Set<string>()
+  const inspectValue = (validate: () => void, context = '') => {
+    try { validate() }
+    catch (error) {
+      if (!(error instanceof Stop) || error.code !== 'failed') throw error
+      problems.add(context + error.message)
+    }
+  }
+  if (!groups.size || groups.has('drive'))
+    savedDriveProjects(vault, lab.test, lab.stage, error => problems.add(error.message))
+  for (const [title, label] of [['dashboards', 'owner'], ['dashboards', 'email'], ['monitoring', 'email']]) {
+    const address = vault.get(title, label)
+    if (address && !email.test(address)) problems.add('Check the email address in ' + title + '/' + label + ' in the lab vault.')
+  }
+  for (const [slot, [title, keys]] of Object.entries(cfSlots)) inspectValue(() => {
+    const { existing } = savedCredential(vault, slot, title, keys)
+    if (groups.has('cloudflare') || !existing[0]) cf.policies(slot)
+  })
+  const key = vault.get('recovery', 'public-key'), seed = vault.get('installer', 'otp')
+  if (key) inspectValue(() => verifyKey(io, key), 'Check recovery/public-key. ')
+  if (seed && !otp.test(seed)) problems.add('Check the existing installer OTP in 1Password (installer/otp).')
+  if (env.get('ACME_TERMS') && !terms.test(env.get('ACME_TERMS'))) problems.add('Check the accepted Let’s Encrypt agreement.')
+  const clients: [string, string][] = []
+  for (const [slot, [title]] of Object.entries(tsSlots)) inspectValue(() => {
+    const { existing: [client, secret] } = savedCredential(vault, slot, title, clientFields)
+    if (client && !groups.has('tailscale')) clients.push([client, secret])
+  })
+  if (problems.size) throw new Stop([...problems].join('\n'), 'invalid_settings', 1, {
+    resolution: 'Review these settings together. Keep existing credentials and check their history before replacing anything.',
+    effect: 'No changes made. Retrying checks the providers and reads the lab vault again.',
+    retry: 'homelab credentials status' + (lab.stage ? ' --staging' : ''),
+  })
   if (groups.size || active) check(cf.published() === active,
     'Production activation and the published enrollment Worker disagree. Reconcile them before rotating.')
   if (active && fleet && !journal.state.rotation) await checkEnrollment(lab)
-  if (!groups.size || groups.has('drive')) savedDriveProjects(vault, lab.test, lab.stage)
-  for (const [title, label] of [['dashboards', 'owner'], ['dashboards', 'email'], ['monitoring', 'email']]) {
-    const address = vault.get(title, label)
-    check(!address || email.test(address), 'Check the email address in ' + title + '/' + label + ' in the lab vault.')
-  }
-  for (const [slot, [title, keys]] of Object.entries(cfSlots)) {
-    const { existing } = savedCredential(vault, slot, title, keys)
-    if (groups.has('cloudflare') || !existing[0]) cf.policies(slot)
-  }
-  const key = vault.get('recovery', 'public-key'), seed = vault.get('installer', 'otp')
-  if (key) verifyKey(io, key)
-  check(!seed || otp.test(seed), 'Check the existing installer OTP in 1Password.')
-  check(!env.get('ACME_TERMS') || terms.test(env.get('ACME_TERMS')), 'Check the accepted Let’s Encrypt agreement.')
-  for (const [slot, [title]] of Object.entries(tsSlots)) {
-    const { existing: [client, secret] } = savedCredential(vault, slot, title, clientFields)
-    if (client && !groups.has('tailscale')) await verifyClient(io, client, secret)
-  }
+  for (const [client, secret] of clients) await verifyClient(io, client, secret)
   github.checkWorkflow('deploy')
   github.checkWorkflow('credentials')
 }

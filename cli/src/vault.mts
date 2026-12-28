@@ -70,9 +70,16 @@ export function stable(value: unknown, spaced = false): string {
     .map(k => JSON.stringify(k) + (spaced ? ': ' : ':') + stable(obj[k], spaced)).join(sep) + '}'
 }
 
+// Match op read op://vault/item/field across all sections. A field whose
+// ID and label both match still counts once. Edit that same object in place.
+function matchingFields(item: Data, label: string): Data[] {
+  check(Array.isArray(item.fields), 'Missing 1Password field list.')
+  return item.fields.filter((f: Data) => f.label === label || f.id === label)
+}
+
 function field(item: Data, label: string) {
-  const matches = item.fields.filter((f: Data) => f.label === label || f.id === label)
-  check(matches.length <= 1 && !matches[0]?.section, 'Resolve the ambiguous or sectioned 1Password field ' + label + '.')
+  const matches = matchingFields(item, label)
+  check(matches.length <= 1, 'Multiple 1Password fields match ' + label + '. Check labels and IDs across all sections.')
   return matches[0]
 }
 
@@ -169,6 +176,14 @@ export class Vault {
   get(title: string, label: string) {
     check(this.titles.has(title), 'Unknown vault entry.')
     return readField(this.items[title], label)
+  }
+
+  // Report only names from the lab schema, never provider-supplied data.
+  duplicates(schema: Record<string, string[]>) {
+    return Object.entries(schema).flatMap(([title, labels]) => {
+      const item = this.items[title]
+      return item ? labels.filter(key => matchingFields(item, key).length > 1).map(key => title + '/' + key) : []
+    })
   }
 
   put(title: string, values: Strings) {

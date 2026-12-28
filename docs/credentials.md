@@ -26,6 +26,13 @@ reading items. A signed-out Cloudflare session, for example, prompts a
 proposal to run `cf auth login`. That opens a browser and saves a local
 session. Approve that separately, then retry the check.
 
+Cloudflare sign-in can succeed while the account token permission check
+fails. Check [API Token Provisioning](https://developers.cloudflare.com/changelog/post/2026-10-01-account-api-token-provisioning/)
+on the selected account. If you missed the permission on the consent screen,
+approve a fresh [`cf auth login --force`](https://developers.cloudflare.com/cf/get-started/)
+and select it there. That replaces the local Cloudflare session. Setup stops
+before accessing 1Password in this case.
+
 For 1Password the check requests your [current user profile](https://www.1password.dev/cli/reference/management-commands/user)
 with `op user get --me`. The desktop app may ask you to authorize the
 terminal even when the app is open. `op whoami` can report no session
@@ -46,6 +53,20 @@ and stops on failure. Keep the operation name when reporting an error.
 Leave out vault names, item IDs and raw provider output. On macOS and Linux,
 the CLI uses `/bin/bash` and `/bin/cat` to pipe JSON into 1Password without
 putting it in command arguments or temporary files.
+
+Existing items can keep their fields in named or unnamed sections. Setup
+uses the same field labels and IDs as the [1Password secret references](https://www.1password.dev/cli/secret-reference-syntax)
+in the deployment workflows. A single match anywhere in the item is enough.
+If several fields match, setup lists the affected environment, item and
+field together before any writes. Check the listed items in 1Password.
+Keep the intended field and rename conflicting labels, including any
+that duplicate a built-in field ID. Moving a field to another section
+alone does not disambiguate it. No separate vault scan is needed.
+
+Setup checks the saved SSH key, installer OTP, contact addresses, provider
+credentials, Drive settings and agreement URL together. Review any reported
+problems as a batch before approving another read. An access denial or a
+conflicting lab identity stops setup immediately.
 
 If CLI integration is already enabled and the CLI sees no accounts on
 macOS 27, [check the terminal app's permissions](https://www.1password.dev/cli/app-integration).
@@ -89,7 +110,7 @@ diagnostics that may contain secrets and uses hidden prompts for tokens.
 
 | Tool | Prepare the owner session |
 | --- | --- |
-| [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Enable [desktop integration](https://www.1password.dev/cli/app-integration). Doctor checks the user, item and [service account](https://developer.1password.com/docs/cli/reference/management-commands/service-account/) flags. The account needs permission to create vaults and service accounts. |
+| [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Enable [desktop integration](https://www.1password.dev/cli/app-integration). Doctor checks the user, vault, item and [service account](https://developer.1password.com/docs/cli/reference/management-commands/service-account/) flags. The account needs permission to create vaults and service accounts. |
 | [GitHub CLI](https://cli.github.com/manual/gh_auth_login) `gh` | Run `gh auth login --web` as the repository owner. The GitHub `origin` must have `main` as its default branch and contain the enabled Deploy and Credential check workflows. |
 | [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) `cf` | Use `cf auth login` with the active zone, R2 enabled and [account token provisioning](https://developers.cloudflare.com/changelog/post/2026-10-01-account-api-token-provisioning/) plus permission to manage the listed resources. |
 | [Tailscale](https://tailscale.com/docs/reference/tailscale-cli) `tailscale` | Connect to the lab tailnet. Check `tailscale status`. Have an administrator session available for the initial trust setup and future issuer rotations. |

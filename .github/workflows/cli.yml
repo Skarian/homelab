@@ -57,6 +57,27 @@ jobs:
         env:
           TEST_OP_VERSION: ${{ matrix.op }}
         run: node --test test/first-run.mjs
+      - name: Check Cloudflare CLI requests with network access disabled
+        if: matrix.os == 'windows-2025' && matrix.node == 26
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/cf-fixture"
+          $archive = Join-Path $dir 'cf.tgz'
+          Invoke-WebRequest 'https://registry.npmjs.org/cf/-/cf-1.0.0-beta.17.tgz' -OutFile $archive
+          $expected = '2f0ec117de81c09558d9fffddd7ba292044d7be92556bfa16a9a53dfb269997e89d1788cf875c6895b7a666c9679418d981902155379cd68a68aaaba1a0749ae'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA512).Hash -ne $expected) { throw 'Unexpected cf package' }
+          npm install --prefix $dir --ignore-scripts --no-audit --no-fund --no-save $archive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:TEST_CF = Join-Path $dir 'node_modules/cf/bin/cf'
+          node --test test/provider-tools.mjs
+      - name: Check Drive setup up to the browser question with real rclone
+        if: matrix.os == 'ubuntu-24.04' && matrix.node == 24
+        run: |
+          dir=$(mktemp -d)
+          curl -fsSL --retry 3 https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-amd64.zip -o "$dir/rclone.zip"
+          echo "76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31  $dir/rclone.zip" | sha256sum -c -
+          unzip -qj "$dir/rclone.zip" '*/rclone' -d "$dir"
+          TEST_RCLONE="$dir/rclone" node --test test/provider-tools.mjs
       - name: Check the protected verification entry point without credentials
         if: matrix.os == 'ubuntu-24.04' && matrix.node == 24
         run: |

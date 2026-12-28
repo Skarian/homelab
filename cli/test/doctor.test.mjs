@@ -37,7 +37,8 @@ test('local doctor checks 1Password capabilities without sign-in, package manage
   const report = await p.doctor({}, tool => ['lego', 'rclone'].includes(tool) ? undefined : present())
   assert.equal(report.exit, 0)
   assert.ok(p.calls.includes('op user get --help'))
-  assert.ok(p.calls.every(cmd => /^(?:(?:git|gh|op) --version|openssl version|op (?:user get|item (?:list|get|create|edit)|service-account create) --help)$/.test(cmd)))
+  assert.ok(p.calls.every(cmd => /^(?:(?:git|gh|op) --version|openssl version|op (?:user get|item (?:list|get|create|edit)|vault create|service-account create) --help)$/.test(cmd)))
+  assert.ok(p.calls.includes('op vault create --help'))
   assert.ok(p.calls.includes('op service-account create --help'))
   assert.deepEqual(p.reads, [])
   assert.deepEqual(report.data.providers, [])
@@ -89,6 +90,10 @@ test('an inaccessible tool is distinct from a missing installation, including on
 
 test('read-only discovery can run without 1Password write features', async t => {
   const p = new Checks(t)
+  p.unsupported = 'op vault create --help'
+  await assert.rejects(p.execute(), /op vault create supports --description/)
+  p.unsupported = 'op item edit --help'
+  await assert.rejects(p.execute(), /op item edit supports --reveal and --vault/)
   p.unsupported = 'op service-account create --help'
   await assert.rejects(p.execute(), /--raw and --vault/)
   assert.deepEqual(p.reads, [])
@@ -354,6 +359,103 @@ test('first setup and reconciliation never list recovery items and still require
   assert.equal(p.reads.filter(c => c.startsWith('op item get - ')).length, 1)
   assert.ok(!p.reads.some(c => c.includes(p.vaults[1].id)))
   assert.deepEqual(p.snapshot(), before)
+})
+
+test('one batch previews eight existing items, keeps sectioned credentials and edits them in place', async t => {
+  const p = new Checks(t)
+  p.partialLab()
+  const recovery = structuredClone(p.item(0, 'recovery'))
+  const api = structuredClone(p.item(0, 'cloudflare').fields[0])
+  const before = p.snapshot()
+  p.json = true
+  const plan = await p.execute('init', preview)
+  assert.deepEqual(p.snapshot(), before)
+  assert.equal(p.reads.filter(c => c.startsWith('op item get ')).length, 1)
+  assert.equal(Object.keys(p.items[p.vaults[0].id]).length, 8)
+  assert.match(plan.text, /cloudflare\/tunnels-token/)
+  assert.doesNotMatch(plan.text, /recovery\/public-key|SSH public key|cloudflare\/api-token|NEVER_ECHO/)
+  p.json = false
+  await p.execute()
+  await p.proof()
+  assert.deepEqual(p.item(0, 'recovery'), recovery)
+  assert.deepEqual(p.item(0, 'cloudflare').fields[0], api)
+  await p.rotate(['cloudflare'])
+  await p.proof()
+  const fields = p.item(0, 'cloudflare').fields.filter(f => f.label === 'api-token')
+  assert.equal(fields.length, 1)
+  assert.notEqual(fields[0].value, api.value)
+  assert.deepEqual({ ...fields[0], value: api.value }, api)
+  const done = p.snapshot()
+  await p.execute()
+  assert.deepEqual(p.snapshot(), done)
+})
+
+test('one approved read reports unrelated saved settings together before token exchanges or writes', async t => {
+  const p = new Checks(t)
+  p.partialLab()
+  for (const title of ['installer', 'recovery', 'backup']) p.item(0, title).fields[0].value = secret
+  p.item(0, 'terraform').fields.pop()
+  p.envs.production.variables.ACME_TERMS = secret
+  p.op(['item', 'create', '-', '--vault', p.vaults[0].id], { title: 'vm-backup', category: 'LOGIN',
+    fields: [{ label: 'rclone-config', type: 'CONCEALED', value: secret }] })
+  const before = p.snapshot()
+  p.request = async () => assert.fail('Unexpected token exchange')
+  for (const args of [preview, {}]) {
+    p.calls = []
+    await assert.rejects(p.execute('init', args), error => {
+      assert.equal(error.code, 'invalid_settings')
+      for (const issue of ['/backup/rclone-config', '/vm-backup/rclone-config', 'installer/otp',
+        'recovery/public-key', 'incomplete credential in terraform', 'Let’s Encrypt'])
+        assert.ok(error.message.includes(issue), issue)
+      assert.doesNotMatch(error.message + JSON.stringify(error.guidance), /NEVER_ECHO/)
+      return true
+    })
+    assert.equal(p.reads.filter(c => c.startsWith('op item get ')).length, 1)
+    assert.deepEqual(p.snapshot(), before)
+  }
+})
+
+test('a Cloudflare token permission refusal explains the consent checkbox before any vault access', async t => {
+  const p = new Checks(t)
+  const run = p.run.bind(p)
+  p.run = (tool, args, opts) => {
+    if (tool === 'cf' && args.includes('permission-groups')) {
+      assert.equal(opts.failure(secret + ' network timeout'), undefined)
+      throw opts.failure(secret + ' 403 Forbidden')
+    }
+    return run(tool, args, opts)
+  }
+  await assert.rejects(p.execute('init', preview), error => {
+    assert.equal(error.code, 'provider')
+    assert.match(error.guidance.resolution, /API Token Provisioning.*cf auth login --force/)
+    assert.doesNotMatch(error.message + JSON.stringify(error.guidance), /NEVER_ECHO/)
+    return true
+  })
+  assert.equal(p.reads.some(cmd => cmd.startsWith('op ')), false)
+  assert.deepEqual(p.writes, [])
+})
+
+test('one read reports all duplicate credential matches without private field data or extra calls', async t => {
+  const p = new Checks(t)
+  p.partialLab()
+  const section = { id: 'x'.repeat(26), label: secret }
+  p.item(0, 'recovery').fields.push({ label: 'public-key', section, value: secret })
+  p.item(0, 'terraform').fields.push({ id: 'access-key-id', label: secret, section, value: secret })
+  p.item(0, 'github').fields.push(...Array(2).fill({ label: secret, section, value: secret }))
+  const before = p.snapshot()
+  for (const args of [preview, {}]) {
+    p.calls = []
+    await assert.rejects(p.execute('init', args), error => {
+      assert.equal(error.code, 'ambiguous_field')
+      assert.match(error.message, /production\/recovery\/public-key/)
+      assert.match(error.message, /production\/terraform\/access-key-id/)
+      assert.match(error.guidance.resolution, /label or ID/)
+      assert.doesNotMatch(error.message + JSON.stringify(error.guidance), /NEVER_ECHO|xxxx|github/)
+      return true
+    })
+    assert.equal(p.reads.filter(c => c.startsWith('op item get ')).length, 1)
+    assert.deepEqual(p.snapshot(), before)
+  }
 })
 
 test('mistaken production or staging bindings never enumerate recovery items', async t => {
