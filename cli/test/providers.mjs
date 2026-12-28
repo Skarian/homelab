@@ -181,7 +181,14 @@ export class Providers extends IO {
       Object.assign(entry, { id: String(Object.keys(rows).length).padStart(26, '0'), vault: { id: vault }, version: 0 })
     } else assert.equal(entry.version, rows[key].version)
     entry.version++
-    for (const f of entry.fields) f.id ??= f.label
+    // Custom fields can have opaque IDs and live in an unnamed section.
+    // Exercise that layout throughout setup, verification and rotation.
+    for (const f of entry.fields) if (!f.id) {
+      f.id = hex(13)
+      f.section ??= { id: 'add more' }
+      if (!entry.sections) entry.sections = []
+      if (!entry.sections.some(s => s.id === f.section.id)) entry.sections.push({ ...f.section })
+    }
     rows[entry.id] = entry
     this.writes.push(action + ' ' + entry.title)
     if (this.lost === entry.title) {
@@ -346,6 +353,33 @@ export class Providers extends IO {
     if (path.includes('files?')) return { files: this.marker ? [{ id: this.marker, ownedByMe: true }] : [] }
     if (bearer.startsWith('333') && !this.readable) return null
     return { id: this.marker, trashed: false }
+  }
+
+  // Existing lab from before guided setup. No receipts or recovery vault.
+  partialLab() {
+    const { id } = JSON.parse(this.op(['vault', 'create', domain]))
+    this.envs.production = {
+      policy: { deployment_branch_policy: { custom_branch_policies: true, protected_branches: false } },
+      rules: [{ name: 'main', type: 'branch' }], variables: {}, secrets: { OP_SERVICE_ACCOUNT_TOKEN: 'legacy' },
+    }
+    const entries = {
+      cloudflare: { 'api-token': secret }, terraform: { 'access-key-id': 'access', 'secret-access-key': secret },
+      tailscale: { 'client-id': 'client', 'client-secret': secret }, github: { 'actions-token': secret },
+      recovery: { 'public-key': 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB' },
+      installer: { otp: 'otpauth://totp/Homelab?secret=' + 'A'.repeat(32) },
+      'deploy-token': { password: secret },
+      backup: { 'rclone-config': '[gdrive]\ntype = drive\nscope = drive.file\nclient_id = 444-old.apps.googleusercontent.com\n' +
+        'client_secret = synthetic\ntoken = {"refresh_token":"synthetic"}\n' },
+    }
+    for (const [title, values] of Object.entries(entries)) {
+      this.op(['item', 'create', '-', '--vault', id], { title, category: 'LOGIN',
+        fields: Object.entries(values).map(([label, value]) => ({
+          label, value, type: label === 'otp' ? 'OTP' : label === 'public-key' ? 'STRING' : 'CONCEALED',
+          ...(label === 'password' && { id: 'password', purpose: 'PASSWORD' }),
+          ...(title === 'cloudflare' && { section: { id: 's'.repeat(26), label: 'Provider' } }),
+        })),
+      })
+    }
   }
 
   item(vault, title) { return Object.values(this.items[this.vaults[vault].id]).find(e => e.title === title) }

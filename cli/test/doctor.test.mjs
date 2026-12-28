@@ -356,6 +356,58 @@ test('first setup and reconciliation never list recovery items and still require
   assert.deepEqual(p.snapshot(), before)
 })
 
+test('one batch previews eight existing items, keeps sectioned credentials and edits them in place', async t => {
+  const p = new Checks(t)
+  p.partialLab()
+  const recovery = structuredClone(p.item(0, 'recovery'))
+  const api = structuredClone(p.item(0, 'cloudflare').fields[0])
+  const before = p.snapshot()
+  p.json = true
+  const plan = await p.execute('init', preview)
+  assert.deepEqual(p.snapshot(), before)
+  assert.equal(p.reads.filter(c => c.startsWith('op item get ')).length, 1)
+  assert.equal(Object.keys(p.items[p.vaults[0].id]).length, 8)
+  assert.match(plan.text, /cloudflare\/tunnels-token/)
+  assert.doesNotMatch(plan.text, /recovery\/public-key|SSH public key|cloudflare\/api-token|NEVER_ECHO/)
+  p.json = false
+  await p.execute()
+  await p.proof()
+  assert.deepEqual(p.item(0, 'recovery'), recovery)
+  assert.deepEqual(p.item(0, 'cloudflare').fields[0], api)
+  await p.rotate(['cloudflare'])
+  await p.proof()
+  const fields = p.item(0, 'cloudflare').fields.filter(f => f.label === 'api-token')
+  assert.equal(fields.length, 1)
+  assert.notEqual(fields[0].value, api.value)
+  assert.deepEqual({ ...fields[0], value: api.value }, api)
+  const done = p.snapshot()
+  await p.execute()
+  assert.deepEqual(p.snapshot(), done)
+})
+
+test('one read reports all duplicate credential matches without private field data or extra calls', async t => {
+  const p = new Checks(t)
+  p.partialLab()
+  const section = { id: 'x'.repeat(26), label: secret }
+  p.item(0, 'recovery').fields.push({ label: 'public-key', section, value: secret })
+  p.item(0, 'terraform').fields.push({ id: 'access-key-id', label: secret, section, value: secret })
+  p.item(0, 'github').fields.push(...Array(2).fill({ label: secret, section, value: secret }))
+  const before = p.snapshot()
+  for (const args of [preview, {}]) {
+    p.calls = []
+    await assert.rejects(p.execute('init', args), error => {
+      assert.equal(error.code, 'ambiguous_field')
+      assert.match(error.message, /production\/recovery\/public-key/)
+      assert.match(error.message, /production\/terraform\/access-key-id/)
+      assert.match(error.guidance.resolution, /label or ID/)
+      assert.doesNotMatch(error.message + JSON.stringify(error.guidance), /NEVER_ECHO|xxxx|github/)
+      return true
+    })
+    assert.equal(p.reads.filter(c => c.startsWith('op item get ')).length, 1)
+    assert.deepEqual(p.snapshot(), before)
+  }
+})
+
 test('mistaken production or staging bindings never enumerate recovery items', async t => {
   const p = new Checks(t)
   await p.execute('init', { staging: true })

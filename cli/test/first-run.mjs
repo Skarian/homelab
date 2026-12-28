@@ -11,7 +11,8 @@ import { Worker } from 'node:worker_threads'
 import { doctor } from '../dist/doctor.mjs'
 import { executable, IO } from '../dist/io.mjs'
 import { verifyKey } from '../dist/setup/access.mjs'
-import { Vault } from '../dist/vault.mjs'
+import { readField } from '../dist/vault.mjs'
+import { production } from '../dist/setup/proof.mjs'
 import { Providers } from './providers.mjs'
 
 function emptyProfile(cwd) {
@@ -54,12 +55,13 @@ test('real op with a clean profile stops doctor and preview without a vault requ
   assert.deepEqual(lab.writes, [])
 })
 
-test('real op reads eight managed items in one batch from a loopback Connect fixture', async t => {
+test('real op previews eight sectioned items in one batch and resolves the deployment references', async t => {
   const lab = new Providers(t)
-  const id = 'v'.repeat(26)
-  const rows = Array.from('abcdefgh', letter => ({
-    id: letter.repeat(26), title: 'test-' + letter, vault: { id }, version: 1, category: 'LOGIN',
-  }))
+  lab.partialLab()
+  const { id } = lab.vaults[0]
+  const rows = Object.values(lab.items[id])
+  assert.equal(rows.length, 8)
+  const before = lab.snapshot()
   // A separate event loop serves the synchronous CLI. Connect supports item get,
   // so supply the list locally and exercise the actual batch request and parser.
   const server = new Worker(new URL('./connect.mjs', import.meta.url), { workerData: rows, env: {} })
@@ -69,9 +71,13 @@ test('real op reads eight managed items in one batch from a loopback Connect fix
   const real = new IO()
   real.cwd = env.HOME
   let reads = 0
+  const fake = lab.run.bind(lab)
   lab.run = (tool, args, opts) => {
-    assert.equal(tool, 'op')
-    if (args[1] === 'list') return JSON.stringify(rows)
+    if (tool === 'ssh-keygen') {
+      assert.deepEqual(args, ['-lf', '-'])
+      return real.run(tool, args, opts)
+    }
+    if (tool !== 'op' || args[1] === 'list' || args.at(-1) === '--help') return fake(tool, args, opts)
     assert.deepEqual(args, ['item', 'get', '-', '--vault', id, '--reveal', '--format=json'])
     assert.equal(++reads, 1)
     // Compare with the original transport using only the synthetic profile.
@@ -80,9 +86,21 @@ test('real op reads eight managed items in one batch from a loopback Connect fix
     t.diagnostic('Direct Node stdin control exit status: ' + direct.status)
     return real.run(tool, args, { ...opts, isolated: true, env, timeout: 10 })
   }
-  const vault = new Vault(lab, 'fixture', [{ id, name: 'fixture' }], rows.map(row => row.title))
+  lab.json = true
+  const preview = await lab.execute('init', { 'dry-run': true, 'allow-providers': true, 'allow-vaults': true })
   assert.equal(reads, 1)
-  for (const row of rows) assert.equal(vault.items[row.title].id, row.id)
+  assert.deepEqual(lab.snapshot(), before)
+  assert.doesNotMatch(preview.text, /recovery\/public-key|SSH public key|NEVER_ECHO/)
+  // Deployment uses references without a section. Confirm op resolves both
+  // unnamed and named sections the same way as the owner's batch reader.
+  const missing = new Set(preview.data.gaps.join(' ').split(/[\s,]+/))
+  for (const row of rows) for (const label of production[row.title]) {
+    const value = readField(row, label)
+    if (!value) continue
+    assert.ok(!missing.has(row.title + '/' + label), row.title + '/' + label)
+    const ref = 'op://' + id + '/' + row.id + '/' + label + (label === 'otp' ? '?attribute=value' : '')
+    assert.equal(real.run('op', ['read', ref], { isolated: true, env, timeout: 10 }), value.trim())
+  }
 })
 
 test('real OpenSSH accepts the setup stdin format and rejects a malformed public key', () => {

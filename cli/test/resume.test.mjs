@@ -82,13 +82,7 @@ async function rehearse(t, mode, denyAccess) {
   const cert = staging && pair(reference.cwd, 'backup.staging.' + domain)
   const fixture = () => {
     const p = new Interrupted(t)
-    if (mode === 'partial') {
-      p.op(['vault', 'create', domain])
-      p.envs.production = {
-        policy: { deployment_branch_policy: { custom_branch_policies: true, protected_branches: false } },
-        rules: [{ name: 'main', type: 'branch' }], variables: {}, secrets: { OP_SERVICE_ACCOUNT_TOKEN: 'legacy' },
-      }
-    }
+    if (mode === 'partial') p.partialLab()
     const choose = p.file.bind(p)
     p.file = message => message.includes('Desktop client') ? choose(message) :
       message.includes('full chain') ? cert.chain : cert.key

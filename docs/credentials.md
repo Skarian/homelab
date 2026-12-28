@@ -47,6 +47,15 @@ Leave out vault names, item IDs and raw provider output. On macOS and Linux,
 the CLI uses `/bin/bash` and `/bin/cat` to pipe JSON into 1Password without
 putting it in command arguments or temporary files.
 
+Existing items can keep their fields in named or unnamed sections. Setup
+uses the same field labels and IDs as the [1Password secret references](https://www.1password.dev/cli/secret-reference-syntax)
+in the deployment workflows. A single match anywhere in the item is enough.
+If several fields match, setup lists the affected environment, item and
+field together before any writes. Check the listed items in 1Password.
+Keep the intended field and rename conflicting labels, including any
+that duplicate a built-in field ID. Moving a field to another section
+alone does not disambiguate it. No separate vault scan is needed.
+
 If CLI integration is already enabled and the CLI sees no accounts on
 macOS 27, [check the terminal app's permissions](https://www.1password.dev/cli/app-integration).
 In System Settings → Privacy & Security → Files & Folders, find the app that

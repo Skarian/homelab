@@ -153,6 +153,13 @@ async function inspect(io: IO, opts: Options) {
   const active = github.variables.LAB_ENABLED === 'true'
   const targets: [Environment, Vault, Schema][] = [[env, vault, production]]
   if (stage && test) targets.push([stage, test, trial])
+  const conflicts = targets.flatMap(([target, v, schema]) =>
+    v.duplicates(schema).map(path => target.name + '/' + path))
+  if (conflicts.length) throw new Stop('Multiple 1Password fields match ' + conflicts.join(', ') + '.', 'ambiguous_field', 1, {
+    resolution: 'Check the listed items in 1Password. Each field must match only once by label or ID across all sections. Keep the intended field and rename conflicting labels.',
+    effect: 'No changes made. Setup cannot safely choose a credential.',
+    retry: 'homelab credentials status' + (stage ? ' --staging' : ''),
+  })
   if (opts.resume) {
     const saved = journal.state.rotation ?? journal.state.last
     check(saved && resumeId(saved) === opts.resume && saved.staging === opts.stage,
@@ -218,7 +225,8 @@ function plan(lab: Setup, available: typeof executable) {
   })
   if (!github.variables.LAB_DOMAIN) gaps.push('Set GitHub repository variable LAB_DOMAIN to ' + domain)
   if (lab.sync) gaps.push('Update local config/domain to ' + domain + ' without committing or pushing')
-  if (!vault.get('recovery', 'public-key'))
+  const needsKey = !vault.get('recovery', 'public-key')
+  if (needsKey)
     prepare.push('Have a recovery SSH public key (.pub) ready. Setup checks it before making changes. Keep its private key on your device.')
   if (!vault.get('github', 'actions-token') || groups.has('github'))
     prepare.push('Generate a fine-grained GitHub token for this repository when prompted. Setup tests Actions write access with a skipped run.')
@@ -254,7 +262,8 @@ function plan(lab: Setup, available: typeof executable) {
   const pending = journal.state.rotation
   const effects = [
     ...(groups.size ? ['Replace the selected credentials, verify them, then retire superseded managed tokens.'] : [
-      'Fill missing settings above. Owner choices can open provider pages, request consent and list local SSH public keys.',
+      'Fill missing settings above. Owner choices can open provider pages and request consent.' +
+        (needsKey ? ' List local SSH public keys for selection.' : ''),
     ]),
     ...(!groups.size || groups.has('drive') ? ['Verify Drive grants. Missing or renewed grants require browser consent.' +
       (lab.stage ? ' Check staging isolation and create a private Drive marker if needed.' : '')] : []),
