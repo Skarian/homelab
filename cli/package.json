@@ -1,6 +1,6 @@
 {
   "name": "@skarian/homelab",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "Set up, inspect and operate a Homelab fork",
   "repository": "https://github.com/Skarian/homelab",
