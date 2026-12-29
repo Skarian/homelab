@@ -32,7 +32,18 @@ export async function cf(io: IO, args: string[], account?: string) {
     throw new Stop(reason + '\n' + detail, 'provider')
   }
   if (result && Object.hasOwn(result, 'result')) {
-    const paging = args[0] === 'zones' && args[1] === 'list' && args.includes('--page')
+    const paging = args.includes('--page') && (args[0] === 'zones' && args[1] === 'list' ||
+      args.slice(0, 3).join(' ') === 'accounts tokens list')
+    if (paging && result.result_info) {
+      const page = Number(args[args.indexOf('--page') + 1])
+      const size = Number(args[args.indexOf('--per-page') + 1])
+      const info = result.result_info
+      const count = result.result?.length
+      check((info.page ?? page) === page && (info.per_page ?? size) === size && (info.count ?? count) === count &&
+        ((info.total_pages ?? 0) <= page || count === size) &&
+        (info.total_count == null || count === Math.min(size, Math.max(0, info.total_count - (page - 1) * size))),
+        'Incomplete Cloudflare page. Check the selected account.')
+    }
     check(paging || (result.result_info?.total_pages ?? 1) <= 1,
       'Incomplete Cloudflare result. Check the selected account.')
     return result.result
@@ -128,23 +139,39 @@ export class Cloudflare implements Issuer {
   }
 
   async lookup(name: string) {
-    const rows = await cf(this.io, ['accounts', 'tokens', 'list', '--per-page', '100'], this.account)
-    check(Array.isArray(rows) && rows.length < 100, 'Cloudflare token list may be incomplete.')
-    const matches = rows.filter(t => t.name === name)
-    check(matches.length <= 1 && (!matches.length || identifier.test(matches[0].id)), 'Invalid or duplicate Cloudflare token names.')
-    return matches[0]?.id
+    // The account tokens endpoint caps pages at 50. A later page can hold an
+    // interrupted issuance or a second match, so always finish the scan.
+    const seen = new Set<string>()
+    let match: string | undefined
+    for (let page = 1; ; page++) {
+      const rows = await cf(this.io, ['accounts', 'tokens', 'list', '--per-page', '50', '--page', String(page)], this.account)
+      check(Array.isArray(rows) && rows.length <= 50, 'Unexpected Cloudflare token list.')
+      for (const row of rows) {
+        check(identifier.test(row?.id) && !seen.has(row.id) && typeof row.name === 'string',
+          'Invalid or repeated Cloudflare token page. Check the selected account.')
+        seen.add(row.id)
+        if (row.name !== name) continue
+        check(!match, 'Duplicate Cloudflare token names. Check the selected account.')
+        match = row.id
+      }
+      if (rows.length < 50) return match
+    }
   }
 
   async issue(slot: string, name: string) {
     const rules = this.policies(slot)
     const result = await cf(this.io, ['accounts', 'tokens', 'create', '--name', name, '--policies', JSON.stringify(rules)], this.account)
-    const id = result.id
-    check(identifier.test(id) && result.name === name && result.status === 'active' && result.value.length > 20,
-      'Cloudflare did not return an active token.')
+    const id = result?.id
+    check(typeof id === 'string' && identifier.test(id) && result.name === name && result.status === 'active' &&
+      typeof result.value === 'string' && result.value.length > 20,
+      'Cloudflare did not return an active ' + slot + ' token with its secret. Rerun setup to check the reserved token.')
     const details = await cf(this.io, ['accounts', 'tokens', 'get', id], this.account)
     const normalized = (policies: Data[]) => stable(policies.map(p =>
       stable([p.effect, p.resources, p.permission_groups.map((g: Data) => g.id).sort()])).sort())
-    check(details.name === name && normalized(details.policies) === normalized(rules), 'Cloudflare returned an unexpected token scope.')
+    check(details?.name === name && Array.isArray(details.policies) &&
+      details.policies.every((p: Data) => Array.isArray(p?.permission_groups) &&
+        p.permission_groups.every((g: Data) => typeof g?.id === 'string')) &&
+      normalized(details.policies) === normalized(rules), 'Cloudflare returned an unexpected token scope for ' + slot + '.')
     const values: Strings = slot === 'state' ? { 'access-key-id': id, 'secret-access-key': sha256(result.value) } :
       { [slots[slot][1][0]]: result.value }
     return { id, values }

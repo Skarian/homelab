@@ -1,0 +1,1350 @@
+{
+  "github": {
+    "source": "https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.2026-03-10.json",
+    "sha256": "8a634bfb82cca96f3daf1bd69f1af36d3970b68568c035f8d4b5c8111e945e54",
+    "routes": {
+      "GET /user": {},
+      "GET /repos/{owner}/{repo}": {},
+      "GET /repos/{owner}/{repo}/contents/{path}": {
+        "query": {
+          "ref": {
+            "type": "string"
+          }
+        }
+      },
+      "GET /repos/{owner}/{repo}/actions/variables": {
+        "query": {
+          "per_page": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          }
+        }
+      },
+      "POST /repos/{owner}/{repo}/actions/variables": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "GET /repos/{owner}/{repo}/actions/variables/{name}": {},
+      "GET /repos/{owner}/{repo}/actions/secrets": {
+        "query": {
+          "per_page": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          }
+        }
+      },
+      "GET /repos/{owner}/{repo}/environments": {
+        "query": {
+          "per_page": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          }
+        }
+      },
+      "GET /repos/{owner}/{repo}/environments/{environment_name}": {},
+      "PUT /repos/{owner}/{repo}/environments/{environment_name}": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "wait_timer": {
+              "type": "integer"
+            },
+            "prevent_self_review": {
+              "type": "boolean"
+            },
+            "reviewers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "User",
+                      "Team"
+                    ]
+                  },
+                  "id": {
+                    "type": "integer"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "deployment_branch_policy": {
+              "type": "object",
+              "properties": {
+                "protected_branches": {
+                  "type": "boolean"
+                },
+                "custom_branch_policies": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "protected_branches",
+                "custom_branch_policies"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "GET /repos/{owner}/{repo}/environments/{environment_name}/deployment-branch-policies": {
+        "query": {
+          "per_page": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          }
+        }
+      },
+      "POST /repos/{owner}/{repo}/environments/{environment_name}/deployment-branch-policies": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "branch",
+                "tag"
+              ]
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "GET /repos/{owner}/{repo}/environments/{environment_name}/variables": {
+        "query": {
+          "per_page": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          }
+        }
+      },
+      "POST /repos/{owner}/{repo}/environments/{environment_name}/variables": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "GET /repos/{owner}/{repo}/environments/{environment_name}/variables/{name}": {},
+      "PATCH /repos/{owner}/{repo}/environments/{environment_name}/variables/{name}": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "GET /repos/{owner}/{repo}/environments/{environment_name}/secrets": {
+        "query": {
+          "per_page": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          }
+        }
+      },
+      "GET /repos/{owner}/{repo}/environments/{environment_name}/secrets/public-key": {},
+      "GET /repos/{owner}/{repo}/environments/{environment_name}/secrets/{secret_name}": {},
+      "PUT /repos/{owner}/{repo}/environments/{environment_name}/secrets/{secret_name}": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "encrypted_value": {
+              "type": "string",
+              "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})$"
+            },
+            "key_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "encrypted_value",
+            "key_id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}": {
+        "path": {
+          "workflow_id": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        }
+      },
+      "POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches": {
+        "path": {
+          "workflow_id": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "ref": {
+              "type": "string"
+            },
+            "inputs": {
+              "type": "object",
+              "maxProperties": 25,
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "ref"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs": {
+        "path": {
+          "workflow_id": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "query": {
+          "actor": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "action_required",
+              "cancelled",
+              "failure",
+              "neutral",
+              "skipped",
+              "stale",
+              "success",
+              "timed_out",
+              "in_progress",
+              "queued",
+              "requested",
+              "waiting",
+              "pending"
+            ]
+          },
+          "per_page": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "created": {
+            "type": "string"
+          },
+          "exclude_pull_requests": {
+            "type": "boolean"
+          },
+          "check_suite_id": {
+            "type": "integer"
+          },
+          "head_sha": {
+            "type": "string"
+          }
+        }
+      },
+      "GET /repos/{owner}/{repo}/actions/runs/{run_id}": {
+        "path": {
+          "run_id": {
+            "type": "integer"
+          }
+        },
+        "query": {
+          "exclude_pull_requests": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs": {
+        "path": {
+          "run_id": {
+            "type": "integer"
+          }
+        },
+        "query": {
+          "filter": {
+            "type": "string",
+            "enum": [
+              "latest",
+              "all"
+            ]
+          },
+          "per_page": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          }
+        }
+      },
+      "GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}": {
+        "path": {
+          "run_id": {
+            "type": "integer"
+          },
+          "attempt_number": {
+            "type": "integer"
+          }
+        },
+        "query": {
+          "exclude_pull_requests": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs": {
+        "path": {
+          "run_id": {
+            "type": "integer"
+          },
+          "attempt_number": {
+            "type": "integer"
+          }
+        },
+        "query": {
+          "per_page": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  "cloudflare": {
+    "source": "https://raw.githubusercontent.com/cloudflare/api-schemas/main/openapi.json",
+    "sha256": "f87799e1f00b5a2e2aba70ffbc99af0cf0084f353e10e391bda9900a5335c449",
+    "routes": {
+      "GET /user": {},
+      "GET /zones": {
+        "query": {
+          "name": {
+            "type": "string",
+            "maxLength": 253
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "initializing",
+              "pending",
+              "active",
+              "moved"
+            ]
+          },
+          "type": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "full",
+                "partial",
+                "secondary",
+                "internal"
+              ]
+            }
+          },
+          "account.id": {
+            "type": "string"
+          },
+          "account.name": {
+            "type": "string",
+            "maxLength": 253
+          },
+          "page": {
+            "type": "number",
+            "minimum": 1
+          },
+          "per_page": {
+            "type": "number",
+            "minimum": 5,
+            "maximum": 50
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "name",
+              "status",
+              "account.id",
+              "account.name",
+              "plan.id"
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "match": {
+            "type": "string",
+            "enum": [
+              "any",
+              "all"
+            ]
+          }
+        }
+      },
+      "GET /zones/{zone_id}/dns_records": {
+        "path": {
+          "zone_id": {
+            "type": "string",
+            "maxLength": 32
+          }
+        },
+        "query": {
+          "name": {
+            "type": "string"
+          },
+          "name.exact": {
+            "type": "string"
+          },
+          "name.contains": {
+            "type": "string"
+          },
+          "name.startswith": {
+            "type": "string"
+          },
+          "name.endswith": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "A",
+              "AAAA",
+              "CAA",
+              "CERT",
+              "CNAME",
+              "DNSKEY",
+              "DS",
+              "HTTPS",
+              "LOC",
+              "MX",
+              "NAPTR",
+              "NS",
+              "OPENPGPKEY",
+              "PTR",
+              "SMIMEA",
+              "SRV",
+              "SSHFP",
+              "SVCB",
+              "TLSA",
+              "TXT",
+              "URI"
+            ]
+          },
+          "content": {
+            "type": "string"
+          },
+          "content.exact": {
+            "type": "string"
+          },
+          "content.contains": {
+            "type": "string"
+          },
+          "content.startswith": {
+            "type": "string"
+          },
+          "content.endswith": {
+            "type": "string"
+          },
+          "proxied": {
+            "type": "boolean"
+          },
+          "match": {
+            "type": "string",
+            "enum": [
+              "any",
+              "all"
+            ]
+          },
+          "comment": {
+            "type": "string"
+          },
+          "comment.present": {
+            "type": "string"
+          },
+          "comment.absent": {
+            "type": "string"
+          },
+          "comment.exact": {
+            "type": "string"
+          },
+          "comment.contains": {
+            "type": "string"
+          },
+          "comment.startswith": {
+            "type": "string"
+          },
+          "comment.endswith": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "tag.present": {
+            "type": "string"
+          },
+          "tag.absent": {
+            "type": "string"
+          },
+          "tag.exact": {
+            "type": "string"
+          },
+          "tag.contains": {
+            "type": "string"
+          },
+          "tag.startswith": {
+            "type": "string"
+          },
+          "tag.endswith": {
+            "type": "string"
+          },
+          "search": {
+            "type": "string"
+          },
+          "tag_match": {
+            "type": "string",
+            "enum": [
+              "any",
+              "all"
+            ]
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 6144
+          },
+          "prev_cursor": {
+            "type": "string",
+            "maxLength": 6144,
+            "minLength": 1
+          },
+          "page": {
+            "type": "number",
+            "minimum": 1
+          },
+          "per_page": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 5000000
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "type",
+              "name",
+              "content",
+              "ttl",
+              "proxied",
+              "created_on",
+              "modified_on"
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "include_shadow_metadata": {
+            "type": "boolean"
+          },
+          "shadowed_by_name": {
+            "type": "string"
+          },
+          "shadowing_name": {
+            "type": "string"
+          }
+        }
+      },
+      "POST /zones/{zone_id}/dns_records": {
+        "path": {
+          "zone_id": {
+            "type": "string",
+            "maxLength": 32
+          }
+        },
+        "query": {
+          "include_shadow_metadata": {
+            "type": "boolean"
+          }
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "comment": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 255,
+              "minLength": 1
+            },
+            "proxied": {
+              "type": "boolean"
+            },
+            "settings": {
+              "type": "object",
+              "properties": {
+                "ipv4_only": {
+                  "type": "boolean"
+                },
+                "ipv6_only": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "ttl": {
+              "type": "number",
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 30,
+                  "maximum": 86400
+                },
+                {
+                  "type": "number",
+                  "enum": [
+                    1
+                  ]
+                }
+              ]
+            },
+            "content": {
+              "type": "string"
+            },
+            "private_routing": {
+              "type": "boolean"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "A"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "GET /accounts/{account_id}/tokens": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 32
+          }
+        },
+        "query": {
+          "page": {
+            "type": "number",
+            "minimum": 1
+          },
+          "per_page": {
+            "type": "number",
+            "minimum": 5,
+            "maximum": 50
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "include_expired": {
+            "type": "boolean"
+          }
+        }
+      },
+      "POST /accounts/{account_id}/tokens": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 32
+          }
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "condition": {
+              "type": "object",
+              "properties": {
+                "request_ip": {
+                  "type": "object",
+                  "properties": {
+                    "in": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "not_in": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "expires_on": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "not_before": {
+              "type": "string"
+            },
+            "policies": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "effect": {
+                    "type": "string",
+                    "enum": [
+                      "allow",
+                      "deny"
+                    ]
+                  },
+                  "permission_groups": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "meta": {
+                          "type": "object",
+                          "properties": {
+                            "category": {
+                              "type": "string"
+                            },
+                            "deprecated": {
+                              "type": "string"
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "editable": {
+                              "type": "string"
+                            },
+                            "eol_at": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "scopes": {
+                              "type": "string"
+                            },
+                            "visibility": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "resources": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "effect",
+                  "permission_groups",
+                  "resources"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "name",
+            "policies"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "GET /accounts/{account_id}/tokens/permission_groups": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 32
+          }
+        },
+        "query": {
+          "name": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        }
+      },
+      "GET /accounts/{account_id}/tokens/{token_id}": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 32
+          },
+          "token_id": {
+            "type": "string",
+            "maxLength": 32
+          }
+        }
+      },
+      "DELETE /accounts/{account_id}/tokens/{token_id}": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 32
+          },
+          "token_id": {
+            "type": "string",
+            "maxLength": 32
+          }
+        }
+      },
+      "GET /accounts/{account_id}/r2/buckets": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32
+          }
+        },
+        "query": {
+          "name_contains": {
+            "type": "string"
+          },
+          "start_after": {
+            "type": "string"
+          },
+          "per_page": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "name"
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "cursor": {
+            "type": "string"
+          }
+        }
+      },
+      "POST /accounts/{account_id}/r2/buckets": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32
+          }
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "locationHint": {
+              "type": "string",
+              "enum": [
+                "apac",
+                "eeur",
+                "enam",
+                "weur",
+                "wnam",
+                "oc"
+              ]
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 3,
+              "pattern": "^[a-z0-9][a-z0-9-]*[a-z0-9]"
+            },
+            "storageClass": {
+              "type": "string",
+              "enum": [
+                "Standard",
+                "InfrequentAccess"
+              ]
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "GET /accounts/{account_id}/r2/buckets/{bucket_name}": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "bucket_name": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 3,
+            "pattern": "^[a-z0-9][a-z0-9-]*[a-z0-9]"
+          }
+        }
+      },
+      "GET /accounts/{account_id}/cfd_tunnel": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32
+          }
+        },
+        "query": {
+          "name": {
+            "type": "string"
+          },
+          "is_deleted": {
+            "type": "boolean"
+          },
+          "existed_at": {
+            "type": "string"
+          },
+          "uuid": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "was_active_at": {
+            "type": "string"
+          },
+          "was_inactive_at": {
+            "type": "string"
+          },
+          "include_prefix": {
+            "type": "string"
+          },
+          "exclude_prefix": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "inactive",
+              "degraded",
+              "healthy",
+              "down"
+            ]
+          },
+          "per_page": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "page": {
+            "type": "number",
+            "minimum": 1
+          }
+        }
+      },
+      "GET /accounts/{account_id}/workers/scripts-search": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32
+          }
+        },
+        "query": {
+          "name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "order_by": {
+            "type": "string",
+            "enum": [
+              "created_on",
+              "modified_on",
+              "name"
+            ]
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "per_page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "GET /accounts/{account_id}/workers/scripts": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32
+          }
+        },
+        "query": {
+          "tags": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "tailscale": {
+    "source": "https://api.tailscale.com/api/v2?outputOpenapiSchema=true",
+    "sha256": "406cf38b97f5d251409c8dea9924affb83b13db52536063274318eda2d005ce8",
+    "routes": {
+      "GET /device/{deviceId}": {
+        "query": {
+          "fields": {
+            "type": "string",
+            "enum": [
+              "all",
+              "default"
+            ]
+          }
+        }
+      },
+      "GET /tailnet/{tailnet}/acl": {
+        "query": {
+          "details": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GET /tailnet/{tailnet}/keys": {
+        "query": {
+          "all": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "all"
+        ]
+      },
+      "POST /tailnet/{tailnet}/keys": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "keyType": {
+              "type": "string",
+              "enum": [
+                "auth",
+                "client",
+                "federated"
+              ]
+            },
+            "description": {
+              "type": "string"
+            },
+            "capabilities": {
+              "type": "object",
+              "properties": {
+                "devices": {
+                  "type": "object",
+                  "properties": {
+                    "create": {
+                      "type": "object",
+                      "properties": {
+                        "reusable": {
+                          "type": "boolean"
+                        },
+                        "ephemeral": {
+                          "type": "boolean"
+                        },
+                        "preauthorized": {
+                          "type": "boolean"
+                        },
+                        "tags": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "nodeAttributes": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "oneOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "boolean"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "expirySeconds": {
+              "type": "integer"
+            },
+            "scopes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "issuer": {
+              "type": "string"
+            },
+            "subject": {
+              "type": "string"
+            },
+            "audience": {
+              "type": "string"
+            },
+            "customClaimRules": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "GET /tailnet/{tailnet}/keys/{keyId}": {},
+      "DELETE /tailnet/{tailnet}/keys/{keyId}": {},
+      "GET /tailnet/{tailnet}/services": {},
+      "GET /tailnet/{tailnet}/services/{serviceName}": {},
+      "PUT /tailnet/{tailnet}/services/{serviceName}": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "addrs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "name": {
+              "type": "string"
+            },
+            "displayName": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "comment": {
+              "type": "string"
+            },
+            "ports": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "drive": {
+    "source": "https://www.googleapis.com/discovery/v1/apis/drive/v3/rest",
+    "sha256": "908a3fdc4e767b3e0aebabdf3809561029a813820e70d84ef2c77c2188bcf266",
+    "routes": {
+      "GET /drive/v3/about": {
+        "query": {
+          "fields": {
+            "type": "string"
+          }
+        }
+      },
+      "GET /drive/v3/files": {
+        "query": {
+          "fields": {
+            "type": "string"
+          },
+          "pageToken": {
+            "type": "string"
+          },
+          "q": {
+            "type": "string"
+          }
+        }
+      },
+      "GET /drive/v3/files/{fileId}": {
+        "query": {
+          "fields": {
+            "type": "string"
+          }
+        }
+      },
+      "POST /drive/v3/files": {
+        "query": {
+          "fields": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "appProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

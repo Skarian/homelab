@@ -28,7 +28,7 @@ def one_use_key(tag):
         finally:
             conn.close()
 
-    form = urlencode({"client_id": os.environ["PLATFORM_CLIENT_ID"],
+    form = urlencode({"grant_type": "client_credentials", "client_id": os.environ["PLATFORM_CLIENT_ID"],
                       "client_secret": os.environ["PLATFORM_CLIENT_SECRET"]})
     bearer = post("oauth/token", {"Content-Type": "application/x-www-form-urlencoded"}, form)["access_token"]
     headers = {"Authorization": "Bearer " + bearer, "Content-Type": "application/json"}

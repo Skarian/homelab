@@ -9,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "deploy"), str(ROOT / "platform")]
@@ -125,6 +126,9 @@ class PrivateAccess(unittest.TestCase):
         self.assertEqual(dashboards.one_use_key("tag:homelab-pdm"), "one-use")
         oauth, create = conn.request.call_args_list
         self.assertEqual(oauth.args, ("POST", "/api/v2/oauth/token"))
+        self.assertEqual(oauth.kwargs["headers"]["Content-Type"], "application/x-www-form-urlencoded")
+        self.assertEqual(parse_qs(oauth.kwargs["body"], strict_parsing=True),
+                         {"grant_type": ["client_credentials"], "client_id": ["id"], "client_secret": ["fixture-only"]})
         self.assertEqual(create.args, ("POST", "/api/v2/tailnet/-/keys"))
         self.assertEqual(create.kwargs["headers"]["Authorization"], "Bearer bearer")
         self.assertEqual(json.loads(create.kwargs["body"]), {"expirySeconds": 600, "capabilities": {

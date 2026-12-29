@@ -58,12 +58,21 @@ test('real op with a clean profile stops doctor and preview without a vault requ
   assert.deepEqual(lab.writes, [])
 })
 
-test('real op previews eight sectioned items in one batch and resolves the deployment references', async t => {
+for (const state of ['partial', 'newly generated']) {
+  test('real op previews the ' + state + ' vault in one batch and resolves deployment references',
+    t => checkVault(t, state))
+}
+
+async function checkVault(t, state) {
   const lab = new Providers(t)
-  lab.partialLab()
+  if (state === 'partial') lab.partialLab()
+  else {
+    writeFileSync(join(lab.cwd, '.ssh/key.pub'), 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB\n')
+    await lab.execute()
+  }
   const { id } = lab.vaults[0]
   const rows = Object.values(lab.items[id])
-  assert.equal(rows.length, 8)
+  assert.equal(rows.length, state === 'partial' ? 8 : Object.keys(production).length + 1)
   const before = lab.snapshot()
   // A separate event loop serves the synchronous CLI. Connect supports item get,
   // so supply the list locally and exercise the actual batch request and parser.
@@ -93,18 +102,19 @@ test('real op previews eight sectioned items in one batch and resolves the deplo
   const preview = await lab.execute('init', { 'dry-run': true, 'allow-providers': true, 'allow-vaults': true })
   assert.equal(reads, 1)
   assert.deepEqual(lab.snapshot(), before)
+  if (state !== 'partial') assert.deepEqual(preview.data.gaps, [])
   assert.doesNotMatch(preview.text, /recovery\/public-key|SSH public key|NEVER_ECHO/)
   // Deployment uses references without a section. Confirm op resolves both
   // unnamed and named sections the same way as the owner's batch reader.
   const missing = new Set(preview.data.gaps.join(' ').split(/[\s,]+/))
-  for (const row of rows) for (const label of production[row.title]) {
+  for (const row of rows) for (const label of production[row.title] ?? []) {
     const value = readField(row, label)
     if (!value) continue
     assert.ok(!missing.has(row.title + '/' + label), row.title + '/' + label)
     const ref = 'op://' + id + '/' + row.id + '/' + label + (label === 'otp' ? '?attribute=value' : '')
     assert.equal(await real.run('op', ['read', ref], { isolated: true, env, timeout: 10 }), value.trim())
   }
-})
+}
 
 test('real OpenSSH accepts the setup stdin format and rejects a malformed public key', async () => {
   const io = new IO()

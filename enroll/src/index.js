@@ -352,7 +352,8 @@ ordering = "network-online"
   async tailscale(path, init, metadata) {
     const oauth = await fetch('https://api.tailscale.com/api/v2/oauth/token', {
       method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10_000),
-      body: new URLSearchParams({ client_id: this.env.TAILSCALE_CLIENT_ID, client_secret: this.env.TAILSCALE_CLIENT_SECRET }),
+      body: new URLSearchParams({ grant_type: 'client_credentials',
+        client_id: this.env.TAILSCALE_CLIENT_ID, client_secret: this.env.TAILSCALE_CLIENT_SECRET }),
     })
     if (!oauth.ok) throw Object.assign(new Error('Tailscale OAuth rejected'), {
       reference: await providerFailure(this, 'POST Tailscale OAuth token', oauth, [], metadata),
@@ -360,7 +361,8 @@ ordering = "network-online"
     const { access_token } = await oauth.json()
     if (!access_token) throw new Error('Tailscale OAuth response is missing access_token')
     const response = await fetch(`https://api.tailscale.com/api/v2${path}`, {
-      ...init, headers: { Authorization: `Bearer ${access_token}` }, redirect: 'manual', signal: AbortSignal.timeout(10_000),
+      ...init, headers: { Authorization: `Bearer ${access_token}`, ...(init.body && { 'Content-Type': 'application/json' }) },
+      redirect: 'manual', signal: AbortSignal.timeout(10_000),
     })
     if (!response.ok) throw Object.assign(new Error('Tailscale request rejected'), {
       reference: await providerFailure(this, init.method === 'POST' ? 'POST Tailscale host key' : 'GET Tailscale device',
@@ -404,7 +406,8 @@ ordering = "network-online"
       // This compatibility date supports manual redirects. Reject all 3xx
       // via response.ok below without forwarding the bearer token.
       method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10_000),
-      headers: { Authorization: `Bearer ${this.env.GITHUB_TOKEN}`, 'User-Agent': 'homelab-enroll', 'X-GitHub-Api-Version': '2026-03-10' },
+      headers: { Authorization: `Bearer ${this.env.GITHUB_TOKEN}`, 'User-Agent': 'homelab-enroll',
+        'Content-Type': 'application/json', 'X-GitHub-Api-Version': '2026-03-10' },
       body: JSON.stringify({ ref: 'main', inputs }),
     })
     if (!response.ok) {
