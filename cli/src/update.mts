@@ -1,4 +1,6 @@
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { Diagnostics, providerMessage } from './diagnostics.mts'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -41,12 +43,15 @@ export function releaseInfo(result: Data, current: string) {
 
 type Release = ReturnType<typeof releaseInfo>
 
-export async function* releaseBytes(release: { url: string, size: number }, timeout: number) {
+export async function* releaseBytes(release: { url: string, size: number }, timeout: number, trace = new Diagnostics()) {
   const error = 'The GitHub release download failed. Check connectivity and retry.'
+  const started = Date.now()
   const signal = AbortSignal.timeout(timeout)
   let url = release.url
   for (let count = 0; count < 4; count++) {
     const response = await fetch(url, { signal, redirect: 'manual', credentials: 'omit' })
+    const requestId = response.headers.get('x-github-request-id') || response.headers.get('x-ms-request-id') || ''
+    trace.event('download', { host: new URL(url).hostname, status: response.status, requestId, ms: Date.now() - started })
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       await response.body?.cancel()
       const dest = new URL(response.headers.get('location') ?? '', url)
@@ -55,38 +60,54 @@ export async function* releaseBytes(release: { url: string, size: number }, time
       url = dest.href
       continue
     }
-    check(response.status === 200 && response.body, error)
+    if (response.status !== 200 || !response.body) {
+      const chunks: Buffer[] = []
+      let n = 0
+      if (response.body) for await (const chunk of response.body) {
+        if ((n += chunk.length) > 16 * 1024 * 1024) break
+        chunks.push(Buffer.from(chunk))
+      }
+      const message = providerMessage(Buffer.concat(chunks).toString('utf8'), trace)
+      throw new Stop(trace.clean([error, 'HTTP ' + response.status + ' ' + response.statusText,
+        requestId && 'Request ID  ' + requestId, message, n > 16 * 1024 * 1024 && 'Error body exceeded 16 MiB.'].filter(Boolean).join('\n')))
+    }
     let size = 0
     for await (const chunk of response.body) {
       size += chunk.length
-      check(size <= release.size, error)
+      check(size <= release.size, error + ' Expected ' + release.size + ' bytes, received at least ' + size + '.')
       yield chunk
     }
-    check(size === release.size, error)
+    check(size === release.size, error + ' Expected ' + release.size + ' bytes, received ' + size + '.')
     return
   }
-  throw new Stop(error)
+  throw new Stop(error + ' Exceeded the release redirect limit.')
 }
 
-export async function download(release: Release): Promise<Buffer> {
+export async function download(release: Release, trace?: Diagnostics): Promise<Buffer> {
   const chunks = []
-  for await (const chunk of releaseBytes(release, 90_000)) chunks.push(chunk)
+  for await (const chunk of releaseBytes(release, 90_000, trace)) chunks.push(chunk)
   return Buffer.concat(chunks)
 }
 
-function probe(prefix: string, version: string, cwd: string) {
+async function probe(io: IO, prefix: string, version: string, cwd: string) {
   const path = installed(prefix)
   const manifest = decode(readFileSync(join(path, 'package.json'), 'utf8'))
   const message = 'The installed CLI failed its version check.'
   check(manifest.name === versions.name && manifest.version === version && manifest.bin.homelab === 'dist/main.mjs' &&
     !Object.keys(manifest.dependencies ?? {}).length, message)
-  const result = spawnSync(process.execPath, [join(path, 'dist/main.mjs'), 'version', '--json'], {
-    cwd, timeout: 20_000, windowsHide: true, env: childEnv('node'), encoding: 'utf8',
-  })
-  check(result.status === 0 && decode(result.stdout, message).data?.version === version, message)
+  let result
+  try {
+    result = await promisify(execFile)(process.execPath, [join(path, 'dist/main.mjs'), 'version', '--json'], {
+      cwd, timeout: 20_000, windowsHide: true, env: childEnv('node'), encoding: 'utf8',
+    })
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException & { stderr?: string }
+    throw new Stop(message + '\n' + io.diagnostics.clean([err.code, err.stderr || io.diagnostics.describe(error)].join(' ')))
+  }
+  check(decode(result.stdout, message).data?.version === version, message)
 }
 
-export function installRelease(io: IO, release: Release, bytesData: Buffer) {
+export async function installRelease(io: IO, release: Release, bytesData: Buffer) {
   check(bytesData.length === release.size && 'sha256:' + sha256(bytesData) === release.digest,
     'Release digest mismatch. Your current installation was not changed.')
   const prefix = resolve(root, process.platform === 'win32' ? '../../..' : '../../../..')
@@ -106,29 +127,34 @@ export function installRelease(io: IO, release: Release, bytesData: Buffer) {
     try {
       writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 })
       locked = true
-    } catch { throw new Stop('Another update is running or the global folder is not writable. Check permissions and .homelab-update.lock.') }
+    } catch (error) {
+      io.diagnostics.capture('Lock the global CLI folder', error)
+      throw new Stop('Another update is running or the global folder is not writable. Check permissions and .homelab-update.lock.')
+    }
     writeFileSync(next, bytesData, { flag: 'wx', mode: 0o600 })
-    install(next, stage)
-    probe(stage, release.latest, dir)
+    await install(next, stage)
+    await probe(io, stage, release.latest, dir)
     // Pack the exact working copy before replacing it. Keep npm in charge
     // of its platform-specific shims and permissions, including on Windows.
     spin.update(`Backing up homelab ${release.current} and installing ${release.latest}...`)
-    probe(prefix, release.current, dir)
-    const prior = decode(npm(['pack', root, '--json']))[0]
+    await probe(io, prefix, release.current, dir)
+    const prior = decode(await npm(['pack', root, '--json']))[0]
     check(prior.version === release.current && prior.name === versions.name && /^[\w.-]+\.tgz$/.test(prior.filename),
       'Could not back up the current CLI version for rollback.')
     const backup = join(dir, prior.filename)
     try {
-      install(next, prefix)
-      probe(prefix, release.latest, dir)
+      await install(next, prefix)
+      await probe(io, prefix, release.latest, dir)
       spin.done(`Installed homelab ${release.latest}`)
-    } catch {
+    } catch (error) {
+      io.diagnostics.capture('Install the new CLI', error)
       spin.update(`Update failed. Restoring homelab ${release.current}...`)
       try {
-        install(backup, prefix)
-        probe(prefix, release.current, dir)
+        await install(backup, prefix)
+        await probe(io, prefix, release.current, dir)
         spin.fail(`Update failed. Restored homelab ${release.current}`)
-      } catch {
+      } catch (rollback) {
+        io.diagnostics.capture('Restore the previous CLI', rollback)
         retain = true
         spin.fail('Update and rollback failed')
         throw new Stop('Update and automatic rollback failed. Reinstall the saved package with npm install -g ' + backup, 'rollback_failed')
@@ -139,8 +165,10 @@ export function installRelease(io: IO, release: Release, bytesData: Buffer) {
     if (!(err instanceof Stop && (err.code === 'rolled_back' || err.code === 'rollback_failed'))) spin.fail('Update stopped')
     throw err
   } finally {
-    if (locked) rmSync(lock, { force: true })
-    if (!retain) rmSync(dir, { recursive: true, force: true })
+    try { if (locked) rmSync(lock, { force: true }) }
+    catch (error) { io.diagnostics.capture('Release the CLI update lock', error) }
+    try { if (!retain) rmSync(dir, { recursive: true, force: true }) }
+    catch (error) { io.diagnostics.capture('Remove temporary update files', error) }
   }
 }
 
@@ -167,13 +195,14 @@ export async function update(io: IO, checkOnly: boolean): Promise<Result> {
   const dlSpin = io.spin(`Downloading homelab ${latest} (${bytes(release.size)})...`)
   let payload: Buffer
   try {
-    payload = await download(release)
+    payload = await download(release, io.diagnostics)
     dlSpin.done(`Downloaded homelab ${latest}`)
-  } catch {
+  } catch (error) {
+    io.diagnostics.capture('Download the CLI', error)
     dlSpin.fail('Download failed')
     throw new Stop('Could not download the GitHub release safely. Your current installation was not changed.')
   }
-  installRelease(io, release, payload)
+  await installRelease(io, release, payload)
   return {
     data: { current: latest, previous: current, latest, available: false, updated: true },
     text: `Updated homelab from ${current} to ${latest}.`,

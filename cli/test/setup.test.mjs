@@ -247,7 +247,7 @@ test('GitHub repository-scope secrets, foreign Workers and pending enrollments b
   p.active()
   p.fleet.first.state = 'joined'
   const state = p.snapshot()
-  await assert.rejects(p.rotate(['access']), /pending enrollments/)
+  await assert.rejects(p.rotate(['access']), /pending enrollments[\s\S]*first is joined/)
   assert.deepEqual(p.snapshot(), state)
 })
 
@@ -421,31 +421,31 @@ test('successful credential check alone cannot authorize retirement after a fail
   assert.equal(created(p).length, 8)
 })
 
-test('optimistic vault edits preserve unrelated fields and reject parallel changes, archives and attachments', t => {
+test('optimistic vault edits preserve unrelated fields and reject parallel changes, archives and attachments', async t => {
   const p = new Providers(t)
   p.op(['vault', 'create', domain])
-  const vault = new Vault(p, domain, p.vaults, ['worker'])
-  vault.put('worker', { password: 'a'.repeat(48), unrelated: 'preserve' })
+  const vault = await Vault.open(p, domain, p.vaults, ['worker'])
+  await vault.put('worker', { password: 'a'.repeat(48), unrelated: 'preserve' })
   const entry = p.item(0, 'worker')
-  vault.put('worker', { password: 'c'.repeat(48) })
+  await vault.put('worker', { password: 'c'.repeat(48) })
   assert.equal(vault.get('worker', 'unrelated'), 'preserve')
   assert.equal(vault.items.worker.id, entry.id)
   p.item(0, 'worker').version++
-  assert.throws(() => vault.put('worker', { password: 'b'.repeat(48) }), /Another process/)
+  await assert.rejects(vault.put('worker', { password: 'b'.repeat(48) }), /Another process/)
   const item = p.item(0, 'worker')
   item.state = 'ARCHIVED'
-  assert.throws(() => vault.load(), /archived/)
+  await assert.rejects(vault.load(), /archived/)
   item.state = 'ACTIVE'
   item.title = 'Worker'
-  assert.throws(() => vault.load(), /renamed/)
+  await assert.rejects(vault.load(), /renamed/)
   item.title = 'worker'
   p.items[vault.id].other = item
-  assert.throws(() => vault.load(), /duplicate/)
+  await assert.rejects(vault.load(), /duplicate/)
   delete p.items[vault.id].other
   for (const key of ['files', 'passkeys']) {
-    vault.load()
+    await vault.load()
     vault.items.worker[key] = [{}]
-    assert.throws(() => vault.put('worker', { password: 'different' }), /passkeys/)
+    await assert.rejects(vault.put('worker', { password: 'different' }), /passkeys/)
   }
 })
 

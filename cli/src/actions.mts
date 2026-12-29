@@ -4,8 +4,8 @@ import { GitHub } from './github.mts'
 import { badge, fields, heading, section, table, utc, type Result } from './output.mts'
 import { stable } from './vault.mts'
 
-function dispatched(gh: GitHub, workflow: string, inputs: Data, label: string): Result {
-  const run = gh.dispatch(workflow, inputs)
+async function dispatched(gh: GitHub, workflow: string, inputs: Data, label: string): Promise<Result> {
+  const run = await gh.dispatch(workflow, inputs)
   const url = gh.url(run)
   return {
     data: { workflow, run, url, status: 'dispatched' },
@@ -90,7 +90,7 @@ export async function power(lab: Lab, kind: string, verb: string, selector: stri
     lab.io.note(preview, 'Power change')
     await lab.io.confirm(`Send this ${action} request now?`, { active: `Yes, ${action}`, inactive: 'No, cancel' })
   }
-  const gh = lab.owner('power', ['LAB_ENABLED', 'LAB_PLATFORM', 'LAB_POWER'])
+  const gh = await lab.owner('power', ['LAB_ENABLED', 'LAB_PLATFORM', 'LAB_POWER'])
   const label = whole
     ? `${action === 'shutdown' ? 'Shutdown' : 'Reboot'} request sent for host ${host.name}.`
     : `${action === 'shutdown' ? 'Stop' : action === 'start' ? 'Start' : 'Reboot'} request sent for VM ${vm!.name} (${vm!.id}).`
@@ -214,7 +214,7 @@ export async function restore(lab: Lab, selector: string, args: Data): Promise<R
     args.prepare ? 'Save this restore request for approval (valid for 1 hour)?' : 'Start this isolated restore now?',
     { allowYes: true, active: args.prepare ? 'Yes, save request' : 'Yes, restore', inactive: 'No, cancel' },
   )
-  const gh = args.prepare ? undefined : lab.owner('restore', restoreSwitches)
+  const gh = args.prepare ? undefined : await lab.owner('restore', restoreSwitches)
   const ticket = await lab.worker('request-restore', job)
   check(typeof ticket.id === 'string' && requestId.test(ticket.id), 'No valid restore receipt was returned. Check homelab backup history.')
   if (!gh) {
@@ -236,7 +236,7 @@ export async function approve(lab: Lab, request: string): Promise<Result> {
   const { source, snapshot, destination, generation, target, storage } = row
   const host = await lab.host(destination)
   check(host.generation === generation, 'The destination host generation changed. Review the host before preparing a new restore.')
-  const gh = lab.owner('restore', restoreSwitches)
+  const gh = await lab.owner('restore', restoreSwitches)
   lab.io.note(fields({
     'From host': source,
     Snapshot: snapshot,
@@ -252,8 +252,8 @@ export async function approve(lab: Lab, request: string): Promise<Result> {
 }
 
 export async function staging(lab: Lab, command: string, args: Data): Promise<Result> {
-  const gh = lab.owner('staging', command === 'start' ? ['LAB_STAGING'] : [])
-  const runs: Data[] = gh.api('actions/workflows/staging.yml/runs?branch=main&event=workflow_dispatch&per_page=100').workflow_runs
+  const gh = await lab.owner('staging', command === 'start' ? ['LAB_STAGING'] : [])
+  const runs: Data[] = (await gh.api('actions/workflows/staging.yml/runs?branch=main&event=workflow_dispatch&per_page=100')).workflow_runs
   const active = runs.filter(r => r.status !== 'completed' && r.head_branch === 'main' && r.event === 'workflow_dispatch' &&
     r.path === '.github/workflows/staging.yml' && r.actor.login === gh.login && r.run_attempt === 1)
   if (command === 'status') {
@@ -281,7 +281,7 @@ export async function staging(lab: Lab, command: string, args: Data): Promise<Re
     await lab.io.confirm(`Stop staging run ${run} early and start cleanup?`, {
       allowYes: true, active: 'Yes, stop', inactive: 'No, cancel',
     })
-    gh.api('actions/runs/' + run + '/cancel', 'POST')
+    await gh.api('actions/runs/' + run + '/cancel', 'POST')
     return {
       data: { run, url: gh.url(run), status: 'cancellation_requested' },
       text: `Stop requested for staging run ${run}.\nConfirm teardown finishes at ${gh.url(run)}`,

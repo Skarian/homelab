@@ -9,6 +9,20 @@ export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main GITHUB_RUN
 export LIVE_TEST=1 CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef
 export AWS_ACCESS_KEY_ID=fake AWS_SECRET_ACCESS_KEY=fake CLOUDFLARE_API_TOKEN=fake
 source tests/live/replacement.sh
+(
+  export DOMAIN=lab.test ENROLL_URL=https://enroll.lab.test
+  trial_api() {
+    [[ $1 == diagnostics ]] || return 1
+    echo read >> "$tmp/trial-reads"
+    echo '{"events":[{"message":"private failed phase"}],"ignored":"private-extra"}'
+  }
+  evidence() { jq -e 'keys==["events"] and .events[0].message=="private failed phase"' "$1" >/dev/null; }
+  if save_trial_errors; then exit 1; fi
+  test ! -e "$tmp/trial-reads"
+  ENROLL_URL=https://enroll-test-91-1.lab.test save_trial_errors > "$tmp/public"
+  test -s "$tmp/trial-reads"
+  test ! -s "$tmp/public"
+)
 trial_api() {
   jq -n --arg run "$callback" --arg host "$TEST_HOST" '{hosts:{($host):{generation:2,run:$run}}}'
 }
@@ -52,8 +66,10 @@ grep -Fx retry "$tmp/retries"
   generation=2
   if TEST_HOST=lab-92-1 reboot_replacement; then exit 1; fi
   test ! -e "$tmp/reboots"
-  if device=different reboot_replacement; then exit 1; fi
-  if ip=100.64.0.8 reboot_replacement; then exit 1; fi
+  if device=different reboot_replacement 2>"$tmp/identity"; then exit 1; fi
+  grep -Fq 'Tailscale device ID changed' "$tmp/identity"
+  if ip=100.64.0.8 reboot_replacement 2>"$tmp/address"; then exit 1; fi
+  grep -Fq 'Tailscale address changed' "$tmp/address"
   reboot_replacement
   test "$(wc -l < "$tmp/reboots")" = 3
 )

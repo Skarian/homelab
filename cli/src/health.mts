@@ -1,4 +1,5 @@
-import { check, safe, type Data } from './io.mts'
+import { providerMessage } from './diagnostics.mts'
+import { allReads, check, safe, type Data } from './io.mts'
 import { Lab } from './lab.mts'
 import { badge, fields, heading, percent, relative, section, table, utc, type Result } from './output.mts'
 
@@ -108,7 +109,7 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
     // directly as well, and make incomplete live coverage visible.
     resources = live ? await lab.pdm('resources/list?max-age=0') : []
     const active = state.active.filter((id: string) => !name || id.startsWith(name + '/'))
-    const rows = await Promise.all(hosts.map(async h => {
+    const rows = await allReads(hosts.map(async h => {
       const report = state.reports[h.name]
       const current = h.state === 'verified' && report?.generation === h.generation && report?.at
       const fresh = !!current && report.at <= Date.now() && Date.now() - report.at < 15 * 60_000
@@ -116,11 +117,22 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
       let online: boolean | undefined
       if (live && h.state === 'verified') {
         const matches = resources.filter(r => r.remote === h.name)
+        const action = 'Read Proxmox Datacenter Manager status for ' + h.name
+        for (const match of matches) if (match.error)
+          lab.io.diagnostics.failure(action, typeof match.error === 'string' ? match.error :
+            providerMessage(JSON.stringify(match.error), lab.io.diagnostics) || 'The remote reported an unreadable error.')
         try {
           const nodes = await lab.pdm('pve/remotes/' + h.name + '/nodes')
           online = matches.length === 1 && !matches[0].error && !!matches[0].resources?.length &&
             nodes.length === 1 && nodes[0].node === h.name && nodes[0].status === 'online'
-        } catch { online = false }
+          if (!online && !matches.some(row => row.error))
+            lab.io.diagnostics.failure(action, 'Expected one online node with resources. Found ' + matches.length +
+              ' remote entries, ' + (matches[0]?.resources?.length ?? 0) + ' resources and ' + nodes.length +
+              ' nodes. Status  ' + (nodes[0]?.status ?? 'unknown'))
+        } catch (error) {
+          lab.io.diagnostics.capture(action, error)
+          online = false
+        }
       }
       const status = h.state !== 'verified' ? h.state : !current ? 'waiting' : !fresh ? 'stale' :
         online === false ? 'unreachable' : incidents.length ? 'degraded' : 'healthy'
@@ -129,6 +141,12 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
     }))
     spin.clear()
     const healthy = !!rows.length && !active.length && rows.every(row => row.status === 'healthy')
+    const issues = [
+      ...(!rows.length ? ['No hosts are enrolled.'] : []),
+      ...rows.filter(h => h.status !== 'healthy').map(h => h.name + ' is ' + h.status +
+        (h.report?.at ? '. Last report ' + utc(h.report.at) : '')),
+      ...active.map(describeIncident),
+    ]
     const urls = {
       management: 'https://home.' + lab.domain,
       backup: 'https://backup.' + lab.domain,
@@ -159,7 +177,7 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
       lines.push(section('Links', [fields({ Management: urls.management, Backups: urls.backup, Enrollment: urls.enrollment }, '  ')]))
     }
     return {
-      data: { domain: lab.domain, healthy, emailEnabled: state.enabled, hosts: rows, active,
+      data: { domain: lab.domain, healthy, emailEnabled: state.enabled, hosts: rows, active, issues,
         ...(name ? {} : { jobs: state.jobs }), ...(command === 'status' && { urls }) },
       text: lines.join('\n\n'),
       exit: command === 'health' && !healthy ? 4 : 0,

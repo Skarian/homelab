@@ -1,3 +1,5 @@
+import { hostFailure, record, rejected, requestObject } from './diagnostics.js'
+
 const minute = 60_000, day = 1440 * minute
 const key = 'monitor'
 const backupJobs = ['verify', 'gc']
@@ -24,7 +26,7 @@ function packages(prefix, sample, previous, active) {
 
 // A read-only GitHub call cannot prove that the token can dispatch Deploy.
 // Check the exact workflow, with every job disabled, even during long quiet periods.
-export async function checkDispatch(store, now, force = false) {
+export async function checkDispatch(store, now, force = false, failure = {}) {
   const monitoring = store.env.MONITORING === 'true'
   if (!force && !monitoring) return
   const state = read(store)
@@ -34,11 +36,14 @@ export async function checkDispatch(store, now, force = false) {
     return previous?.ok
   let result
   try {
-    result = await store.dispatchDeploy('dispatch check', true)
-  } catch {
-    console.error('dispatch check unconfirmed')
+    result = await store.dispatchDeploy('dispatch check', true, failure)
+  } catch (error) {
+    failure.id = record(store, 'Check GitHub deployment dispatch', error)
+    console.error('dispatch check unconfirmed', failure.id)
   }
   const ok = Number.isSafeInteger(result?.run) && result.run > 0
+  if (!ok && !failure.id)
+    failure.id = record(store, 'Check GitHub deployment dispatch', 'No valid workflow run ID was returned')
   if (monitoring) {
     // This value is private to the monitor and never part of an alert or export.
     state.dispatchIdentity = identity
@@ -129,7 +134,6 @@ function refresh(store, state, now) {
 const validCount = n => Number.isSafeInteger(n) && n >= 0
 const nullableCount = n => n === null || validCount(n)
 const percent = n => Number.isFinite(n) && n >= 0 && n <= 100
-const invalid = () => new Response('invalid report', { status: 400 })
 const refused = () => new Response('unauthorized', { status: 401 })
 
 export async function report(request, name) {
@@ -137,34 +141,47 @@ export async function report(request, name) {
   const host = this.kv.get('host:' + name)
   const generation = host?.generation
   if (!generation || !await this.reporter(request, name, generation)) return refused()
-  const body = await request.json().catch(() => null)
-  if (!body) return invalid()
+  const body = await requestObject(request)
+  const invalid = reason => rejected(this, 'Accept host report', reason, 400, { host: name, generation })
+  const current = this.kv.get('host:' + name)
+  if (current?.generation !== generation || !['joined', 'verified'].includes(current.state)) return refused()
+  const failure = () => hostFailure(this, 'Host health', name, generation, body.diagnostic,
+    request.headers.get('Authorization').slice(7))
+  if (body.collectionFailed === true && typeof body.diagnostic?.message === 'string') {
+    failure()
+    return new Response('failure recorded')
+  }
   const { storage, metadata, diskErrors, diskUnknown, updates, security, spareScan } = body
-  if (spareScan !== undefined && !['ok', 'pending', 'failed', 'unknown'].includes(spareScan)) return invalid()
+  if (spareScan !== undefined && !['ok', 'pending', 'failed', 'unknown'].includes(spareScan))
+    return invalid('Unknown spareScan status')
   const at = Date.now()
-  if (![storage, metadata].every(percent) || !validCount(diskErrors) ||
-      (diskUnknown !== undefined && !validCount(diskUnknown)) ||
-      ![updates, security].every(nullableCount)) return invalid()
+  const bad = Object.entries({ storage, metadata, diskErrors, diskUnknown, updates, security }).filter(([key, value]) => {
+    if (key === 'storage' || key === 'metadata') return !percent(value)
+    if (key === 'diskErrors' || key === 'diskUnknown') return !(key === 'diskUnknown' && value === undefined) && !validCount(value)
+    return !nullableCount(value)
+  })
+  if (bad.length) return invalid('Invalid host measurements for ' + bad.map(([key]) => key).join(', '))
   const appliances = {}
   if (body.appliances !== undefined) {
-    if (!body.appliances || typeof body.appliances !== 'object' || Array.isArray(body.appliances)) return invalid()
+    if (!body.appliances || typeof body.appliances !== 'object' || Array.isArray(body.appliances))
+      return invalid('Expected an object containing appliance reports')
     for (const [role, sample] of Object.entries(body.appliances)) {
-      if (role !== 'management' && role !== 'backup') return invalid()
+      if (role !== 'management' && role !== 'backup') return invalid('Unknown appliance role')
       if (sample === null) {
         appliances[role] = null
         continue
       }
       const { ready, updates, security, expires } = sample
-      if (typeof ready !== 'boolean' || ![updates, security, expires].every(nullableCount)) return invalid()
+      if (typeof ready !== 'boolean') return invalid(role + ' readiness must be a boolean')
+      if (![updates, security, expires].every(nullableCount)) return invalid(role + ' has invalid update or expiry counts')
       appliances[role] = { ready, updates, security, expires }
       if (role === 'backup' && backupJobs.some(job => job in sample)) {
-        if (!backupJobs.every(job => jobStates.includes(sample[job]))) return invalid()
+        if (!backupJobs.every(job => jobStates.includes(sample[job]))) return invalid('Missing or invalid PBS verify or GC state')
         for (const job of backupJobs) appliances[role][job] = sample[job]
       }
     }
   }
-  const current = this.kv.get('host:' + name)
-  if (current?.generation !== generation || !['joined', 'verified'].includes(current.state)) return refused()
+  if (body.diagnostic) failure()
   const state = read(this)
   const previous = state.reports[name]
   const waiting = previous?.generation === generation ? previous.waiting : undefined
@@ -178,13 +195,16 @@ export async function report(request, name) {
 
 export async function event(request, name) {
   if (this.env.MONITORING !== 'true') return refused()
-  if (!['deployment', 'maintenance'].includes(name)) return invalid()
-  const body = await request.json().catch(() => null)
-  if (typeof body?.ok !== 'boolean' || typeof body.run !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.run)) return invalid()
+  if (!['deployment', 'maintenance'].includes(name)) return rejected(this, 'Accept workflow event', 'Unknown workflow name')
+  const body = await requestObject(request)
+  if (typeof body?.ok !== 'boolean') return rejected(this, 'Accept workflow event', 'Expected a boolean ok field')
+  if (typeof body.run !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.run))
+    return rejected(this, 'Accept workflow event', 'Expected a numeric workflow run ID')
   const state = read(this), at = Date.now()
   if (state.jobs[name] && BigInt(body.run) < BigInt(state.jobs[name].run)) return new Response('superseded')
   const lastSuccess = body.ok ? at : state.jobs[name]?.lastSuccess
   state.jobs[name] = { at, ok: body.ok, run: body.run, lastSuccess }
+  if (!body.ok) record(this, name, 'The workflow reported a failure. See the failed job and step for this run.', { run: body.run })
   refresh(this, state, at)
   return new Response('ok')
 }
@@ -210,11 +230,11 @@ export function inventory(request) {
 
 export async function alerts(request) {
   if (!authorized(this, request)) return refused()
-  const body = request.method === 'PUT' ? await request.json().catch(() => null) : null
+  const body = request.method === 'PUT' ? await requestObject(request) : null
   const state = read(this)
   if (request.method === 'PUT') {
-    if (typeof body?.enabled !== 'boolean') return invalid()
-    if (body.enabled && !this.env.ALERT_TO) return new Response('email is not configured', { status: 409 })
+    if (typeof body?.enabled !== 'boolean') return rejected(this, 'Change alert delivery', 'Expected a boolean enabled field')
+    if (body.enabled && !this.env.ALERT_TO) return rejected(this, 'Change alert delivery', 'Alert email is not configured', 409)
     state.enabled = body.enabled
   }
   const { enabled, reports, backups, jobs, active, history } = refresh(this, state, Date.now())

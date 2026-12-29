@@ -4,7 +4,7 @@ exec 3<>"/dev/$(cat /sys/class/tty/tty0/active)"
 settings=$(stty -g <&3)
 umask 077
 reply=$(mktemp /run/install.XXXXXX)
-trap 'stty "$settings" <&3; rm -f "$reply"' EXIT
+trap 'stty "$settings" <&3; rm -f "$reply" "$reply.err"' EXIT
 report() { printf '%s\n' "$1" >&3; }
 json() { LD_LIBRARY_PATH="$client/lib" "$client/jq" "$@"; }
 stty echo icanon <&3
@@ -12,10 +12,28 @@ choose_enrollment
 stty "$settings" <&3
 interfaces=$(cat /sys/class/net/*/address | json -Rn '{network_interfaces: [inputs | {mac: .}]}')
 request() {
-  printf 'Authorization: Bearer %s\n' "${2:-}" |
+  # Keep the reply file private. It can hold a grant or the installer answer.
+  # The console gets only the operation, transport error and validated reference.
+  if receipt=$(printf 'Authorization: Bearer %s\n' "${2:-}" |
     LD_LIBRARY_PATH="$client/lib" "$client/curl" -qsS --proto '=https' --connect-timeout 10 --max-time 45 \
       --cacert /etc/ssl/certs/ca-certificates.crt -H @- \
-      -H 'Content-Type: application/json' --data "$interfaces" -o "$reply" -w '%{http_code}' "$url/$1"
+      -H 'Content-Type: application/json' --data "$interfaces" -o "$reply" \
+      -w '%{http_code} %header{x-homelab-error}' "$url/$1" 2>"$reply.err"); then
+    status=${receipt%% *}
+    detail="$1 returned HTTP $status"
+    ref=${receipt#* }
+    case "$ref" in
+      ''|*[!0-9a-f-]*) ;;
+      *) if [ "${#ref}" = 36 ]; then detail="$detail (reference $ref)"; fi;;
+    esac
+  else
+    detail="$1 failed (curl exit $?) $(json -Rs -c . < "$reply.err")"
+    status=000
+  fi
+  if [ "$status" != 200 ] && { [ "$1" != ready ] || [ "${last_error:-}" != "$detail" ]; }; then
+    report "$detail"
+    last_error=$detail
+  fi
 }
 identity() {
   udevadm info -q property "/sys/block/$disk" | grep -E '^(ID_MODEL|ID_SERIAL|ID_WWN|ID_PATH)=' | LC_ALL=C sort
@@ -23,7 +41,7 @@ identity() {
 }
 previous=''
 while :; do
-  status=$(request ready) || status=000
+  request ready
   case "$status" in
     200) break;;
     409) message='No eligible install for this machine. Check inventory and network cards. Retrying.';;
@@ -75,7 +93,7 @@ EOF
     *) report 'Enter six digits'; continue;;
   esac
   [ -z "$fresh" ] || [ -n "$candidate" ] || { report 'Enter reuse to choose an existing disk'; continue; }
-  status=$(request authorize "$code") || status=000
+  request authorize "$code"
   unset code
   case "$status" in
     200) ;;
@@ -110,7 +128,7 @@ EOF
     [ "$target" = "$(identity)" ] || { report 'Disk changed'; exit 1; }
   interfaces=$(printf %s "$interfaces" | json -c --arg disk "${selection##* }" '.install_disk=$disk')
   grant=$(json -er .token "$reply")
-  status=$(request answer "$grant") || status=000
+  request answer "$grant"
   unset grant
   case "$status" in
     200)

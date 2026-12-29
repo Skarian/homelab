@@ -6,6 +6,7 @@ mkdir -p "$tmp"/{deploy,config,enroll/node_modules/.bin}
 cp config/validate-hosts.jq "$tmp/config/"
 cp deploy/changed-targets.sh deploy/order-hosts.jq deploy/{hosts,progress,dns,wait-dns,verify-vms}.sh "$tmp/deploy/"
 cp deploy/run.sh "$tmp/deploy/"
+cp deploy/diagnostics.py "$tmp/deploy/"
 cp enroll/wrangler.jsonc "$tmp/enroll/"
 cd "$tmp"
 unset DOMAIN LAB_MONITORING LAB_PLATFORM LAB_VM_BACKUP LAB_DASHBOARDS
@@ -161,7 +162,8 @@ for invalid in '.first.canary_order=0' '.second.canary_order=1' '.first.canary_o
 done
 if wrong=second bash deploy/hosts.sh 2>refusal; then exit 1; fi
 grep -F 'Wrong host identity for second' refusal
-if nopam=first bash deploy/hosts.sh; then exit 1; fi
+if nopam=first bash deploy/hosts.sh 2>refusal; then exit 1; fi
+grep -q 'Proxmox on first did not advertise the PAM realm' refusal
 echo '{"first":{"hash":"installed"},"second":{"hash":"changed"}}' > check-login.json
 if RECOVERY_HASHES=$tmp/check-login.json bash deploy/hosts.sh 2>refusal; then exit 1; fi
 grep -F 'Emergency login mismatch on second' refusal
@@ -257,6 +259,9 @@ test ! -s verified
     if sample_vm=$scenario bash deploy/hosts.sh 2> refusal; then exit 1; fi
     grep -F 'first failed at Verifying managed VMs on first' stage
     if [[ $scenario == before-plan ]]; then grep -F 'stopped between preflight and planning' refusal; fi
+    if [[ $scenario == paused ]]; then grep -F 'VM 321 expected running, got status running and QMP paused' refusal; fi
+    if [[ $scenario == renamed ]]; then grep -F 'name differs from plan' refusal; fi
+    if [[ $scenario == missing ]]; then grep -F 'expected one live entry, got 0' refusal; fi
     test "$(wc -l < plans)" = 1
     test ! -s verified
     : > plans

@@ -45,7 +45,7 @@ class Fixture extends IO {
     Object.assign(process.env, { HOMELAB_DOMAIN: domain, HOMELAB_REPO: repo, HOMELAB_OPERATIONS_TOKEN: secret,
       HOMELAB_PDM_READER: secret, HOMELAB_PVE_READERS: JSON.stringify({ 'first:g2': secret, 'second:g5': secret }) })
     delete process.env.OPERATIONS_TOKEN
-    this.lab = new Lab(this)
+    this.lab = new Lab(this, domain, repo, true, secret)
   }
 
   run(tool, args, opts = {}) {
@@ -176,14 +176,14 @@ test('alert changes need consent, are idempotent and are checked after the write
 test('scoped mode never guesses a destination or falls back to owner credentials', async () => {
   const f = new Fixture()
   delete process.env.HOMELAB_DOMAIN
-  assert.throws(() => new Lab(f), /explicitly/)
+  await assert.rejects(Lab.open(f), /explicitly/)
   process.env.HOMELAB_DOMAIN = domain
   delete process.env.HOMELAB_PVE_READERS
   await assert.rejects(f.lab.vms(), /disabled in scoped mode/)
   process.env.HOMELAB_PVE_READERS = JSON.stringify({ 'first:g1': secret })
   await assert.rejects(f.lab.vms(), /first:g2/)
   delete process.env.HOMELAB_OPERATIONS_TOKEN
-  await assert.rejects(new Lab(f).hosts(), /disabled in scoped mode/)
+  await assert.rejects((await Lab.open(f)).hosts(), /disabled in scoped mode/)
   assert.equal(f.calls.length, 1)
 })
 

@@ -87,11 +87,12 @@ run() {
   cat "$round/events"
   if grep -F 'Worker status update failed' "$round/log"; then exit 1; fi
   if [[ -n ${2:-} ]]; then
-    (( status != 0 ))
-    grep -F "VM 302 did not match its planned identity or power" "$round/log"
-    grep -Fx "paused $2" "$round/events"
+    (( status != 0 )) || { echo "Rollout unexpectedly succeeded with VM 302 paused on $2" >&2; exit 1; }
+    grep -Fx "paused $2" "$round/events" || { echo "Fixture did not pause VM 302 on $2" >&2; exit 1; }
+    grep -F 'VM 302 expected running, got status running and QMP paused' "$round/log" ||
+      { echo "Rollout exited $status without identifying the paused VM 302 on $2" >&2; exit 1; }
   else
-    (( status == 0 ))
+    (( status == 0 )) || { echo "Rollout $1 failed with exit $status" >&2; exit "$status"; }
     for host in pve1 spare1; do
       jq -e --arg sha "$(git rev-parse HEAD)" '.verified_commit == $sha' "$fleet/$host.json"
     done

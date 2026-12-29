@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/maintenance.yml
       - maintenance/**
+      - deploy/diagnostics.py
       - platform/base.yml
       - platform/identity.yml
   schedule:
@@ -71,22 +72,28 @@ jobs:
         run: |
           url="https://enroll.$DOMAIN/alerts"
           fleet=$(printf 'Authorization: Bearer %s\n' "${OPERATIONS_TOKEN:?}" |
-            curl -fsS -H @- "$url" | jq -er --argjson now "$(date +%s%3N)" -f maintenance/fleet.jq)
+            curl -fsS --max-time 30 -H @- -w '%{stderr}Read fleet HTTP %{http_code} reference %header{x-homelab-error}\n' "$url" |
+            jq -er --argjson now "$(date +%s%3N)" -f maintenance/fleet.jq)
           echo "status=$fleet" >> "$GITHUB_OUTPUT"
       - name: Refresh the rolling issue
         if: "!cancelled()"
         env:
           GH_TOKEN: ${{ github.token }}
           FLEET: ${{ steps.fleet.outputs.status || 'unknown' }}
+          HOMELAB_REPORT_ERRORS: ${{ steps.monitoring.outcome == 'success' && 'true' || '' }}
         run: python3 maintenance/review.py --publish
       - name: Notify private monitoring of the review outcome
         if: always() && steps.monitoring.outcome == 'success'
         env:
           DEPLOY_TOKEN: ${{ steps.monitoring.outputs.DEPLOY_TOKEN }}
           OK: ${{ job.status == 'success' }}
+          HOMELAB_REPORT_ERRORS: 'true'
         run: |
+          sent=0
+          if [[ ${HOMELAB_ERROR_QUEUED:-} == true ]]; then python3 -B deploy/diagnostics.py forward || sent=$?; fi
           url="https://enroll.$DOMAIN/event/maintenance"
           printf 'Authorization: Bearer %s\n' "${DEPLOY_TOKEN:?}" |
-            curl -fsS -H @- -o /dev/null "$url" \
+            curl -fsS --max-time 30 -H @- -o /dev/null "$url" \
               --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID}')"
+          exit "$sent"
         shell: bash

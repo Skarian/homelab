@@ -7,6 +7,7 @@ configured from `main` by GitHub Actions.
 ## Layout
 
 - [Homelab CLI](docs/cli.md) guides setup and provides the same commands on macOS, Windows and Linux.
+- [Diagnose a failure](docs/diagnostics.md) with `homelab logs` on the computer that ran the command.
 - [Host inventory](hosts.json) assigns machine names and install generations.
 - [Enrollment](enroll/) binds machines to the inventory and tracks health.
 - [Installer](docs/operations.md#usb-image) prepares a reusable, lab-independent USB image.

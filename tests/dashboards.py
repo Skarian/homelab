@@ -169,7 +169,9 @@ class PrivateAccess(unittest.TestCase):
             dashboards.connect(machine, "management", "lab.test", "vault")
         issue.assert_called_once_with("tag:homelab-pdm")
         self.assertEqual(dns.call_args.args[0][-2:], ["home.lab.test", session["address"]])
-        self.assertEqual(set(dns.call_args.kwargs["env"]), {"PATH", "HOME", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ZONE_ID"})
+        self.assertEqual(set(dns.call_args.kwargs["env"]), {"PATH", "HOME", "CLOUDFLARE_API_TOKEN",
+                                                           "CLOUDFLARE_ZONE_ID", "HOMELAB_PRIVATE_LOG"})
+        self.assertEqual(dns.call_args.kwargs["stderr"], subprocess.PIPE)
         machine.script.side_effect = [reply, {"address": "192.168.1.1"}]
         with self.assertRaises(ValueError):
             dashboards.connect(machine, "management", "lab.test", "vault")

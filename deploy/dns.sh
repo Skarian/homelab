@@ -1,7 +1,27 @@
 #!/usr/bin/env bash
 # Shared by enrolled nodes and the two private services.
+private_request() (
+  # Only activate when stderr is already on a private pipe. A partial
+  # successful response could be an enrollment export containing secrets.
+  if [[ -z ${HOMELAB_PRIVATE_LOG:-} ]]; then curl -fsS "$@"; exit; fi
+  umask 077
+  local tmp status=0 info
+  tmp=$(mktemp) || exit
+  trap 'rm -f -- "$tmp"' EXIT
+  info=$(curl -sS --fail-with-body --output "$tmp" --write-out \
+    'HTTP %{http_code} method %{method} seconds %{time_total} cf-ray %header{cf-ray} reference %header{x-homelab-error} retry-after %header{retry-after}' "$@") || status=$?
+  if (( status )); then
+    printf 'curl exit %d %s\n' "$status" "$info" >&2
+    if (( status == 22 )); then
+      python3 -B "$repo/deploy/diagnostics.py" http < "$tmp" >&2 || echo "Could not decode HTTP error" >&2
+    fi
+    if [[ -n ${HOMELAB_WORKDIR:-} ]]; then echo 1 > "${HOMELAB_PRIVATE_LOG%/*}/warnings"; fi
+    exit "$status"
+  fi
+  cat "$tmp"
+)
 cloudflare() {
-  curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' \
+  private_request -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' \
     "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/$1" "${@:2}"
 }
 address_id() {

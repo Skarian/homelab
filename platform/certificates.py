@@ -19,17 +19,22 @@ def wait(api, task):
     require(isinstance(task, str) and task.startswith("UPID:"), "Missing ACME task")
     endpoint = "nodes/localhost/tasks/" + quote(task, safe="") + "/status"
     deadline = time.monotonic() + 240
+    last_failure = None
+    status = "no response"
     while time.monotonic() < deadline:
         try:
             result = api(endpoint)
-        except (ConnectionError, TimeoutError, ssl.SSLError):
+            status = result.get("status", "missing status")
+        except (ConnectionError, TimeoutError, ssl.SSLError) as error:
             # A successful order reloads the TLS listener.
+            last_failure = error
             result = {}
         if result.get("status") == "stopped":
-            require(result.get("exitstatus") == "OK", "Native ACME task failed")
+            require(result.get("exitstatus") == "OK",
+                    f"Native ACME task {task} failed. {result.get('exitstatus', 'Missing exit status')}")
             return
         time.sleep(2)
-    raise TimeoutError("Native ACME task did not finish")
+    raise TimeoutError(f"Native ACME task {task} did not finish within 240s. Last state {status}") from last_failure
 
 
 def account(api, directory, contact, terms):

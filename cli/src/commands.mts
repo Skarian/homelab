@@ -35,7 +35,10 @@ const options: Record<string, [string, string]> = {
   storage: ['STORE', 'Destination Proxmox datastore'],
   minutes: ['N', 'Keep staging open 1 to 300 min (default 300)'],
   revision: ['SHA', 'Reviewed commit on main (default HEAD)'],
-  run: ['ID', 'Active staging run ID from staging status'],
+  run: ['ID', 'GitHub Actions run ID'],
+  attempt: ['N', 'Read an earlier workflow attempt'],
+  lab: ['', 'Include private lab errors from the enrollment service'],
+  r2: ['', 'Read private Cloudflare R2 logs for this run'],
   check: ['', 'Check for a newer CLI without installing'],
   'tools-only': ['', 'Check installed tools from any folder'],
   providers: ['', 'Check GitHub, Cloudflare, Tailscale and 1Password'],
@@ -53,6 +56,7 @@ interface Command {
 export const commands: Command[] = [
   { name: 'init', summary: 'Set up vaults, cloud accounts and GitHub', flags: plan },
   { name: 'doctor', summary: 'Check local tools, repo and optional sign-ins', flags: ['tools-only', 'providers', 'allow-providers'] },
+  { name: 'logs', summary: 'Read the latest CLI failure or trace a lab incident', flags: [...common, 'run', 'attempt', 'lab', 'r2', ...reads] },
   { name: 'usb download', summary: 'Download and verify the installer ISO', flags: ['dry-run', 'yes'], positional: '[FILE.iso]' },
   { name: 'usb verify', summary: 'Verify an ISO against the latest release', flags: [], positional: '[FILE.iso]' },
   { name: 'enrollment status', summary: 'Check enrollment gate, USB URL and hosts', flags: [...common, ...reads] },
@@ -99,7 +103,7 @@ const groups = [...new Set(commands.map(c => c.name.split(' ')[0]))]
 const sections = [
   ['Set up your lab', ['doctor', 'init', 'credentials']],
   ['Install and enroll a host', ['usb', 'enrollment']],
-  ['Monitor your lab', ['status', 'health', 'alerts']],
+  ['Monitor your lab', ['status', 'health', 'alerts', 'logs']],
   ['Hosts', ['host']],
   ['Virtual machines', ['vm']],
   ['Backups and recovery', ['backup']],
@@ -187,6 +191,7 @@ export function help(name: string): Result {
   ]))
   if (name === 'doctor') text.push(wrap('Runs local tool and repo checks by default. Add --providers to also test GitHub, Cloudflare, Tailscale and 1Password sign-ins.', 80))
   if (name === 'health') text.push(wrap('Exits with code 4 if any host is unhealthy, stale, pending enrollment, or if no hosts are declared yet.', 80))
+  if (name === 'logs') text.push(wrap('Read the latest local error. Use --lab for recent private errors or --run ID for the GitHub jobs and failed steps. Add --r2 to read private files for that run with your Cloudflare login. Defaults to the latest attempt.', 80))
   if (name.startsWith('usb ')) text.push(wrap('Defaults to homelab-installer.iso in this folder and checks it against the public GitHub release. Flashing a USB drive is separate.', 80))
   if (name.startsWith('enrollment ')) text.push(wrap('Review the USB address and host generations before opening enrollment. Enter the rotating code directly on the machine.', 80))
   else if (match?.flags.includes('allow-vaults')) text.push(wrap('Asks separately before checking cloud accounts, reading managed 1Password items, and applying changes. A preview stops before writes.', 80))
@@ -206,11 +211,23 @@ export function parse(argv: string[]) {
   definitions.version = { type: 'boolean', short: 'V' }
   let parsed
   try { parsed = parseArgs({ args: argv, options: definitions, tokens: true, strict: true, allowPositionals: true }) }
-  catch { throw new Stop('Unknown option or missing value. Run homelab --help to see valid options.', 'usage', 2) }
+  catch (error) {
+    // Unknown arguments can be pasted credentials. Only quote known option names.
+    const err = error as NodeJS.ErrnoException
+    const option = err.message.match(/^Option '--([a-z-]+)/)?.[1]
+    if (err.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' && option && Object.hasOwn(definitions, option)) {
+      const hint = definitions[option].type === 'boolean' ? 'takes no value.' :
+        'needs a value. If it begins with a dash, use --' + option + '=VALUE.'
+      throw new Stop('--' + option + ' ' + hint, 'usage', 2)
+    }
+    if (err.code !== 'ERR_PARSE_ARGS_UNKNOWN_OPTION' && err.code !== 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') throw error
+    throw new Stop('Unknown option. Run homelab --help to see valid options.', 'usage', 2)
+  }
   const seen = new Set<string>()
   for (const token of parsed.tokens) {
     if (token.kind === 'option') {
-      usage(!seen.has(token.name) && token.value !== '', 'Use each option once and provide a value where required.')
+      usage(!seen.has(token.name), 'Use --' + token.name + ' only once.')
+      usage(token.value !== '', '--' + token.name + ' needs a value.')
       seen.add(token.name)
     }
   }

@@ -10,10 +10,11 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from deploy import recovery
-
-with patch.dict(sys.modules, {"recovery": recovery}):
-    from deploy import rotation
+# Load the same modules as the standalone deploy scripts, with shared helpers
+# resolved from deploy/ as they are on the Actions runner.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
+import recovery
+import rotation
 
 
 def read_field(item, label):

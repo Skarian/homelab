@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { IO, Stop, hex } from '../dist/io.mjs'
+import { execFileSync } from 'node:child_process'
+import { IO, Stop, hex, executable, childEnv } from '../dist/io.mjs'
 import { readField } from '../dist/vault.mjs'
 import { credentials, options } from '../dist/setup/wizard.mjs'
 import { verify } from '../dist/setup/proof.mjs'
@@ -333,6 +334,16 @@ export class Providers extends IO {
       if (path.endsWith('/oauth/token')) return { access_token: secret }
       assert.match(bearer, /^tskey-api-/)
       if (path.endsWith('device/node')) return { nodeId: 'node', name: 'desktop.lab.ts.net' }
+      if (path === '/api/v2/tailnet/-/acl') {
+        assert.equal(method, 'GET')
+        assert.equal(opts.headers.Accept, 'application/json')
+        return { tagOwners: {
+          'tag:ci': [], 'tag:homelab': ['tag:homelab'], 'tag:homelab-test': ['tag:homelab-test'],
+          'tag:homelab-issuer': [], 'tag:backup-staging': [],
+          'tag:homelab-pdm': ['tag:homelab-issuer'], 'tag:homelab-pbs': ['tag:homelab-issuer'],
+          'tag:homelab-idp': ['tag:homelab-issuer'],
+        } }
+      }
       if (path === '/api/v2/tailnet/-/services') {
         assert.equal(method, 'GET')
         return { vipServices: this.services }
@@ -419,19 +430,19 @@ export class Providers extends IO {
     return credentials(this, options(command, args, groups), () => ['synthetic'])
   }
   rotate(groups = [], args = {}) { return this.execute('credentials rotate', args, groups) }
-  proof(target = 'production', override = {}) {
+  proof(target = 'production', override = {}, status) {
     const variables = this.envs[target].variables
     const env = { ...this.repoVars, ...variables, GITHUB_REPOSITORY: this.repo, TARGET: target, VAULT: variables.OP_VAULT,
       TICKET: this.state().checks[target].ticket, OP_SERVICE_ACCOUNT_TOKEN: this.secrets[
         target === 'production' ? 'OP_SERVICE_ACCOUNT_TOKEN' : 'STAGING_VAULT_TOKEN'], ...override }
-    return verify(this, env)
+    return verify(this, env, status)
   }
 }
 
 export function pair(dir, host) {
   const chain = join(dir, 'test.crt'), key = join(dir, 'test.key'), config = join(dir, 'req.cnf')
   writeFileSync(config, `[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=${host}\n[ext]\nsubjectAltName=DNS:${host}\n`)
-  new IO().run('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-config', config,
-    '-keyout', key, '-out', chain], { cwd: dir })
+  execFileSync(executable('openssl')[0], ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-config', config,
+    '-keyout', key, '-out', chain], { cwd: dir, env: childEnv('openssl'), stdio: 'pipe' })
   return { key, chain }
 }

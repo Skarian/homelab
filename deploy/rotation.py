@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sys
 
+from diagnostics import report
 from recovery import confirm, field, find, op, require
 
 
@@ -17,17 +18,21 @@ def authorize(env):
     state = {}
     if marker:
         item = op(vault, "get", marker, "--reveal")
-        require(item["id"] == marker and item["title"] == "homelab-setup")
+        require(item["id"] == marker and item["title"] == "homelab-setup",
+                "The setup receipt is in the wrong 1Password item")
         state = json.loads(field(item, "receipts")["value"])
     rotation = state.get("rotation")
     if not request:
         require(not receipt and (not rotation or rotation.get("deployment", {}).get("passed") or
-                                 set(rotation["groups"]) <= {"staging", "certificate"}))
+                                 set(rotation["groups"]) <= {"staging", "certificate"}),
+                "A credential rotation is unfinished. Resume it before deploying.")
         return {}
-    require(re.fullmatch("[a-f0-9]{32}", request) and re.fullmatch("[a-f0-9]{24}", receipt))
+    require(re.fullmatch("[a-f0-9]{32}", request) and re.fullmatch("[a-f0-9]{24}", receipt),
+            "Malformed rotation request or receipt ID")
     require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == "refs/heads/main"
             and env["GITHUB_ACTOR"] == env["GITHUB_REPOSITORY_OWNER"] and env["GITHUB_RUN_ATTEMPT"] == "1"
-            and not env.get("TRIAL") and not env.get("LIVE_TEST") and env["BACKUP_SETUP"] == "verify")
+            and not env.get("TRIAL") and not env.get("LIVE_TEST") and env["BACKUP_SETUP"] == "verify",
+            "Rotation must be an original dispatch by the repository owner on main")
     domain = env.get("DOMAIN") or Path("config/domain").read_text().strip()
     require(rotation and state["target"] == {"repo": env["GITHUB_REPOSITORY"], "domain": domain}
             and state["binding"]["lab"] == item["vault"]["id"]
@@ -36,7 +41,8 @@ def authorize(env):
             and rotation["id"] == request and set(rotation["groups"]) - {"staging", "certificate"}
             and (not rotation["deployment"].get("run") or
                  str(rotation["deployment"]["run"]) == env["GITHUB_RUN_ID"])
-            and rotation["deployment"]["attempt"] == receipt and not rotation["deployment"].get("passed"))
+            and rotation["deployment"]["attempt"] == receipt and not rotation["deployment"].get("passed"),
+            "Rotation request differs from the active setup receipt, lab or vault binding")
     return {"request": request, "platform": request if "platform" in rotation["groups"] else "",
             "drive": request if "drive" in rotation["groups"] else ""}
 
@@ -55,5 +61,5 @@ if __name__ == "__main__":
             confirm(os.environ["RECOVERY_VAULT_ID"], os.environ["PLATFORM_ROTATION"], path)
         else:
             sys.exit("Expected authorize or confirm.")
-    except Exception:
-        sys.exit("Check 1Password access and resume any pending credential rollout with homelab credentials rotate.")
+    except Exception as exc:
+        sys.exit(report("Credential rollout", exc, "Check 1Password access and resume with homelab credentials rotate."))

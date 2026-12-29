@@ -28,6 +28,8 @@ jobs:
             /config/domain
             /config/production.sh
             /deploy/recovery.py
+            /deploy/diagnostics.py
+            /deploy/enrollment.py
             /tests/preflight-vault.py
       - &production
         name: Resolve the lab domain and production vault
@@ -42,7 +44,26 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+          HOMELAB_REPORT_ERRORS: 'true'
         run: python3 -B tests/preflight-vault.py --write-test-logins
+      - name: Load reporting credentials only for a failed recovery check
+        if: failure() && env.HOMELAB_ERROR_QUEUED == 'true'
+        id: reporting
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          AWS_ACCESS_KEY_ID: op://${{ env.VAULT }}/terraform/access-key-id
+          AWS_SECRET_ACCESS_KEY: op://${{ env.VAULT }}/terraform/secret-access-key
+      - name: Save private recovery check details
+        if: failure() && steps.reporting.outcome == 'success'
+        env:
+          HOMELAB_REPORT_ERRORS: 'true'
+          AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          AWS_ACCESS_KEY_ID: ${{ steps.reporting.outputs.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.reporting.outputs.AWS_SECRET_ACCESS_KEY }}
+        run: python3 -B deploy/diagnostics.py forward-state
 
   verify:
     if: github.ref == 'refs/heads/main'
@@ -80,19 +101,19 @@ jobs:
           api() { gh api -H 'X-GitHub-Api-Version: 2026-03-10' "repos/$GITHUB_REPOSITORY/actions/$1" "${@:2}"; }
           check=$(api workflows/deploy.yml/dispatches -f ref=main -f 'inputs[check_dispatch]=true' \
             -f 'inputs[trial]=' -f 'inputs[reason]=dispatch check' --jq '.workflow_run_id')
-          [[ $check =~ ^[1-9][0-9]*$ ]]
+          [[ $check =~ ^[1-9][0-9]*$ ]] || { echo 'GitHub accepted the dispatch without a usable run ID. Check Deploy before retrying.' >&2; exit 1; }
           echo "Checking https://github.com/$GITHUB_REPOSITORY/actions/runs/$check"
           while true; do
             run=$(api "runs/$check")
             if jq -e '.status == "completed"' <<< "$run" >/dev/null; then break; fi
-            (( SECONDS < 300 )) || exit 1
+            (( SECONDS < 300 )) || { echo "Dispatch check $check did not finish in 300 seconds." >&2; exit 1; }
             sleep 5
           done
           # GitHub reports the workflow name until it evaluates run-name.
           jq -e --arg id "$check" '(.id | tostring) == $id and .event == "workflow_dispatch" and
             .head_branch == "main" and .path == ".github/workflows/deploy.yml" and
             .display_title == "Enrollment dispatch check" and .conclusion == "skipped"' <<< "$run" >/dev/null ||
-            { echo 'Unexpected completed deployment check' >&2; exit 1; }
+            { jq '{id, event, head_branch, path, display_title, conclusion}' <<< "$run" >&2; echo 'Unexpected completed deployment check' >&2; exit 1; }
           api "runs/$check/jobs?per_page=100" |
             jq -e '.total_count > 0 and .total_count == (.jobs | length) and all(.jobs[]; .conclusion == "skipped")' ||
             { echo 'Expected at least one job and every job skipped' >&2; exit 1; }

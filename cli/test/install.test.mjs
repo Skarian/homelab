@@ -66,19 +66,19 @@ test('install, update --check, bad digest, rollback and upgrade through the actu
     return response.data
   }
   // Pack the actual build. Test a second release in an isolated copy.
-  function pack(path) {
-    const [file] = JSON.parse(npm('pack', path, '--json'))
+  async function pack(path) {
+    const [file] = JSON.parse(await npm('pack', path, '--json'))
     assert.ok(file.files.every(({ path }) => path.startsWith('dist/') || ['package.json', 'README.md'].includes(path)))
     return join(tmp, file.filename)
   }
-  npm('install', '--global', '--prefix', prefix, pack(root))
+  await npm('install', '--global', '--prefix', prefix, await pack(root))
   assert.equal(cli('version').version, versions.version)
   assert.ok(cli('health', '--help').commands.some(c => c.name === 'health'))
   assert.equal(cli('backup', 'restore', '302', '--help').name, 'backup restore')
   // Check the installed command from a fresh checkout, never an owner's lab.
   // No account access is authorized here, even if all tools are installed.
-  run('git', ['init', '--quiet', '--template=', '--initial-branch=main'])
-  run('git', ['remote', 'add', 'origin', 'https://github.com/example/lab.git'])
+  await run('git', ['init', '--quiet', '--template=', '--initial-branch=main'])
+  await run('git', ['remote', 'add', 'origin', 'https://github.com/example/lab.git'])
   mkdirSync(join(tmp, 'config'))
   writeFileSync(join(tmp, 'config/domain'), 'lab.example\n')
   const local = invoke('doctor')
@@ -102,7 +102,7 @@ test('install, update --check, bad digest, rollback and upgrade through the actu
   cpSync(join(root, 'dist'), join(packageDir, 'dist'), { recursive: true })
   const next = (Number(versions.version.split('.')[0]) + 1) + '.0.0'
   writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ ...versions, version: next }))
-  const bytes = readFileSync(pack(packageDir))
+  const bytes = readFileSync(await pack(packageDir))
   const module = await import(pathToFileURL(join(installed, 'dist/update.mjs')))
   const release = asset(next, bytes)
   io.request = async (host, path) => {
@@ -119,8 +119,8 @@ test('install, update --check, bad digest, rollback and upgrade through the actu
   buffer = bytes
   const install = io.run
   let failed = false
-  io.run = (tool, args, opts) => {
-    const result = install(tool, args, opts)
+  io.run = async (tool, args, opts) => {
+    const result = await install(tool, args, opts)
     if (args.includes(prefix) && !failed) {
       failed = true
       throw new Error('simulated loss of the install result')

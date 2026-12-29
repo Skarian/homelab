@@ -39,8 +39,8 @@ def discovery(issuer, name):
         conn.request("GET", "/.well-known/" + name)
         reply = conn.getresponse()
         if reply.status in (502, 503, 504):
-            raise ConnectionError("Identity service starting")
-        require(reply.status == 200, "Unexpected issuer response")
+            raise ConnectionError(f"Identity service returned HTTP {reply.status} {reply.reason}")
+        require(reply.status == 200, f"Issuer discovery returned HTTP {reply.status} {reply.reason}")
         return json.loads(reply.read(65536))
     finally:
         conn.close()
@@ -114,16 +114,20 @@ def start(request, issuer):
         action = "restart" if key or request.get("previous") else "start"
         subprocess.run(["systemctl", action, UNIT], check=True, timeout=60)
         deadline = time.monotonic() + 140
+        last_failure = None
+        state = "not found"
         while time.monotonic() < deadline:
             device = peer()
+            state = "missing" if not device else "offline"
             if device and device.get("Online"):
+                state = "online, discovery unavailable"
                 try:
                     available(issuer, local=True)
                     return {"issuer": issuer}
-                except (OSError, http.client.HTTPException, json.JSONDecodeError):
-                    pass
+                except (OSError, http.client.HTTPException, json.JSONDecodeError) as error:
+                    last_failure = error
             time.sleep(2)
-        raise TimeoutError("Identity provider unreachable")
+        raise TimeoutError(f"Identity provider unreachable after 140s. Peer {state}") from last_failure
     finally:
         KEY.unlink(missing_ok=True)
 

@@ -10,8 +10,9 @@ jq -er 'to_entries[] | select(.key=="management" or .key=="backup") |
 echo '[platform]' > "$work/hosts.ini"
 > "$work/guests.tsv"
 while read -r name id; do
-  [[ $id =~ ^[0-9]+$ ]]
-  node qm config "$id" | grep -Fxq "name: $name"
+  [[ $id =~ ^[0-9]+$ ]] || { echo "Invalid VM ID for $name in Terraform placement" >&2; exit 1; }
+  node qm config "$id" | grep -Fxq "name: $name" ||
+    { echo "Could not confirm that VM $id is $name on $HOMELAB_NODE" >&2; exit 1; }
   status=$(node qm status "$id")
   if [[ $status == 'status: stopped' ]]; then
     echo "Leaving stopped $name (VM $id) untouched"
@@ -21,12 +22,20 @@ while read -r name id; do
     exit 1
   fi
   deadline=$((SECONDS + 300))
-  until node qm guest cmd "$id" ping >/dev/null 2>&1; do
-    (( SECONDS < deadline )) || { echo "Guest agent unavailable on $name" >&2; exit 1; }
+  last=
+  until failure=$(node qm guest cmd "$id" ping 2>&1 >/dev/null); do
+    code=$?
+    if [[ $last != "$code $failure" ]]; then
+      echo "Guest agent ping on $name (VM $id) exited $code. $failure" >&2
+      last="$code $failure"
+    fi
+    (( SECONDS < deadline )) || { echo "Guest agent unavailable on $name after 300 seconds" >&2; exit 1; }
     sleep 3
   done
   node qm guest exec "$id" --timeout 600 -- cloud-init status --wait --long |
-    jq -e 'if .exitcode == 0 then true else error(."out-data" // ."err-data" // "cloud-init failed") end'
+    jq -e 'if .exitcode == 0 then true else
+      error(["cloud-init failed (exit \(.exitcode // "unknown"), signal \(.signal // "none"))",
+        ."out-data", ."err-data"] | map(select(. != null)) | join("\n")) end'
   address=$(node homelab-ip "$name" --with-id)
   [[ $address == "$name $id "* ]] || { echo "Wrong VM for $name" >&2; exit 1; }
   echo "$address" >> "$work/guests.tsv"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "Storage check failed at line %s (exit %s, pipeline [%s])\n" "$LINENO" "$?" "${PIPESTATUS[*]}" >&2' ERR
 [[ $(systemd-detect-virt --container) == none ]] || exit 0
 if [[ ${1:-} != --locked ]]; then
   args=()
@@ -40,8 +41,10 @@ while read -r disk type ro removable; do
     */pci*) ;;
     *) continue ;;
   esac
-  [[ $(lsblk -nr -o TYPE "$disk") == disk ]] || continue
-  if [[ $(lsblk -dnro FSTYPE,LABEL "$disk") != "ext4 homelab-data" ]]; then
+  layout=$(lsblk -nr -o TYPE "$disk")
+  [[ $layout == disk ]] || continue
+  signature=$(lsblk -dnro FSTYPE,LABEL "$disk")
+  if [[ $signature != "ext4 homelab-data" ]]; then
     [[ ${1:-} != --existing ]] || continue
     signatures=$(wipefs --no-act --noheadings --output TYPE "$disk")
     [[ -z $signatures ]] || continue
@@ -50,8 +53,17 @@ while read -r disk type ro removable; do
     size=$(blockdev --getsize64 "$disk")
     (( size > 0 )) || continue
     echo "Checking $disk ($size bytes) before provisioning"
-    if ! cmp -s -n "$size" "$disk" /dev/zero; then
-      echo "Preserving $disk (nonzero or unreadable)"
+    # cmp -s suppresses read errors. A difference is normal, an I/O error
+    # needs attention and must reach the storage service's journal.
+    if cmp -n "$size" "$disk" /dev/zero >/dev/null; then
+      :
+    else
+      status=$?
+      if (( status != 1 )); then
+        echo "Preserving $disk after a failed blank check (cmp exit $status)" >&2
+        exit "$status"
+      fi
+      echo "Preserving $disk (nonzero)"
       continue
     fi
     [[ $(cat "/sys/class/block/${disk##*/}/diskseq") == "$sequence" && $(lsblk -nr -o TYPE "$disk") == disk &&
@@ -76,7 +88,8 @@ while read -r disk type ro removable; do
     systemctl daemon-reload
   fi
   mountpoint -q "$path" || mount "$path"
-  [[ $(findmnt -n -o UUID -M "$path") == "$uuid" ]]
+  mounted=$(findmnt -n -o UUID -M "$path")
+  [[ $mounted == "$uuid" ]] || { echo "Wrong filesystem mounted at $path for $disk" >&2; exit 1; }
   if ! grep -Fxq "dir: $id" /etc/pve/storage.cfg; then
     pvesm add dir "$id" --nodes "$node" --path "$path" --is_mountpoint 1 --content images,rootdir
     echo "Added $id"

@@ -11,8 +11,7 @@ tf=${TF_DIR:-$repo/terraform}
 source "$repo/deploy/progress.sh"
 report=${GITHUB_STEP_SUMMARY:-/dev/stderr}
 commit=$(git -C "$repo" rev-parse HEAD)
-enroll() { curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
-source "$repo/deploy/dns.sh"
+enroll() { private_request -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
 sync_alias() {
   local alias=$1 target=$node.$domain id record actual destination
   id=$(cloudflare "dns_records?type=CNAME&comment.exact=homelab-$node" |
@@ -78,8 +77,10 @@ check_access() {
   local name=$1 address=$2 dir=$3 actual
   actual=$(ssh -n -F "$dir/ssh_config" -o BatchMode=yes "$name" hostname -s)
   [[ $actual == "$name" ]] || { echo "Wrong host identity for $name" >&2; exit 1; }
-  curl -fsS --noproxy '*' --resolve "$name.$domain:8006:$address" --cacert "$dir/pve-ca.pem" \
-    "https://$name.$domain:8006/api2/json/access/domains" | jq -e 'any(.data[]; .realm == "pam")' >/dev/null
+  private_request --noproxy '*' --resolve "$name.$domain:8006:$address" --cacert "$dir/pve-ca.pem" \
+    "https://$name.$domain:8006/api2/json/access/domains" |
+    jq -e --arg node "$name" 'if any(.data[]; .realm == "pam") then true
+      else error("Proxmox on \($node) did not advertise the PAM realm") end' >/dev/null
 }
 
 configure_reports() {

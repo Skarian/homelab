@@ -9,8 +9,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
+import diagnostics
 
 MARKER = "<!-- homelab-maintenance-v1 -->"
 TITLE = "Lab maintenance and available updates"
@@ -20,13 +24,33 @@ def github(path, *args, data=None):
     cmd = ["gh", "api", path, *args]
     if data is not None:
         cmd.extend(["--input", "-"])
-    return json.loads(subprocess.check_output(cmd, input=json.dumps(data).encode() if data else None,
-                                              stderr=subprocess.PIPE))
+    try:
+        return json.loads(subprocess.check_output(cmd, input=json.dumps(data).encode() if data else None,
+                                                  stderr=subprocess.PIPE, timeout=60))
+    except subprocess.CalledProcessError as exc:
+        exc.operation = "GitHub " + path.split("?")[0]
+        # A failed pagination can have earlier, successful pages on stdout.
+        # Only accept a single error object, never echo those pages.
+        try:
+            error = json.loads(exc.stdout or b"{}")
+        except ValueError:
+            error = {}
+        if isinstance(error, dict) and ("message" in error or "errors" in error):
+            exc.diagnostic = diagnostics.provider_message(error)
+        raise
+
+
+def download(url):
+    try:
+        with urlopen(Request(url, headers={"User-Agent": "homelab-release-review"}), timeout=30) as res:
+            return res.read()
+    except HTTPError as exc:
+        with exc:
+            raise diagnostics.http_error("GET " + url, exc, OSError) from exc
 
 
 def public(url):
-    with urlopen(Request(url, headers={"User-Agent": "homelab-release-review"})) as res:
-        return res.read().decode()
+    return download(url).decode()
 
 
 def release(repo, action=False):
@@ -46,8 +70,7 @@ def newest(index, pattern):
 @cache
 def packages_index(suite):
     url = f"https://download.proxmox.com/debian/{suite}/dists/trixie/{suite}-no-subscription/binary-amd64/Packages.gz"
-    with urlopen(url, timeout=30) as response:
-        return gzip.decompress(response.read()).decode()
+    return gzip.decompress(download(url)).decode()
 
 
 def proxmox_release(package):
@@ -103,7 +126,7 @@ def sources():
         yield "rclone", pin, lambda: release("rclone/rclone")
 
 
-def compare(entries):
+def compare(entries, failures=None):
     review, unknown = [], []
     checked = 0
     for name, pin, lookup in entries:
@@ -111,7 +134,10 @@ def compare(entries):
             latest = lookup()
             if not re.fullmatch(r"[A-Za-z0-9_.+-]{1,80}", latest):
                 raise ValueError("Unexpected version")
-        except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError):
+        except (OSError, ValueError, TypeError, LookupError, EOFError, subprocess.SubprocessError) as error:
+            print(f"Could not check {name} ({diagnostics.label(error)})", file=sys.stderr)
+            if failures is not None:
+                failures.append(f"Check {name}\n" + diagnostics.describe(error))
             unknown.append(name)
             continue
         checked += 1
@@ -160,15 +186,34 @@ def publish(repo, result, date, fleet):
     return github(path, "--method", "POST", data=data)
 
 
-if __name__ == "__main__":
+def main(publishing):
     date = datetime.now(timezone.utc).date().isoformat()
     fleet = os.environ.get("FLEET", "unknown")
-    result = compare(sources())
-    print(render(result, "", date, fleet))
-    if sys.argv[1:] == ["--publish"]:
-        if os.environ.get("GITHUB_REF") != "refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in (
-                "schedule", "workflow_dispatch"):
-            sys.exit("Publication requires a scheduled or manual run on main")
-        print(publish(os.environ["GITHUB_REPOSITORY"], result, date, fleet)["html_url"])
-    if result[2]:
-        sys.exit("One or more release sources were unavailable")
+    failures = []
+    step = "Read release sources"
+    try:
+        result = compare(sources(), failures)
+        print(render(result, "", date, fleet))
+        if publishing:
+            step = "Publish the maintenance issue"
+            if os.environ.get("GITHUB_REF") != "refs/heads/main" or os.environ.get("GITHUB_EVENT_NAME") not in (
+                    "schedule", "workflow_dispatch"):
+                sys.exit("Publication requires a scheduled or manual run on main")
+            print(publish(os.environ["GITHUB_REPOSITORY"], result, date, fleet)["html_url"])
+    except Exception as error:
+        print(f"{step} failed ({diagnostics.label(error)})", file=sys.stderr)
+        failures.append(step + "\n" + diagnostics.describe(error))
+    if failures:
+        detail = "\n\n".join(failures)
+        if os.environ.get("GITHUB_ACTIONS") != "true":
+            print(detail, file=sys.stderr)
+        else:
+            try:
+                print(diagnostics.send("Maintenance review", detail), file=sys.stderr)
+            except Exception as error:
+                print(f"Private delivery failed ({diagnostics.label(error)})", file=sys.stderr)
+        sys.exit(f"{len(failures)} maintenance checks failed")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:] == ["--publish"])

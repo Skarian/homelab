@@ -11,6 +11,7 @@ import sys
 
 from recovery import find, login, previous
 from enrollment import enrollment
+from diagnostics import protect, remote, report
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "platform"
@@ -33,6 +34,11 @@ class Machine:
     def run(self, command, data=None):
         # The service account stays on the runner. Pass generated values only over stdin.
         environment = {key: os.environ[key] for key in ("PATH", "HOME", "SSH_AUTH_SOCK") if key in os.environ}
+        protect(data)
+        if isinstance(data, dict):
+            for key in ("clients", "previous"):
+                for value in (data[key].values() if isinstance(data.get(key), dict) else []):
+                    protect(value)
         out = subprocess.run(self.argv + [command], env=environment, input=json.dumps(data).encode(),
                              check=True, timeout=360, capture_output=True)
         return out.stdout.decode().strip()
@@ -40,18 +46,19 @@ class Machine:
     def script(self, script, **data):
         try:
             return self.python((SCRIPTS / script).read_text(), data)
-        except subprocess.CalledProcessError as exc:
+        except (subprocess.SubprocessError, ValueError, OSError) as exc:
             # Remote errors may contain credentials. Identify the stage and
             # source locations without printing the command, input or traceback.
-            frames = re.findall(rb'^  File "<string>", line ([0-9]{1,5}), in ', exc.stderr or b"", re.M)
+            frames = re.findall(rb'^  File "<string>", line ([0-9]{1,5}), in ', getattr(exc, "stderr", None) or b"", re.M)
             lines = ", ".join(n.decode() for n in frames[-4:])
             stage = f"{script} ({data.get('action', 'setup')})"
+            exc.operation = stage + " on " + self.name
             print(f"{stage} failed" + (f" at lines {lines}" if lines else ""), file=sys.stderr)
             raise
 
     def python(self, program, data):
         prefix = 'sudo -n env PYTHONPATH=/usr/local/sbin HOMELAB_CLIENT="${SSH_CONNECTION%% *}" ' if self.guest else ""
-        return json.loads(self.run(prefix + "python3 -BP -c " + shlex.quote(program), data))
+        return protect(json.loads(self.run(prefix + "python3 -BP -c " + shlex.quote(remote(program)), data)))
 
 
 def connections(work):
@@ -238,5 +245,5 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         commission(Path(sys.argv[1]))
-    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
-        sys.exit("Platform verification failed. Check service reachability, pinned identities and vault access.")
+    except Exception as exc:
+        sys.exit(report("Commission platform", exc, "Check service reachability, pinned identities and vault access."))

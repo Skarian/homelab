@@ -9,25 +9,27 @@ export async function workflow(journal: Journal, gh: GitHub, entry: Data, name: 
   if (entry.passed) return
   if (!entry.attempt) {
     entry.attempt = hex(12)
-    journal.save()
+    await journal.save()
   }
   const title = label + ' ' + entry.attempt
   if (!entry.run) {
-    entry.run = gh.findDispatch(name, title) ?? gh.dispatch(name, { ...inputs, receipt: entry.attempt })
-    journal.save()
+    entry.run = await gh.findDispatch(name, title) ?? await gh.dispatch(name, { ...inputs, receipt: entry.attempt })
+    await journal.save()
   }
   try { await gh.wait(entry.run, name, title) }
   catch (error) {
     if (error instanceof Failed) {
+      // Saving the failed attempt can itself fail. Retain both errors.
+      gh.io.diagnostics.capture('Verify ' + name + ' workflow', error)
       entry.failed = entry.run
       delete entry.run
       delete entry.attempt
-      journal.save()
+      await journal.save()
     }
     throw error
   }
   entry.passed = true
-  journal.save()
+  await journal.save()
 }
 
 export async function verifyBinding(journal: Journal, env: Environment, vault: Vault, schema: Schema, recovery?: Vault) {
@@ -46,10 +48,10 @@ export async function verifyBinding(journal: Journal, env: Environment, vault: V
   const verification = stable({ ...target, ticket: entry.ticket }, true)
   // Save the dispatch attempt and the matching receipt before starting a run.
   // Production keeps both fields on the same Login. Staging is a separate vault.
-  if (vault === journal.vault) journal.save(verification)
+  if (vault === journal.vault) await journal.save(verification)
   else {
-    journal.save()
-    vault.put(metadata, { 'homelab-check': verification })
+    await journal.save()
+    await vault.put(metadata, { 'homelab-check': verification })
   }
   await workflow(journal, gh, entry, 'credentials', 'Credential check', { target: env.name, ticket: entry.ticket })
 }
@@ -70,6 +72,6 @@ export async function accounts(journal: Journal, environments: Environment[]) {
       active: 'Yes, done', inactive: 'Not yet',
     })
     delete record.previous
-    journal.save()
+    await journal.save()
   }
 }

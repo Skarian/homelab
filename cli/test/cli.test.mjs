@@ -118,13 +118,15 @@ test('errors use one JSON record and never reflect unknown arguments, credential
     assert.equal(JSON.parse(result.stdout).error.code, 'usage')
     assert.ok(!result.stdout.includes(forbidden))
   }
+  assert.match(JSON.parse(cli('staging', 'start', '--minutes', '--json').stdout).error.message, /--minutes needs a value/)
+  assert.match(JSON.parse(cli('health', '--host', 'a', '--host=b', '--json').stdout).error.message, /--host only once/)
   const result = cli('health', '--json')
   assert.equal(result.status, 1)
   assert.match(JSON.parse(result.stdout).error.message, /HOMELAB_DOMAIN/)
   assert.ok(!result.stdout.includes(forbidden))
 })
 
-test('Unix op receives JSON on a pipe and passes arguments literally', { skip: process.platform === 'win32' }, t => {
+test('Unix op receives JSON on a pipe and passes arguments literally', { skip: process.platform === 'win32' }, async t => {
   const dir = temporary(t)
   const hook = join(dir, 'hook')
   writeFileSync(hook, 'exit 99\n')
@@ -141,7 +143,7 @@ test('Unix op receives JSON on a pipe and passes arguments literally', { skip: p
     const env = { PATH: dirname(process.execPath), BASH_ENV: hook, HOME: dir }
     const io = new IO()
     for (const verb of ['get', 'create', 'edit'])
-      assert.equal(io.run('op', ['item', verb, '$(exit 1) *'], {
+      assert.equal(await io.run('op', ['item', verb, '$(exit 1) *'], {
         env, isolated: true, data: { value: 'x'.repeat(131072) },
       }), 'ok')
   } finally { process.env.PATH = path }
@@ -181,39 +183,39 @@ test('owner calls keep desktop integration and service checks cannot prompt the 
   assert.equal(process.env.OP_BIOMETRIC_UNLOCK_ENABLED, 'true')
 })
 
-test('a real clone keeps local edits, Git index and unrelated files intact during domain sync', t => {
+test('a real clone keeps local edits, Git index and unrelated files intact during domain sync', async t => {
   const io = new IO()
   io.cwd = temporary(t)
   const git = (...args) => io.run('git', args, { env: { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(io.cwd, 'empty') } })
-  git('init', '--quiet')
-  git('remote', 'add', 'origin', 'git@github.com:owner/lab.git')
+  await git('init', '--quiet')
+  await git('remote', 'add', 'origin', 'git@github.com:owner/lab.git')
   mkdirSync(join(io.cwd, 'config'))
   const domain = join(io.cwd, 'config/domain')
   writeFileSync(domain, 'upstream.test\n')
-  git('add', 'config/domain')
-  git('-c', 'user.name=fixture', '-c', 'user.email=cli@example.test', '-c', 'commit.gpgsign=false',
+  await git('add', 'config/domain')
+  await git('-c', 'user.name=fixture', '-c', 'user.email=cli@example.test', '-c', 'commit.gpgsign=false',
     'commit', '-qm', 'fixture')
-  assert.equal(io.checkout(), 'owner/lab')
+  assert.equal(await io.checkout(), 'owner/lab')
   writeFileSync(join(io.cwd, 'other'), 'keep')
-  git('add', 'other')
-  const index = git('write-tree')
-  saveDomain(io, readDomain(io.cwd), 'owner.test')
+  await git('add', 'other')
+  const index = await git('write-tree')
+  await saveDomain(io, readDomain(io.cwd), 'owner.test')
   assert.equal(readDomain(io.cwd), 'owner.test\n')
-  assert.throws(() => saveDomain(io, 'owner.test\n', 'third.test'), /local|changes/i)
+  await assert.rejects(saveDomain(io, 'owner.test\n', 'third.test'), /local|changes/i)
   assert.equal(readDomain(io.cwd), 'owner.test\n')
-  assert.equal(git('write-tree'), index)
-  assert.equal(git('show', ':other'), 'keep')
-  git('remote', 'set-url', 'origin', 'https://wrong.invalid/owner/lab')
-  assert.throws(() => io.checkout(), /github.com/)
+  assert.equal(await git('write-tree'), index)
+  assert.equal(await git('show', ':other'), 'keep')
+  await git('remote', 'set-url', 'origin', 'https://wrong.invalid/owner/lab')
+  await assert.rejects(io.checkout(), /github.com/)
 })
 
-test('GitHub variables can span pages and an incomplete result cannot hide a binding', () => {
+test('GitHub variables can span pages and an incomplete result cannot hide a binding', async () => {
   const gh = new GitHub(new IO(), 'owner/lab')
   gh.api = path => ({ total_count: 31, variables: path.endsWith('&page=1')
     ? Array.from({ length: 30 }, (_, i) => ({ name: String(i) })) : [{ name: 'LAB_DOMAIN' }] })
-  assert.equal(gh.list('actions/variables', 'variables').at(-1).name, 'LAB_DOMAIN')
+  assert.equal((await gh.list('actions/variables', 'variables')).at(-1).name, 'LAB_DOMAIN')
   gh.api = () => ({ total_count: 31, variables: [] })
-  assert.throws(() => gh.list('actions/variables', 'variables'), /Incomplete/)
+  await assert.rejects(gh.list('actions/variables', 'variables'), /Incomplete/)
 })
 
 test('owner reads require the matching private lab receipt before any password lookup', async () => {
@@ -245,7 +247,7 @@ test('owner reads require the matching private lab receipt before any password l
       assert.equal(bearer, forbidden)
       return { hosts: [], domain: vars.LAB_DOMAIN }
     }
-    const lab = new Lab(io, 'owner/lab')
+    const lab = await Lab.open(io, 'owner/lab')
     await assert.rejects(lab.hosts(), /receipt/)
     assert.equal(reads, 0)
     receipt.target.repo = 'owner/lab'
@@ -272,10 +274,10 @@ test('the HTTPS transport pins CA, address and DNS identity, hides provider text
   t.after(() => server.close())
   const options = { address: '127.0.0.1', port: server.address().port, ca, bearer: forbidden, reason: 'provider failed' }
   assert.deepEqual(await io.request(host, '/ok', options), { verified: true })
-  await assert.rejects(io.request('wrong.test', '/ok', options), /^Error: provider failed$/)
+  await assert.rejects(io.request('wrong.test', '/ok', options), /provider failed[\s\S]+(?:ALTNAME|hostname|altnames)/i)
   await assert.rejects(io.request(host, '/ok', { ...options, ca: undefined }), /provider failed/)
-  await assert.rejects(io.request(host, '/redirect', options), /^Error: provider failed \(HTTP 302\)$/)
-  await assert.rejects(io.request(host, '/invalid', options), /^Error: provider failed \(HTTP 500\)$/)
+  await assert.rejects(io.request(host, '/redirect', options), err => err.message.includes('HTTP 302') && !err.message.includes(forbidden))
+  await assert.rejects(io.request(host, '/invalid', options), err => err.message.includes('HTTP 500') && !err.message.includes(forbidden))
 })
 
 test('local TLS validation rejects another name or key and lego sees the DNS secret only in its environment', async t => {
@@ -303,6 +305,6 @@ test('local TLS validation rejects another name or key and lego sees the DNS sec
     assert.ok(!existsSync(output))
   }
   await assert.rejects(certificate(lab, 'example.test', 'stale', true), /agreement/)
-  assert.throws(() => validate(io, 'other.example.test', chain, key), /single-name/)
-  assert.throws(() => validate(io, host, chain, pair(temporary(t), host).key), /matching key/)
+  await assert.rejects(validate(io, 'other.example.test', chain, key), /single-name/)
+  await assert.rejects(validate(io, host, chain, pair(temporary(t), host).key), /matching key/)
 })

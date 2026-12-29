@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "PBS rehearsal line %s exit %s pipeline [%s]\n" "$LINENO" "$?" "${PIPESTATUS[*]}" >&2' ERR
 umask 077
 [[ -e /.dockerenv && $PWD == /fixture ]]
 phase=${1:?}
@@ -8,24 +9,26 @@ root=/fixture/objects
 export RCLONE_CONFIG=/tmp/rclone.conf
 clean() {
   [[ $prefix =~ ^homelab-pbs-[0-9]+-[0-9]+-[a-f0-9]{32}$ && $root == "gdrive:$prefix" ]]
-  [[ $(rclone cat "$root/owner") == "$prefix" ]]
+  [[ $(rclone cat "$root/owner") == "$prefix" ]] || { echo 'Refusing cleanup without the matching owner marker' >&2; exit 1; }
   local children
   children=$(rclone lsjson "$root")
   jq -e '
     all(.[]; (.Name == "owner" and (.IsDir | not)) or (.Name == "rehearsal" and .IsDir)) and
-    ([.[].Name] | length == (unique | length))' <<< "$children" >/dev/null
+    ([.[].Name] | length == (unique | length))' <<< "$children" >/dev/null ||
+    { echo 'Refusing cleanup with duplicate or unrelated Drive entries' >&2; exit 1; }
   # Drive can refuse recursive folder deletion with appNotAuthorizedToChild.
   # Delete individual files first and leave the ownership marker until last.
   if jq -e 'any(.[]; .Name=="rehearsal")' <<< "$children" >/dev/null; then
     rclone delete "$root/rehearsal" --rmdirs --drive-use-trash=false
     rclone rmdir "$root/rehearsal" --drive-use-trash=false
   fi
-  [[ $(rclone lsf "$root") == owner && $(rclone cat "$root/owner") == "$prefix" ]]
+  [[ $(rclone lsf "$root") == owner && $(rclone cat "$root/owner") == "$prefix" ]] ||
+    { echo 'Unexpected contents or changed owner after deleting rehearsal data' >&2; exit 1; }
   rclone deletefile "$root/owner" --drive-use-trash=false
   rclone rmdir "$root" --drive-use-trash=false
   local status=0
   rclone lsf "$root" >/dev/null 2>/tmp/removed || status=$?
-  [[ $status == 3 ]] || { echo 'Unable to verify removal of the test directory' >&2; exit 1; }
+  [[ $status == 3 ]] || { echo "Unable to verify removal of the test directory (rclone exit $status)" >&2; cat /tmp/removed >&2; exit 1; }
   echo 'Removed disposable Drive objects'
 }
 if [[ $phase == check-cleanup ]]; then
@@ -37,10 +40,12 @@ if [[ $phase == check-cleanup ]]; then
   touch "$dir/rehearsal/.chunks/abcd/data" /tmp/fake/unrelated
   echo wrong > "$dir/owner"
   config=$(<"$RCLONE_CONFIG")
-  if bash /test/rehearse.sh clean "$prefix" <<<"$config" 2>/dev/null; then exit 1; fi
+  if bash /test/rehearse.sh clean "$prefix" <<<"$config" 2>/tmp/cleanup-error; then exit 1; fi
+  grep -Fq 'matching owner marker' /tmp/cleanup-error
   touch "$dir/foreign"
   printf %s "$prefix" > "$dir/owner"
-  if bash /test/rehearse.sh clean "$prefix" <<<"$config" 2>/dev/null; then exit 1; fi
+  if bash /test/rehearse.sh clean "$prefix" <<<"$config" 2>/tmp/cleanup-error; then exit 1; fi
+  grep -Fq 'duplicate or unrelated Drive entries' /tmp/cleanup-error
   [[ -e $dir/rehearsal/.chunks/abcd/data ]]
   rm "$dir/foreign"
   clean
@@ -69,29 +74,43 @@ if [[ -n $prefix ]]; then
   export RCLONE_DRIVE_USE_TRASH=false
   if [[ $phase == seed ]]; then
     echo 'Deletes in this disposable prefix bypass Drive trash'
-    rclone about gdrive: --json | jq -e '.free > 4294967296' >/dev/null
+    rclone about gdrive: --json | jq -e '.free > 4294967296' >/dev/null ||
+      { echo 'Cannot confirm more than 4 GiB free on Drive for the rehearsal' >&2; exit 1; }
     printf %s "$prefix" | rclone rcat "$root/owner" --immutable
   fi
   if [[ $phase == clean ]]; then
     clean
     exit
   fi
-  [[ $(rclone cat "$root/owner") == "$prefix" ]]
+  [[ $(rclone cat "$root/owner") == "$prefix" ]] || { echo 'The Drive rehearsal owner marker is missing or incorrect' >&2; exit 1; }
 else
   : > "$RCLONE_CONFIG"
 fi
 [[ $phase == seed || $phase == recover ]]
 
 fingerprint() { openssl x509 -in "$1" -fingerprint -sha256 -noout | cut -d= -f2; }
+wait_for_service() {
+  local name=$1 pid=$2 message status=0 last=
+  shift 2
+  until message=$(curl -sS "$@" -o /dev/null 2>&1); do
+    if [[ $message != "$last" ]]; then echo "Waiting for $name. $message" >&2; last=$message; fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      wait "$pid" || status=$?
+      echo "$name exited before readiness (exit $status)" >&2
+      return "$((status ? status : 1))"
+    fi
+    sleep 1
+  done
+}
 start_bridge() {
   rclone serve s3 "$root" --addr 127.0.0.1:9443 --auth-key "fixture,$secret" \
     --cert /tmp/s3.pem --key /tmp/s3.key --vfs-cache-mode off --log-file /tmp/s3.log &
   bridge=$!
-  until curl -s --cacert /tmp/s3.pem https://127.0.0.1:9443/ -o /dev/null; do kill -0 "$bridge"; sleep 1; done
+  wait_for_service 'rclone S3 bridge' "$bridge" --cacert /tmp/s3.pem https://127.0.0.1:9443/
 }
 cold_gc() {
   kill "$bridge"
-  wait "$bridge" || true
+  wait "$bridge" || echo "S3 bridge exited $? after the requested stop" >&2
   start_bridge
   proxmox-backup-manager garbage-collection start rehearsal
 }
@@ -161,7 +180,7 @@ if [[ $phase == seed ]]; then
 fi
 secret=$(openssl rand -hex 24)
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 \
-  -keyout /tmp/s3.key -out /tmp/s3.pem 2>/dev/null
+  -keyout /tmp/s3.key -out /tmp/s3.pem
 start_bridge
 umask 022
 install -d -o backup -g backup -m 0755 /run/proxmox-backup /var/lib/proxmox-backup
@@ -186,7 +205,7 @@ done
 if [[ -f /run/staging/host ]]; then bash /test/staging/login.sh certificate; fi
 runuser -u backup -- "$bin/proxmox-backup-proxy" >/tmp/proxy.log 2>&1 &
 proxy=$!
-until curl -kfs https://127.0.0.1:8007/ -o /dev/null; do kill -0 "$proxy"; sleep 1; done
+wait_for_service 'PBS proxy' "$proxy" -kf https://127.0.0.1:8007/
 export PBS_FINGERPRINT
 PBS_FINGERPRINT=$(fingerprint /etc/proxmox-backup/proxy.pem)
 proxmox-backup-manager s3 endpoint create fixture --access-key fixture --secret-key "$secret" \

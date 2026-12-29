@@ -9,6 +9,7 @@ on:
       - tests/installer/**
       - tests/live/cleanup.sh
       - deploy/recovery.py
+      - deploy/diagnostics.py
       - proxmox/storage.sh
       - "!enroll/**/*.md"
   workflow_dispatch:

@@ -45,9 +45,16 @@ publishes Worker secrets through Wrangler. GitHub's vault token stays in the
 Merge these into the existing tailnet policy instead of replacing it. Without the
 optional dashboard grants below, enrolled hosts have no outbound grants. If the
 policy still has the default allow-all rule, it must be narrowed first.
+One enrollment client holds both host tags. It requests one per machine, so
+[each tag explicitly owns itself](https://tailscale.com/docs/features/tags).
+Keep the production and trial tags separate.
 
 ```jsonc
-"tagOwners": { "tag:homelab": ["autogroup:admin"], "tag:homelab-test": ["autogroup:admin"], "tag:ci": ["autogroup:admin"] },
+"tagOwners": {
+  "tag:homelab": ["autogroup:admin", "tag:homelab"],
+  "tag:homelab-test": ["autogroup:admin", "tag:homelab-test"],
+  "tag:ci": ["autogroup:admin"]
+},
 "grants": [
   { "src": ["autogroup:member"], "dst": ["tag:homelab"], "ip": ["*"] },
   { "src": ["tag:ci"], "dst": ["tag:homelab", "tag:homelab-test"], "ip": ["22", "8006"] }
@@ -373,7 +380,8 @@ if the base has moved.
 Once enabled, wait for **Live capacity** on VM changes. Other PRs can skip
 this workflow. Avoid requiring a path-filtered check for every PR. Exact
 shortfalls stay in `homelab-state/diagnostics/capacity/<run-id>-<attempt>`
-on R2. The check charges a full create for an unfamiliar resource address
+on R2. Read them with `homelab logs --run <run-id> --r2` using the run ID
+of **Live capacity**. The check charges a full create for an unfamiliar resource address
 and gives no credit for pending deletes. For a first clone it reserves
 4 GiB plus a cloud-init drive per missing pinned template. The saved deploy
 plan and fresh measurements remain authoritative, including on a manual
@@ -661,11 +669,15 @@ confirmed OS disk, including any guests on its local storage.
 Follow **Publish enrollment and deploy** in Actions. The summary shows UTC stages
 through DNS, Proxmox, Terraform, platform checks, backup, restore and
 cleanup. Use the first failed stage and exit code even if recovery also failed.
+Run [`homelab logs --run <run-id>`](diagnostics.md) for the failed steps.
+Add `--lab` for private Worker events and `--r2` for files from this attempt.
 
 The authenticated Worker `/hosts` response shows the last contact, current phase
 (register, download, install, network, connect or confirm) and last failure with its count.
 The installer error tail stays private. On the host, see `journalctl -u homelab-enroll`
-and `/var/lib/homelab-enroll/installer.err`. Without a network the host cannot report.
+and `/var/lib/homelab-enroll/phase.err` during a failure. Each phase
+replaces this file. A successful enrollment removes it. Without a network
+the host cannot report.
 
 Live trials save the first observed error per phase and exit code in private R2
 under `homelab-recovery/diagnostics/<run-id>-<attempt>/`. On failure the runner

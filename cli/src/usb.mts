@@ -53,7 +53,9 @@ async function verify(file: string, release: Media) {
     check(size <= release.size, mismatch)
     hash.update(chunk)
   }
-  check(size === release.size && hash.digest('hex') === release.sha256, mismatch)
+  const found = hash.digest('hex')
+  check(size === release.size && found === release.sha256, mismatch + '\nExpected ' + release.size + ' bytes, SHA-256 ' +
+    release.sha256 + '\nRead ' + size + ' bytes, SHA-256 ' + found)
 }
 
 async function save(io: IO, file: string, release: Media) {
@@ -63,7 +65,7 @@ async function save(io: IO, file: string, release: Media) {
   try {
     try {
       let received = 0
-      for await (const chunk of releaseBytes(release, 60 * 60_000)) {
+      for await (const chunk of releaseBytes(release, 60 * 60_000, io.diagnostics)) {
         await handle.writeFile(chunk)
         received += chunk.length
         bar.advance(chunk.length, `Downloading ${bytes(received)} of ${bytes(release.size)}`)
@@ -71,6 +73,7 @@ async function save(io: IO, file: string, release: Media) {
       await handle.sync()
       bar.done(`Downloaded ${bytes(release.size)}`)
     } catch (err) {
+      io.diagnostics.capture('Download the installer', err)
       bar.fail('Download stopped')
       throw err
     } finally { await handle.close() }
@@ -82,10 +85,14 @@ async function save(io: IO, file: string, release: Media) {
       await link(partial, file)
       spin.done('SHA-256 verified')
     } catch (err) {
+      io.diagnostics.capture('Verify and save the installer', err)
       spin.fail('Verification failed')
       throw err
     }
-  } finally { await unlink(partial) }
+  } finally {
+    try { await unlink(partial) }
+    catch (err) { io.diagnostics.capture('Remove the partial installer download', err) }
+  }
 }
 
 export async function usb(io: IO, action: string, path = filename, preview = false): Promise<Result> {
@@ -94,7 +101,7 @@ export async function usb(io: IO, action: string, path = filename, preview = fal
     (!/^\\\\[.?]\\/.test(file) && !file.slice(2).includes(':') && !/^(con|prn|aux|nul|com\d|lpt\d)\./i.test(basename(file)))),
   'Choose an .iso file on your computer.')
   const existing = await lstat(file).catch(error => {
-    if (error.code !== 'ENOENT') throw new Stop('Could not inspect that path. Check folder permissions.')
+    if (error.code !== 'ENOENT') throw new Stop('Could not inspect that path. ' + io.diagnostics.describe(error))
     return undefined
   })
   check(!existing || existing.isFile(), 'Choose a regular .iso file. Symlinks and raw devices are not accepted.')
@@ -145,7 +152,7 @@ export async function usb(io: IO, action: string, path = filename, preview = fal
     if (existing) {
       const checkSpin = io.spin('Verifying existing ISO against ' + release.tag + '...')
       try {
-        check(existing.size === release.size, mismatch)
+        check(existing.size === release.size, mismatch + ' Expected ' + release.size + ' bytes, found ' + existing.size + '.')
         await verify(file, release)
         checkSpin.done('ISO verified')
       } catch (err) {
@@ -157,6 +164,7 @@ export async function usb(io: IO, action: string, path = filename, preview = fal
     }
   } catch (error) {
     if (error instanceof Stop) throw error
+    io.diagnostics.capture('Read or save the ISO', error)
     throw new Stop('Could not read or save the ISO. Check connectivity, free disk space and folder permissions, or choose a new local path.')
   }
   return {

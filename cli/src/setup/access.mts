@@ -12,10 +12,10 @@ export const otp = /^(?:otpauth:\/\/totp\/[^?]*\?secret=)?[A-Za-z2-7]{32}$/
 const installer = () => 'otpauth://totp/Homelab?secret=' +
   Array.from({ length: 32 }, () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[randomInt(32)]).join('')
 
-export function verifyKey(io: IO, key: string) {
+export async function verifyKey(io: IO, key: string) {
   check(/^(?:ssh-(?:rsa|ed25519)|ecdsa-sha2-nistp(?:256|384|521)|sk-\S+@openssh.com) [A-Za-z0-9+/]+=*(?: [^\r\n]*)?$/.test(key),
     'Use a single OpenSSH public key.')
-  const fingerprint = io.run('ssh-keygen', ['-lf', '-'], { data: key + '\n', reason: 'Invalid LAN recovery public key.' })
+  const fingerprint = await io.run('ssh-keygen', ['-lf', '-'], { data: key + '\n', reason: 'Invalid LAN recovery public key.' })
   check(/^\d+ SHA256:[A-Za-z0-9+/]+ /.test(fingerprint), 'Could not read the public key fingerprint.')
   io.log('LAN recovery fingerprint ' + fingerprint.split(' ')[1])
 }
@@ -38,7 +38,7 @@ async function publicKey(io: IO) {
     path = await io.file('Path to the recovery public key (.pub)', /.+\.pub$/)
   }
   const key = readFileSync(localFile(path, 16384), 'utf8').trim()
-  verifyKey(io, key)
+  await verifyKey(io, key)
   return key
 }
 
@@ -81,11 +81,11 @@ export async function collectOwner(vault: Vault, tenant: Tailnet, env: Environme
       active: 'Yes, accept', inactive: 'No, cancel',
     })
   }
-  return () => {
-    vault.put('dashboards', { owner: login, email: contact })
-    vault.put('monitoring', { email: alerts, password: vault.get('monitoring', 'password') || password() })
-    vault.put('recovery', { 'public-key': key })
-    if (url) env.setVariable('ACME_TERMS', url)
+  return async () => {
+    await vault.put('dashboards', { owner: login, email: contact })
+    await vault.put('monitoring', { email: alerts, password: vault.get('monitoring', 'password') || password() })
+    await vault.put('recovery', { 'public-key': key })
+    if (url) await env.setVariable('ACME_TERMS', url)
   }
 }
 
@@ -103,7 +103,7 @@ export async function generate(journal: Journal, github: GitHub, rotation?: Data
     if (changing || !vault.get(title, key)) {
       const value = await factory()
       check(!changing || value !== vault.get(title, key), 'Provide a fresh ' + title + ' credential.')
-      vault.put(title, { [key]: value, ...(changing && { 'homelab-rotation': rotation!.id }) })
+      await vault.put(title, { [key]: value, ...(changing && { 'homelab-rotation': rotation!.id }) })
     }
   }
 }
