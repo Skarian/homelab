@@ -259,7 +259,7 @@ test ! -s verified
     if sample_vm=$scenario bash deploy/hosts.sh 2> refusal; then exit 1; fi
     grep -F 'first failed at Verifying managed VMs on first' stage
     if [[ $scenario == before-plan ]]; then grep -F 'stopped between preflight and planning' refusal; fi
-    if [[ $scenario == paused ]]; then grep -F 'expected running, got status' refusal; fi
+    if [[ $scenario == paused ]]; then grep -F 'VM 321 expected running, got status running and QMP paused' refusal; fi
     if [[ $scenario == renamed ]]; then grep -F 'name differs from plan' refusal; fi
     if [[ $scenario == missing ]]; then grep -F 'expected one live entry, got 0' refusal; fi
     test "$(wc -l < plans)" = 1
