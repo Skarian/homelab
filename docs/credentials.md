@@ -95,9 +95,9 @@ now or later. The wizard explains each batch before proceeding.
 
 `homelab init --dry-run` and `homelab credentials status` stop after the
 two read steps and the plan. These commands can still ask to unlock
-1Password. They show missing tools and what to have ready for that plan,
-including how many Google Desktop client files you need. Each client needs
-its own Google Cloud project. You can use one Google account for all of them.
+1Password. The plan names the Google Drive connections you still need.
+You can use a single personal Google account. The preview leaves your
+browser and Downloads folder alone and makes no Google requests.
 An [agent](cli.md#set-up-a-lab) can run approved batches for you. Have it
 explain what will happen before you approve, including any browser actions.
 
@@ -198,21 +198,64 @@ Review any existing resources before approving.
   the issuer, exact GitHub environment subjects and tags. Retire the
   temporary token in the admin console when finished. The wizard never
   replaces your tailnet policy or saves that token.
-- **Google Drive** uses a published Desktop OAuth app per purpose. Use
-  separate Google Cloud projects for VM backups, disposable tests and
-  optional staging. The same Google One account works for all three.
-  In each project enable the Drive API, publish an External app with
-  [per-file access](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
-  and download the Desktop client JSON outside Git. The wizard asks for
-  the path and opens consent via rclone. It verifies the actual scope,
-  client and Drive account. Staging also has to get a 404 when it tries
-  to read an empty production-owned marker. Remove the downloaded JSON
-  securely after verification. The wizard removes its temporary rclone files.
+- **Google Drive** opens [Personal mode](#connect-personal-google-drive)
+  for each missing connection. Have your personal Google login ready.
 - **Staging TLS** can use the lab DNS credential locally with
   [lego's Cloudflare provider](https://go-acme.github.io/lego/dns/cloudflare/).
   Alternatively, import the dedicated full chain and corresponding PEM key
   for `backup.staging.<domain>`. Only this certificate and key go into the
   staging TLS item. The staging job gets no production DNS token.
+
+### Connect personal Google Drive
+
+Use your regular Google account, including Google One. You don’t need a
+Workspace subscription or the Google Cloud CLI. The wizard uses a separate project
+for VM backups, disposable tests and, if selected, interactive staging.
+That keeps test cleanup separate from your backups. Connections on the
+same account share the same storage and upload budget.
+
+1. Check the Google account in the browser when Homelab opens
+   [Personal mode](https://support.google.com/cloud/answer/15544987?hl=en#personal-mode-onboarding).
+   Only the account that creates the app can authorize it. Google may
+   call the API group **Workspace** even for a personal account.
+2. Use the new project Google offers. If an existing project is selected,
+   choose **Create a new project**. Choose **Desktop app**, use the name
+   shown in the terminal if asked, review the terms and click **Continue**.
+   Click **Download JSON** before closing the dialog.
+3. Return to the CLI. Choose **Use the new Google file in Downloads**
+   or enter the path to a file you saved outside the checkout. Automatic
+   selection needs exactly one new `client_secret_*.json` matching Google's
+   client ID naming convention in your home Downloads folder. If you already
+   downloaded a client for this connection, use its path instead of creating
+   another project. Keep this file private.
+4. Approve [per-file Drive access](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
+   in the browser using the same account. If the Drive API needs activation,
+   the wizard opens that project's API page. Click **Enable**, then retry
+   from the terminal.
+5. Check the email, **My Drive** and space available across Google services
+   before confirming. If the account is wrong, choose **Choose another
+   account** to start a new Personal project. A different account needs
+   a separate approval.
+   The wizard verifies the client and actual scope, then saves the grant
+   and stable account ID in 1Password. The email and space figures stay
+   in the local display. Staging must also fail to read a harmless private
+   marker created by the backup app.
+
+Once setup succeeds, remove the downloaded JSON files from your computer.
+Homelab removes its temporary rclone files. Keep existing Google projects
+and clients, including older External apps. Switching clients can hide
+[files created by the original app](https://rclone.org/drive/#drive-file).
+Rotation renews access with the original client and checks the account ID.
+
+If Google rejects an old sign-in during setup, Homelab asks before opening
+the original app for sign-in again. Use the account that owns the files.
+An older connection may have no saved account ID. In that case, confirm
+the email explicitly before Homelab saves the replacement in 1Password.
+If you stop here, rerun the same setup command to resume.
+
+For a running backup VM, use `homelab credentials rotate drive` with backup
+deployments enabled. The VM has its own copy of the credential. The rotation
+checks access to the existing backup store before switching the VM over.
 
 ### Permissions to review
 
@@ -228,8 +271,10 @@ Review any existing resources before approving.
   and trial paths use the Cloudflare REST API. It also manages routes and
   DNS in the lab zone. The [R2 object permission](https://developers.cloudflare.com/r2/api/tokens/)
   used by the separate Terraform S3 credential covers only `homelab-state`.
-  The tunnel token controls tunnels and zone DNS. The ACME token on the
-  appliances can edit **all DNS records in the lab zone**.
+  The tunnel token controls tunnels and zone DNS. The management and backup
+  VMs each keep the dashboard DNS token to renew their HTTPS certificates.
+  If either VM is compromised, someone could use the token to change
+  **any DNS record in the lab zone**, including records for unrelated sites.
 * Use the [tunnel plan and ownership check](operations.md#cloudflare-tunnels)
   for existing tunnels. Setup provisions the management token. The Deploy
   job owns routes and the trial connector. Setup preserves the legacy

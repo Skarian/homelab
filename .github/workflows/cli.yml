@@ -9,6 +9,7 @@ on:
       - enroll/src/health.js
       - enroll/src/history.js
       - deploy/power.py
+      - platform/gateway.py
   push:
     branches: [main]
     paths: [cli/package.json]
@@ -41,7 +42,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: cli
+          sparse-checkout: |
+            cli
+            platform
+            deploy
+            backups/vm
+            tests
+            config
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
@@ -70,7 +77,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:TEST_CF = Join-Path $dir 'node_modules/cf/bin/cf'
           node --test test/provider-tools.mjs
-      - name: Check Drive setup up to the browser question with real rclone
+      - name: Check Drive client, scope and backup configuration with real rclone
         if: matrix.os == 'ubuntu-24.04' && matrix.node == 24
         run: |
           dir=$(mktemp -d)
@@ -78,6 +85,17 @@ jobs:
           echo "76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31  $dir/rclone.zip" | sha256sum -c -
           unzip -qj "$dir/rclone.zip" '*/rclone' -d "$dir"
           TEST_RCLONE="$dir/rclone" node --test test/provider-tools.mjs
+      - name: Check credential consumers, restore and renewal without live accounts
+        if: matrix.os == 'ubuntu-24.04' && matrix.node == 24
+        working-directory: .
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_credentials*.py'
+          python3 -B tests/backup/gateway.py
+          python3 -B tests/backup/coverage.py
+          python3 -B tests/backup/recovery_flow.py
+          python3 -B tests/commission.py
+          python3 -B tests/dashboards.py
+          bash tests/production-config.sh
       - name: Check the protected verification entry point without credentials
         if: matrix.os == 'ubuntu-24.04' && matrix.node == 24
         run: |

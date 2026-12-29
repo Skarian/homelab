@@ -157,7 +157,10 @@ test('the terminal hides credentials, accepts quoted paths and stops on Ctrl+C',
     return IO.prototype.confirm.call(lab, message, opts)
   }
   lab.choose = async (message, choices, initial) => {
-    send(interrupt ? '\x03' : '\r')
+    if (!interrupt && message.startsWith('Use this Google account')) {
+      assert.equal(initial, 'stop')
+      send('\x1b[A', '\r')
+    } else send(interrupt ? '\x03' : '\r')
     return IO.prototype.choose.call(lab, message, choices, initial)
   }
   lab.file = IO.prototype.file

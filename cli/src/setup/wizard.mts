@@ -10,7 +10,7 @@ import { dedicated, Journal, metadata, op, stable, Vault } from '../vault.mts'
 import { chooseDomain, Cloudflare, slots as cfSlots } from './cloudflare.mts'
 import { clientFields, federation, slots as tsSlots, Tailnet, verifyClient } from './tailnet.mts'
 import { collectOwner, email, generate, otp, terms, verifyKey } from './access.mts'
-import { drive, savedDriveProjects } from './drive.mts'
+import { drive, driveConnections, savedDriveProjects } from './drive.mts'
 import { savedCredential } from './issuance.mts'
 import { staging } from './staging.mts'
 import { production, trial, type Schema } from './proof.mts'
@@ -220,6 +220,7 @@ async function inspect(io: IO, opts: Options) {
   for (const [key, value] of Object.entries(identity()))
     check(!Object.hasOwn(binding, key) || binding[key] === value, 'Restore the original ' + key + ' for this lab.')
   const active = github.variables.LAB_ENABLED === 'true'
+  const protectBackup = active || env.get('LAB_VM_BACKUP') === 'true'
   const targets: [Environment, Vault, Schema][] = [[env, vault, production]]
   if (stage && test) targets.push([stage, test, trial])
   const conflicts = targets.flatMap(([target, v, schema]) =>
@@ -237,7 +238,7 @@ async function inspect(io: IO, opts: Options) {
   const groups = opts.resume && !journal.state.rotation ? new Set<string>() : selectGroups(opts, active, journal.state.rotation)
   const fleet = [...groups].some(g => !['staging', 'certificate'].includes(g))
   return { io, github, env, stage, previous, sync, domain, cf, tenant, vault, recovery, test, vaults,
-    journal, identity, active, targets, groups, fleet }
+    journal, identity, active, protectBackup, targets, groups, fleet }
 }
 
 type Setup = Awaited<ReturnType<typeof inspect>>
@@ -290,11 +291,19 @@ function formatMissingByItem(absent: string[]): string[] {
 
 function plan(lab: Setup, available: typeof executable) {
   const { github, env, domain, cf, active, vault, journal, targets, groups, tenant } = lab
-  const gaps: string[] = [], warnings: string[] = []
+  const gaps: string[] = [], displayGaps: string[] = [], warnings: string[] = []
   const needed: string[] = [], prepare: string[] = []
-  const newClients = targets.reduce((count, [, v, schema]) => count + Object.keys(schema)
-    .filter(title => schema[title].includes('rclone-config') && !v.get(title, 'rclone-config')).length, 0)
-  if (groups.has('drive') || newClients) needed.push('rclone')
+  const newClients: string[] = []
+  for (const { vault, title, label } of driveConnections(lab.vault, lab.test)) {
+    if (!vault.get(title, 'rclone-config')) newClients.push(label)
+    else if (!vault.get(title, 'homelab-account') && (!groups.size || groups.has('drive'))) {
+      const line = 'Verify the saved Google account for ' + label + ' and save its ID in 1Password'
+      gaps.push(line)
+      displayGaps.push(title === 'vm-backup' && lab.protectBackup ? line :
+        line + '. If Google rejects the saved sign-in, setup will ask before reconnecting.')
+    }
+  }
+  if (groups.has('drive') || newClients.length) needed.push('rclone')
   if (lab.test && (groups.has('certificate') || missing(lab.test, { tls: trial.tls }).length)) needed.push('openssl')
   const prerequisites = needed.filter(tool => {
     const status = toolStatus(tool, available)
@@ -302,7 +311,6 @@ function plan(lab: Setup, available: typeof executable) {
     if (status === 'missing') warnings.push(`Install ${tool} before applying this plan.`)
     return status !== 'found'
   })
-  const displayGaps: string[] = []
   if (!github.variables.LAB_DOMAIN) {
     gaps.push('Set GitHub repository variable LAB_DOMAIN to ' + domain)
     displayGaps.push('Save ' + domain + ' as the lab domain on GitHub')
@@ -317,7 +325,12 @@ function plan(lab: Setup, available: typeof executable) {
     prepare.push('A recovery SSH public key (.pub) whose private key stays on your device')
   if (!vault.get('github', 'actions-token') || groups.has('github'))
     prepare.push('A browser window to create a fine-grained GitHub token for this repository')
-  if (newClients) prepare.push(`${newClients} Google Desktop client JSON file${newClients === 1 ? '' : 's'} outside Git, each in its own Google Cloud project (one Google account works)`)
+  if (newClients.length) {
+    const purposes = new Intl.ListFormat('en').format(newClients)
+    prepare.push(`Your personal Google account for ${purposes}. Your browser will open for ` +
+      (newClients.length === 1 ? 'one new connection.' : `${newClients.length} separate connections.`) +
+      ' Google creates a private app for each so test cleanup stays separate from backups.')
+  }
   if (needed.includes('openssl')) prepare.push(toolStatus('lego', available) === 'found' ?
     'Automatic staging HTTPS via lego, or a matching PEM certificate chain and key' :
     'A staging certificate chain and matching private key (PEM), or install lego for automatic issuance')
@@ -382,7 +395,8 @@ function plan(lab: Setup, available: typeof executable) {
   if (groups.has('cloudflare') || !vault.get('cloudflare', 'api-token'))
     warnings.push('Cloudflare deploy token has account-wide Workers and R2 edit access, including bucket deletion. Terraform is limited to homelab-state.')
   if (groups.has('cloudflare') || !vault.get('dashboards', 'dns-token'))
-    warnings.push('Dashboard renewal token can edit DNS records across the whole ' + domain + ' zone.')
+    warnings.push(`The management and backup VMs use Cloudflare to renew HTTPS certificates for home.${domain} and backup.${domain}. ` +
+      `If either VM is compromised, its token could be used to change any DNS record in ${domain}.`)
   if (groups.size || gaps.length)
     warnings.push('GitHub gets read access to ' + vault.name + ' and read/write access to ' + lab.recovery.name + '.')
   const pending = journal.state.rotation
@@ -391,7 +405,9 @@ function plan(lab: Setup, available: typeof executable) {
       'Apply the missing settings above, prompt for any required browser approvals and verify access.' +
         (needsKey ? ' Lets you pick a local SSH public key.' : ''),
     ]),
-    ...(!groups.size || groups.has('drive') ? ['Verify Google Drive connections and open browser sign-in where needed.' +
+    ...(!groups.size || groups.has('drive') ? ['Verify Google Drive accounts and available storage.' +
+      (newClients.length ? ' Open Google Personal mode and import each new client you choose.' :
+        groups.has('drive') ? ' Sign in again with the original Google accounts.' : '') +
       (lab.stage ? ' Check staging isolation with a private Drive marker.' : '')] : []),
     ...(lab.stage && (!groups.size || groups.has('staging') || groups.has('certificate')) ?
       ['Configure staging Tailscale service, DNS and HTTPS certificate.'] : []),
@@ -539,7 +555,7 @@ async function reconcile(lab: Setup) {
     io.success('Tailscale trust and join-key clients ready')
   }
   if (init || groups.has('drive')) {
-    await drive(journal, test, stage, rotation?.id)
+    await drive(journal, lab.protectBackup, test, stage, rotation?.id)
     io.success('Google Drive backup connections verified')
   }
   if (stage && test && (init || groups.has('staging') || groups.has('certificate'))) {

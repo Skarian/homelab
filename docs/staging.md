@@ -51,19 +51,18 @@ Review the tailnet policy and perform the live checks below.
   and repository-wide secrets. Only the staging jobs use its credentials.
   Confirm production federation requires the exact production environment
   subject and has no wildcard trust.
-- Use the same Google One account if desired. Create a staging-only Google Cloud
-  project with its own published OAuth application
-  with only [per-file Drive access](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).
-  Save a single `[gdrive]` rclone remote with `type = drive`, `scope = drive.file`,
+- The [guided Drive setup](credentials.md#connect-personal-google-drive)
+  uses a separate Personal project for staging. You can use the same
+  Google account as production. Keep existing staging clients in place.
+  The wizard saves a single `[gdrive]` rclone remote with `type = drive`, `scope = drive.file`,
   its own `client_id`, `client_secret` and `token`. No shared drive, alternate
-  remote or production token. Pin the staging client ID in
-  `STAGING_DRIVE_CLIENT_ID` independently of the credential. Record the user’s
+  remote or production token. Setup pins the staging client ID in
+  `STAGING_DRIVE_CLIENT_ID` and the user's
   [Drive permission ID](https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get)
   in `STAGING_DRIVE_ACCOUNT`. Google must report the same OAuth client
-  and only `drive.file` on the live access token. Use the ID of a harmless
-  private file created through the production backup client for
-  `STAGING_DENIED_FILE`. Confirm that production can still read that
-  file when commissioning and after changes.
+  and only `drive.file` on the live access token. Before saving a new staging
+  grant, setup confirms production can read a harmless private file created
+  through the production backup client. Its ID goes in `STAGING_DENIED_FILE`.
   Staging must get 404 for its metadata. A missing sentinel would also
   return 404, so this check supplements the client, account and scope checks.
   Never share production files with the staging app. Both apps consume the

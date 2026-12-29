@@ -23,7 +23,7 @@ test('plan makes no writes, setup checks both environments, repeated setup makes
   assert.equal(plan.data.domain, domain)
   assert.equal(plan.data.vaults.length, 3)
   assert.ok(plan.data.gaps.length)
-  assert.match(plan.text, /3 Google Desktop client JSON files/)
+  assert.match(plan.text, /personal Google account for VM backups, disposable tests, and interactive staging.*3 separate connections/)
   assert.match(plan.text, /fine-grained GitHub token/)
   await p.execute('init', { ...staging, ...dry })
   assert.deepEqual(p.snapshot(), before)
@@ -124,7 +124,7 @@ test('first-run owner decisions and recovery key validation precede every write'
   const before = p.snapshot()
   const plan = await p.execute('init', dry)
   assert.match(plan.text, /recovery SSH public key/)
-  assert.match(plan.text, /2 Google Desktop client JSON files/)
+  assert.match(plan.text, /personal Google account for VM backups and disposable tests.*2 separate connections/)
   for (const step of ['management admin', 'Let’s Encrypt agreement']) {
     p.decline = step
     await assert.rejects(p.execute(), { exit: 130 })
@@ -273,10 +273,11 @@ test('a later saved Drive grant reserves its project before the first consent an
     'client_secret = synthetic\ntoken = {"refresh_token":"synthetic"}\n'
   p.op(['item', 'create', '-', '--vault', vault.id], { title: 'backup', category: 'LOGIN',
     fields: [{ label: 'rclone-config', type: 'CONCEALED', value: config }] })
+  p.decline = 'Open Google to create a separate project'
   await assert.rejects(p.execute(), /separate Google Cloud project/)
   assert.equal(p.item(0, 'vm-backup'), undefined)
   assert.ok(!p.writes.includes('consent'))
-  assert.match((await p.execute('init', dry)).text, /1 Google Desktop client JSON file\b/)
+  assert.match((await p.execute('init', dry)).text, /personal Google account for VM backups\..*one new connection/)
   await p.execute()
   assert.equal(readField(p.item(0, 'backup'), 'rclone-config'), config)
   assert.equal(p.writes.filter(w => w === 'consent').length, 1)
@@ -319,7 +320,9 @@ test('Drive scope and app-per-purpose isolation fail closed with one Google acco
     ['readable', /isolation could not be confirmed/]]) {
     const p = new Providers(t)
     p[fault] = true
+    p.decline = 'Open Google to create a separate project'
     await assert.rejects(p.execute('init', staging), reason)
+    assert.equal(p.item(2, 'backup'), undefined)
     assert.equal(p.secrets.STAGING_VAULT_TOKEN, undefined)
   }
 })
