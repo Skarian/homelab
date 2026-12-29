@@ -7,6 +7,7 @@ import { IO, Stop, hex, executable, childEnv } from '../dist/io.mjs'
 import { readField } from '../dist/vault.mjs'
 import { credentials, options } from '../dist/setup/wizard.mjs'
 import { verify } from '../dist/setup/proof.mjs'
+import { checkHttp, checkRequest } from './contracts/check.mjs'
 
 export const secret = 'NEVER_ECHO'
 export const domain = 'example.test'
@@ -146,6 +147,10 @@ export class Providers extends IO {
       }
       const method = flag(args, '--method')
       const route = args[args.indexOf('--method') + 2]
+      assert.equal(flag(args, '--hostname'), 'github.com')
+      assert.ok(args.includes('X-GitHub-Api-Version: 2026-03-10'))
+      assert.equal(args.includes('--input'), data !== undefined)
+      checkRequest('github', method, route.startsWith('/') ? route : '/' + route, data)
       return json(this.github(route.replace(/^repos\/[^/]+\/[^/]+\/?/, '').split('?')[0], method, data))
     }
     if (tool === 'rclone') {
@@ -301,7 +306,12 @@ export class Providers extends IO {
       return { name: args.at(-1) }
     }
     assert.equal(kind, 'accounts')
-    if (action === 'list') return Object.values(this.tokens)
+    if (action === 'list') {
+      const page = args.includes('--page') ? Number(flag(args, '--page')) : 1
+      const size = Number(flag(args, '--per-page'))
+      checkRequest('cloudflare', 'GET', '/accounts/' + account + '/tokens?page=' + page + '&per_page=' + size)
+      return Object.values(this.tokens).slice((page - 1) * size, page * size)
+    }
     if (action === 'create') {
       this.writes.push('cf-token ' + args[4])
       const key = id(this.writes.length)
@@ -317,6 +327,7 @@ export class Providers extends IO {
   }
 
   async request(host, path, opts) {
+    checkHttp(host, path, opts)
     const { data, method, bearer } = opts
     if (host === 'api.github.com') {
       assert.equal(path, '/repos/' + this.repo + '/actions/workflows/deploy.yml/dispatches')
@@ -439,9 +450,10 @@ export class Providers extends IO {
   }
 }
 
-export function pair(dir, host) {
+export function pair(dir, host, aliases = []) {
   const chain = join(dir, 'test.crt'), key = join(dir, 'test.key'), config = join(dir, 'req.cnf')
-  writeFileSync(config, `[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=${host}\n[ext]\nsubjectAltName=DNS:${host}\n`)
+  const names = [host, ...aliases].map(name => 'DNS:' + name).join(',')
+  writeFileSync(config, `[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=${host}\n[ext]\nsubjectAltName=${names}\n`)
   execFileSync(executable('openssl')[0], ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-config', config,
     '-keyout', key, '-out', chain], { cwd: dir, env: childEnv('openssl'), stdio: 'pipe' })
   return { key, chain }

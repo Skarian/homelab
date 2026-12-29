@@ -33,6 +33,10 @@ export class GitHub {
     const size = key === 'variables' ? 30 : 100
     for (let page = 1; ; page++) {
       const result = await this.api(`${path}?per_page=${size}&page=${page}`)
+      check(Array.isArray(result?.[key]) && result[key].length <= size &&
+        result[key].every((row: unknown) => row && typeof row === 'object' && !Array.isArray(row)) &&
+        Number.isSafeInteger(result.total_count) && result.total_count >= 0,
+        `GitHub returned an invalid ${key} listing on page ${page}. Check repository access and retry.`)
       rows.push(...result[key])
       if (rows.length === result.total_count) return rows
       check(result[key].length === size && rows.length < result.total_count, 'Incomplete GitHub listing. Check the repository.')

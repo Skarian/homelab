@@ -7,7 +7,8 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { readField } from '../dist/vault.mjs'
 import { logs } from '../dist/logs.mjs'
-import { Providers, account, domain, zone } from './providers.mjs'
+import { Providers, account, domain, id, zone } from './providers.mjs'
+import { checkRequest } from './contracts/check.mjs'
 
 const { TEST_CF, TEST_RCLONE } = process.env
 assert.ok(TEST_CF || TEST_RCLONE, 'Supply the absolute path to a test executable')
@@ -131,6 +132,8 @@ if (TEST_CF) test('real cf sends the intended requests for setup, staging and ro
   const lab = new Providers(t)
   const fake = lab.run.bind(lab)
   const requests = new Set()
+  const pages = new Set()
+  for (let i = 1000; i < 1050; i++) lab.tokens[id(i)] = { id: id(i), name: 'existing-' + i }
   const hook = 'data:text/javascript,' + encodeURIComponent('(' + installFixture.toString() + ')()')
   lab.run = (tool, args, opts) => {
     if (tool !== 'cf') return fake(tool, args, opts)
@@ -150,11 +153,20 @@ if (TEST_CF) test('real cf sends the intended requests for setup, staging and ro
     const [method, raw, body] = JSON.parse(result.stderr)
     const url = new URL(raw)
     assert.equal(url.origin, 'https://api.cloudflare.com')
+    if (!objects) {
+      assert.ok(url.pathname.startsWith('/client/v4/'))
+      checkRequest('cloudflare', method, url.pathname.slice('/client/v4'.length) + url.search,
+        body ? JSON.parse(body) : undefined)
+    }
     const path = url.pathname.replace('/client/v4/accounts/' + account + '/', '')
       .replace('/client/v4/zones/' + zone + '/', '').replace(/^\/client\/v4\//, '')
     const route = method + ' ' + decodeURIComponent(path).replace(/^tokens\/[0-9a-f]{32}$/, 'tokens/id')
     if (objects && args[2] === 'list') assert.equal(url.searchParams.get('prefix'), args[args.indexOf('--prefix') + 1])
     requests.add(route)
+    if (route === 'GET tokens') {
+      assert.equal(url.searchParams.get('per_page'), '50')
+      pages.add(url.searchParams.get('page'))
+    }
     if (route === 'GET dns_records') assert.equal(url.searchParams.get('name.exact'), 'backup.staging.' + domain)
     if (route === 'POST dns_records') assert.deepEqual(JSON.parse(body), lab.records[0])
     if (route === 'POST r2/buckets') assert.equal(JSON.parse(body).name, reply.name)
@@ -166,6 +178,7 @@ if (TEST_CF) test('real cf sends the intended requests for setup, staging and ro
   const result = await logs(lab, { repo: lab.repo, run: '1', r2: true, 'allow-providers': true })
   assert.equal(result.exit, 0, result.text)
   assert.equal(result.data.files[0].content, 'worker failed\nline two')
+  assert.deepEqual(pages, new Set(['1', '2']))
   assert.deepEqual(requests, new Set(['GET user', 'GET zones', 'GET tokens/permission_groups',
     'GET r2/buckets/homelab-recovery/objects', 'GET r2/buckets/homelab-state/objects',
     'GET r2/buckets/homelab-recovery/objects/diagnostics/1-1/deploy.log',

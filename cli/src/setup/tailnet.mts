@@ -24,7 +24,7 @@ export async function verifyClient(io: IO, client: string, secret: string) {
     data: new URLSearchParams({ client_id: client, client_secret: secret, grant_type: 'client_credentials' }).toString(),
     reason: 'Tailscale client check failed. Run homelab credentials rotate tailscale if needed.',
   })
-  check(result.access_token, 'Tailscale returned no access token.')
+  check(typeof result?.access_token === 'string' && result.access_token.trim(), 'Tailscale returned no usable OAuth access token.')
 }
 
 export class Tailnet implements Issuer {
@@ -132,12 +132,11 @@ export class Tailnet implements Issuer {
   }
 
   async lookup(name: string) {
-    const rows = (await this.api('list existing trust credentials', 'tailnet/-/keys?all=true')).keys
-    check(Array.isArray(rows), 'Tailscale returned an invalid credential list.')
+    const rows = (await this.api('list existing trust credentials', 'tailnet/-/keys?all=true'))?.keys
+    check(Array.isArray(rows) && rows.every(row => typeof row?.id === 'string' && idPattern.test(row.id)),
+      'Tailscale returned an invalid credential list. Check trust credentials before retrying.')
     const matches = rows.filter((row: Data) => row.description === name && !row.invalid)
     check(matches.length <= 1, 'Found ' + matches.length + ' active Tailscale credentials with the same setup label. Check trust credentials.')
-    check(!matches.length || (typeof matches[0].id === 'string' && idPattern.test(matches[0].id)),
-      'Tailscale listed the matching credential without a usable ID.')
     return matches[0]?.id
   }
 

@@ -274,6 +274,8 @@ From `cli/`, run `npm ci --ignore-scripts` and `npm run check` to compile
 TypeScript, bundle the terminal UI libraries (`@clack/prompts`, `picocolors`,
 `cli-table3`) into `dist/vendor/ui.mjs` and run the account-free tests.
 Use `node dist/main.mjs --help` or `npm run bundle`.
+See [offline onboarding tests](../cli/test/README.md) for the release
+rehearsal, provider schema updates and the limits of simulated accounts.
 The [credential check workflow](../.github/workflows/credentials.yml) installs
 from the committed `cli/package-lock.json` with `npm ci --ignore-scripts`
 before loading any environment secrets.
