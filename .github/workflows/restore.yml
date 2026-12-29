@@ -54,5 +54,6 @@ jobs:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
           DEPLOY_TOKEN: ${{ steps.enrollment.outputs.DEPLOY_TOKEN }}
+          HOMELAB_REPORT_ERRORS: 'true'
           REQUEST_ID: ${{ inputs.request }}
         run: python3 -B deploy/restore.py execute

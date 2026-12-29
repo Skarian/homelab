@@ -2,23 +2,42 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
+repo=$PWD
 work=$(mktemp -d /tmp/homelab-XXXXXXXXXX)
 handoff=false
 export HOMELAB_WORKDIR=$work
 DOMAIN=${DOMAIN:-$(<config/domain)}
 export DOMAIN
 unset TEST_HOST TF_DIR seed
+if [[ ${HOMELAB_REPORT_ERRORS:-} == true && -z ${LIVE_TEST:-}${TRIAL:-} ]]; then
+  # Do not echo private provider failures into public workflow logs.
+  export HOMELAB_PRIVATE_LOG=$work/deploy.log
+  # Ansible puts task failures on stdout. Its own log respects no_log and
+  # preserves failed task context without collecting a Terraform plan.
+  export ANSIBLE_LOG_PATH=$work/ansible.log
+  exec {public_stderr}>&2 2>>"$HOMELAB_PRIVATE_LOG"
+fi
 wrangler() { enroll/node_modules/.bin/wrangler "$@"; }
 source deploy/progress.sh
-progress "Preparing ${GITHUB_SHA:-local}"
 evidence() {
   local key="homelab-recovery/diagnostics/${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}/${1##*/}"
   log_event "Saving private diagnostics to $key"
-  wrangler r2 object put "$key" --file "$1" --remote || { log_event "Failed to save $key"; return 1; }
+  python3 -B deploy/diagnostics.py redact < "$1" > "$1.clean" &&
+    wrangler r2 object put "$key" --file "$1.clean" --remote || { log_event "Failed to save $key"; return 1; }
 }
 cleanup() {
   local status=$? cleanup_status=0
   set +e
+  trap - ERR
+  if [[ -n ${HOMELAB_PRIVATE_LOG:-} ]]; then
+    exec 2>&"$public_stderr"
+    if (( status != 0 )) || [[ -s $work/warnings ]]; then
+      printf 'Deploy exited %s at %s\n' "$status" "$(cat "$work/stage")" >> "$HOMELAB_PRIVATE_LOG"
+      if [[ -s $work/ansible.log ]]; then cat "$work/ansible.log" >> "$HOMELAB_PRIVATE_LOG"; fi
+      python3 -B deploy/diagnostics.py shell < "$HOMELAB_PRIVATE_LOG" ||
+        log_event "Worker delivery failed. Check the private recovery bucket for this attempt."
+    fi
+  fi
   log_event "Deployment exited $status at $(cat "$work/stage")"
   if (( status != 0 )); then
     [[ ! -s $work/hosts.tsv ]] || while read -r host _; do
@@ -26,11 +45,11 @@ cleanup() {
       [[ -z ${TEST_HOST:-} ]] || dir=$work
       if [[ -s $dir/ssh_config && -s $dir/known_hosts ]]; then
         echo "$host" >> "$work/nodes.log"
-        ssh -n -F "$dir/ssh_config" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" "$host" \
-          'systemctl --failed --no-pager; pvesm status; qm list; journalctl -b -u homelab-enroll -n 40 --no-pager' >> "$work/nodes.log"
+        timeout 60 ssh -n -F "$dir/ssh_config" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" "$host" \
+          'systemctl --failed --no-pager; pvesm status; qm list; journalctl -b -u homelab-enroll -u homelab-storage -u homelab-report -u homelab-vm-backup -n 120 --no-pager' >> "$work/nodes.log" 2>&1
       fi
     done < "$work/hosts.tsv"
-    for file in "$work"/{enrollment,nodes}.log; do
+    for file in "$work"/{enrollment,nodes,deploy}.log; do
       if [[ -s $file ]]; then evidence "$file"; fi
     done
   fi
@@ -41,6 +60,7 @@ cleanup() {
   exit "$((status != 0 ? status : cleanup_status))"
 }
 trap cleanup EXIT
+progress "Preparing ${GITHUB_SHA:-local}"
 
 publish() { wrangler deploy --config "$1" --secrets-file "$work/secrets.json"; }
 publish_enrollment() {
@@ -90,7 +110,7 @@ seed=${BASH_REMATCH[2]}
 unset INSTALLER_OTP
 if [[ ${GITHUB_EVENT_NAME:-} == push ]] &&
    bash deploy/changed-targets.sh "${PUSH_BASE:-}" >/dev/null &&
-   previous=$(curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" | jq -er '.worker_commit') &&
+   previous=$(private_request -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/hosts" | jq -er '.worker_commit') &&
    bash deploy/changed-targets.sh "$previous" >/dev/null; then
   progress "Keeping enrollment Worker at $previous for VM or tunnel changes"
 else

@@ -10,6 +10,7 @@ import { hostName, Lab, vmName } from './lab.mts'
 import { instructions, IO, safe, safeStyled, Stop, usage } from './io.mts'
 import { formatError } from './ui.mts'
 import { update } from './update.mts'
+import { logs } from './logs.mts'
 import { usb } from './usb.mts'
 import type { Result } from './output.mts'
 
@@ -22,6 +23,7 @@ async function run(io: IO, input: ReturnType<typeof parse>): Promise<Result> {
   if (name === 'completion') return completion(key)
   if (name === 'update') return update(io, !!args.check)
   if (name === 'doctor') return doctor(io, args)
+  if (name === 'logs') return logs(io, args)
   if (area === 'usb') return usb(io, action, key, !!args['dry-run'])
   if (area === 'enrollment') return enrollment(io, action, args)
   if (name === 'init' || area === 'credentials') return credentials(io, options(name, args, parts))
@@ -30,7 +32,7 @@ async function run(io: IO, input: ReturnType<typeof parse>): Promise<Result> {
     usage(h === undefined || hostName.test(h), 'Use an enrolled host name.')
   for (const id of [args.vm, ...((area === 'vm' || name === 'backup restore') && key ? [key] : [])])
     usage(id === undefined || vmName.test(id), 'Use a VM name or numeric ID.')
-  const lab = new Lab(io, args.repo)
+  const lab = await Lab.open(io, args.repo)
   switch (name) {
     case 'status': case 'health': return health(lab, name, !!args.live, args.host)
     case 'host list': return hosts(lab)
@@ -52,21 +54,50 @@ async function run(io: IO, input: ReturnType<typeof parse>): Promise<Result> {
 }
 
 const io = new IO()
+const trace = io.diagnostics
 const argv = process.argv.slice(2)
 io.json = argv.includes('--json')
 let command = ''
 try {
   const input = parse(argv)
   command = input.name
+  if (!input.help && (command !== 'logs' || input.args.run || input.args.lab)) trace.start(command, versions.version)
   io.nonInteractive = !!input.args['no-input']
   io.yes = !!input.args.yes
   const result = await run(io, input)
   process.exitCode = result.exit ?? 0
-  if (io.json) console.log(JSON.stringify({ ok: !result.exit, command, data: result.data }))
-  else if (result.text) console.log(safeStyled(result.text))
+  if (result.exit) trace.failure(command, result.data.issues?.join?.('\n') ?? 'Exited with status ' + result.exit)
+  trace.event('finish', { exit: result.exit ?? 0 })
+  if (io.json) console.log(JSON.stringify({ ok: !result.exit, command, data: result.data, ...diagnosticInfo() }))
+  else {
+    if (result.text) console.log(safeStyled(result.text))
+    reportDiagnostics(result.text)
+  }
 } catch (error) {
-  const err = error instanceof Stop ? error : new Stop('Something went wrong reading a local file or service response. Run homelab doctor to check your setup.')
+  const err = error instanceof Stop ? error : new Stop(trace.describe(error), 'unexpected')
+  const message = trace.clean(err.message)
+  const expected = ['usage', 'input_required', 'cancelled'].includes(err.code)
+  if (!expected || trace.path) trace.failure(command || 'CLI', trace.describe(error, true), { code: err.code, exit: err.exit })
   process.exitCode = err.exit
-  if (io.json) console.log(JSON.stringify({ ok: false, command, error: { code: err.code, message: safe(err.message), ...err.guidance } }))
-  else console.error(safeStyled(formatError(err.message, err.guidance ? instructions(err.guidance) : undefined)))
+  if (io.json) console.log(JSON.stringify({ ok: false, command, error: { code: err.code, message, ...err.guidance }, ...diagnosticInfo() }))
+  else {
+    console.error(formatError(message, err.guidance ? instructions(err.guidance) : undefined))
+    reportDiagnostics(message)
+  }
+} finally { trace.close() }
+
+function diagnosticInfo() {
+  return trace.path || trace.problem ? { diagnostics: { file: trace.path, problem: trace.problem, errors: trace.failures } } : {}
+}
+
+function reportDiagnostics(shown: string) {
+  // Surface errors even when a higher layer has recovered or given more
+  // specific guidance. Stack traces remain in the private file.
+  for (const failure of new Set(trace.failures)) {
+    const message = failure.slice(failure.indexOf('\n') + 1)
+    if (!shown.includes(message) && !message.includes('\n    at ') && !failure.startsWith(command + '\n'))
+      console.error(safe(failure))
+  }
+  if (trace.path) console.error('Private log  ' + safe(trace.path))
+  if (trace.problem) console.error(safe(trace.problem))
 }

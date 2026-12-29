@@ -44,7 +44,11 @@ def reader():
         try:
             conn.request("GET", "/api2/json/" + path, headers=headers)
             response = conn.getresponse()
-            require(response.status == 200, f"Proxmox inventory returned HTTP {response.status} at {path}")
+            if response.status != 200:
+                from diagnostics import http_error
+                failure = http_error("Proxmox inventory", response, ValueError)
+                failure.operation = "GET " + path
+                raise failure
             return json.load(response)["data"]
         finally:
             conn.close()
@@ -327,8 +331,8 @@ def admit(plan, get, preparing):
                             "set -e; while :; do s=$(systemctl show -p ActiveState --value homelab-storage.service); "
                             'case "$s" in activating) sleep 3;; inactive|active) break;; *) exit 1;; esac; done'],
                            check=True, timeout=180)
-        except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
-            raise ValueError(f"{exc}. Check homelab-storage.service and retry when ready") from None
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            raise ValueError(f"{exc}. Check homelab-storage.service and retry when ready") from error
         validate(plan, get, preparing)
 
 
@@ -341,7 +345,9 @@ if __name__ == "__main__":
             verify_growth(plan, reader())
         else:
             admit(plan, reader(), preparing="--prepare" in sys.argv[2:])
-    except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError) as exc:
-        if after:
-            sys.exit(f"Disk growth unconfirmed after apply. {exc}")
-        sys.exit(f"Capacity check refused the plan. {exc}")
+    except Exception as exc:
+        from diagnostics import report
+        action = "Disk growth unconfirmed after apply" if after else "Capacity check refused the plan"
+        if not os.environ.get("HOMELAB_REPORT_ERRORS"):
+            sys.exit(f"{action}. {exc}")
+        sys.exit(report(action, exc, "Review the measured allocation and saved plan before retrying."))

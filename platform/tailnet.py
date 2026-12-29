@@ -14,7 +14,7 @@ from dashboard import require
 
 def command(*args):
     reply = subprocess.run(["tailscale", *args], timeout=105, capture_output=True, text=True)
-    require(reply.returncode == 0, "Private network operation failed")
+    reply.check_returncode()
     return reply.stdout
 
 
@@ -36,7 +36,8 @@ def state(hostname, suffix):
         if status.get("BackendState") not in ("Starting", "NoState"):
             return identity(status, hostname, suffix)
         time.sleep(1)
-    raise TimeoutError("Waiting for Tailscale")
+    raise TimeoutError(f"Waiting for Tailscale after 20 checks. Last state {status.get('BackendState')}. "
+                       f"Health {status.get('Health') or 'unavailable'}")
 
 
 def configure(request):

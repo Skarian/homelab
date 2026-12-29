@@ -105,8 +105,10 @@ explain what will happen before you approve, including any browser actions.
 
 Use Node.js 22.18 or later, Git, OpenSSH and the four provider tools below.
 Choose the intended account in each tool before starting. Use an owner-only
-terminal with no transcript or debug logging. The wizard suppresses CLI
-diagnostics that may contain secrets and uses hidden prompts for tokens.
+terminal with no transcript or debug logging. The wizard uses hidden
+prompts for tokens. It shows the failing operation and provider errors,
+filters known credentials and prints the [private log path](diagnostics.md).
+Keep this output private.
 
 | Tool | Prepare the owner session |
 | --- | --- |

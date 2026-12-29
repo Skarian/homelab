@@ -6,6 +6,12 @@ redeployments and enrollment imports. Only the operations token can read this
 history and switch email on or off. The token cannot open enrollment, read the
 enrollment ledger or report a successful backup.
 
+An alert identifies the affected service. For the underlying failure,
+use [`homelab logs --lab`](diagnostics.md) with the owner's approval.
+The separate error history can include the systemd invocation ID for
+the local journal. A failed host collection leaves the last successful
+report time unchanged.
+
 Monitoring is opt-in. Before enabling it, verify a destination address and a
 sending domain in [Cloudflare Email Service](https://developers.cloudflare.com/email-service/get-started/send-emails/).
 Use a unique random operations token in the dedicated vault's `monitoring`

@@ -49,18 +49,18 @@ export async function enrollment(io: IO, action: string, args: Data): Promise<Re
     'Read GitHub variables to find your enrollment domain and vault binding. Read-only check.',
     args['allow-providers'], command, 'Check GitHub repository settings?', 'GitHub check (read-only)',
   )
-  const lab = new Lab(io, args.repo)
+  const lab = await Lab.open(io, args.repo)
   await reviewReads(
     io, 'vaults',
     `Read the 1Password setup record and deployment login for ${lab.domain}, then query https://enroll.${lab.domain}/status.\n1Password may prompt to unlock. Read-only check.`,
     args['allow-vaults'], command + ' --allow-providers', `Check 1Password and enrollment status for ${lab.domain}?`, 'Enrollment check (read-only)',
   )
   const spin = io.spin(`Reading enrollment status for ${lab.domain}...`)
-  let client: ReturnType<Lab['enrollmentClient']>
+  let client: Awaited<ReturnType<Lab['enrollmentClient']>>
   let read: () => Promise<ReturnType<typeof snapshot>>
   let current: ReturnType<typeof snapshot>
   try {
-    client = lab.enrollmentClient()
+    client = await lab.enrollmentClient()
     read = async () => snapshot(lab.domain, await client.read())
     current = await read()
     spin.done('Enrollment status loaded')
@@ -103,7 +103,8 @@ export async function enrollment(io: IO, action: string, args: Data): Promise<Re
     check(verified.open === open && (!open || !verified.locked), reason)
     applySpin.done(open ? 'Enrollment is now open' : 'Enrollment is now closed')
     return { data: { ...verified, changed: true }, text: heading(open ? 'Enrollment opened' : 'Enrollment closed') + '\n\n' + describe(verified) }
-  } catch {
+  } catch (error) {
+    io.diagnostics.capture('Confirm enrollment settings', error)
     applySpin.fail('Enrollment change unconfirmed')
     throw new Stop(reason, 'unconfirmed')
   }

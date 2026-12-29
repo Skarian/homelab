@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { check, childEnv, executable, install, isId, usage, type Data } from './io.mts'
+import { allReads, check, childEnv, executable, install, isId, usage, type Data } from './io.mts'
 import { Lab, vmName, type Guest, type Host } from './lab.mts'
 import { badge, duration, fields, gib, heading, section, table, type Result } from './output.mts'
 
@@ -33,7 +33,7 @@ export async function vms(lab: Lab, host?: string): Promise<Result> {
 
 export async function inspectHost(lab: Lab, name: string): Promise<Result> {
   const host = await lab.host(name)
-  const [node, guests] = await Promise.all([lab.pve(host, 'status'), lab.guests(host, true)])
+  const [node, guests] = await allReads([lab.pve(host, 'status'), lab.guests(host, true)])
   const info = { name, generation: host.generation, address: host.address, uptime: node.uptime,
     cpu: node.cpuinfo.model, threads: node.cpuinfo.cpus, memoryBytes: node.memory.total, kernel: node.kversion }
   return {
@@ -56,7 +56,7 @@ export async function inspectVm(lab: Lab, selector: string, name?: string): Prom
   const vm = await lab.vm(selector, name)
   const host = await lab.host(vm.host)
   const root = 'qemu/' + vm.id
-  const [config, pending] = await Promise.all([lab.pve(host, root + '/config'), lab.pve(host, root + '/pending')])
+  const [config, pending] = await allReads([lab.pve(host, root + '/config'), lab.pve(host, root + '/pending')])
   // Only select hardware fields. PVE config can include SSH keys, passwords,
   // cloud-init data, custom arguments and free-form operator notes.
   const devices = Object.fromEntries(Object.entries(config).filter(([k]) =>
@@ -88,7 +88,9 @@ export async function ssh(lab: Lab, selector: string, args: Data): Promise<Resul
   lab.io.step(`Connecting to ${vm.name} (VM ${vm.id} on ${vm.host}) using SSH alias ${alias}...`)
   const result = spawnSync(cmd[0], ['-o', 'StrictHostKeyChecking=yes', ...(args.user ? ['-l', args.user] : []), '--', alias],
     { env: childEnv('ssh'), stdio: 'inherit' })
-  check(result.status === 0, 'SSH connection failed. Check your SSH config alias, known host key and guest login.')
+  if (result.error) throw result.error
+  check(result.status === 0, 'SSH connection failed (' + (result.signal ?? 'exit ' + result.status) +
+    '). Check your SSH config alias, known host key and guest login.')
   return { data: {}, text: '' }
 }
 
@@ -97,7 +99,7 @@ export async function capacity(lab: Lab, name?: string): Promise<Result> {
     const rows = await lab.hosts()
     const pending = rows.filter(h => h.state !== 'verified').map(h => h.name)
     const verified = rows.filter(h => h.state === 'verified')
-    const results = await Promise.all(verified.map(h => capacity(lab, h.name)))
+    const results = await allReads(verified.map(h => capacity(lab, h.name)))
     const lines = results.map(r => r.text)
     if (pending.length) lines.push(section('Awaiting verification', ['  ' + pending.join(', ')]))
     return {
@@ -106,7 +108,7 @@ export async function capacity(lab: Lab, name?: string): Promise<Result> {
     }
   }
   const host = await lab.host(name)
-  const [node, stores, guests] = await Promise.all([lab.pve(host, 'status'), lab.pve(host, 'storage'), lab.guests(host, true)])
+  const [node, stores, guests] = await allReads([lab.pve(host, 'status'), lab.pve(host, 'storage'), lab.guests(host, true)])
   const core = node.cpuinfo.cpus, ram = node.memory.total, reserve = 2 * 1024 ** 3
   check(isId(core) && isId(ram), 'Could not read complete capacity figures from Proxmox.')
   let cpu = 0, memory = 0
@@ -159,7 +161,8 @@ export async function devices(lab: Lab, name: string): Promise<Result> {
   for (const [category, title, path, keys, labels] of requests) {
     let rows
     try { rows = await lab.pve(host, path) }
-    catch {
+    catch (error) {
+      lab.io.diagnostics.capture('Read ' + category + ' on ' + host.name, error)
       unavailable.push(category)
       continue
     }

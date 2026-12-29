@@ -9,7 +9,7 @@ name=$1 address=$2
 (( 10#${BASH_REMATCH[1]} >= 64 && 10#${BASH_REMATCH[1]} <= 127 &&
    10#${BASH_REMATCH[2]} <= 255 && 10#${BASH_REMATCH[3]} <= 255 ))
 check() {
-  curl -fsS --connect-timeout 15 --max-time 45 --retry 2 --noproxy '*' "$@" \
+  private_request --connect-timeout 15 --max-time 45 --retry 2 --noproxy '*' "$@" \
     "https://$name/api2/json/access/domains" | jq -e 'any(.data[]; .realm=="pam")' >/dev/null
 }
 # Keep the existing record in place until the candidate serves a trusted login.

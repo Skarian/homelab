@@ -2,6 +2,17 @@
 work=${HOMELAB_WORKDIR:?}
 source tests/installer/qemu.sh
 trial_api() { curl -fsS -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
+save_trial_errors() {
+  # The trial Worker and its private history disappear at teardown. Never
+  # query the production URL or print the response in the public job.
+  [[ ${LIVE_TEST:-} == 1 && $TEST_HOST == "lab-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" &&
+     $ENROLL_URL == "https://enroll-test-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.$DOMAIN" ]] || return 1
+  local file=$work/trial-events.json
+  trial_api diagnostics --max-time 20 |
+    jq -e 'if (.events | type) == "array" then {events} else error("Invalid trial diagnostic history") end' \
+      > "$file" || return 1
+  if jq -e '.events | length > 0' "$file" >/dev/null; then evidence "$file"; fi
+}
 wait_for_guest() {
   local generation=$1 status deadline=$((SECONDS+3600))
   local endpoint="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/homelab-recovery/objects"
@@ -53,14 +64,18 @@ reboot_replacement() {
   until "${lan[@]}" "set -e
     after=\$(cat /proc/sys/kernel/random/boot_id)
     test -n \"\$after\"
-    test \"\$after\" != '$before'
-    test ! -e /var/lib/homelab-enroll/authkey
-    systemctl is-active --quiet tailscaled
-    tailscale status --json" 2>/dev/null |
-    jq -e --argjson want "$identity" '.BackendState == "Running" and
-      .Self.ID == $want[0] and (.TailscaleIPs | index($want[1]) != null)' >/dev/null; do
+    test \"\$after\" != '$before' || { echo 'Boot ID has not changed' >&2; exit 1; }
+    test ! -e /var/lib/homelab-enroll/authkey || { echo 'Enrollment key is still present' >&2; exit 1; }
+    systemctl is-active --quiet tailscaled || { echo 'Tailscale service is inactive' >&2; exit 1; }
+    tailscale status --json" 2>"$work/boot-probe.err" |
+    jq -e --argjson want "$identity" '
+      if .BackendState != "Running" then error("Tailscale backend is not running")
+      elif .Self.ID != $want[0] then error("Tailscale device ID changed")
+      elif (.TailscaleIPs | index($want[1])) == null then error("Tailscale address changed")
+      else true end' >/dev/null 2>"$work/boot-status.err"; do
     (( SECONDS < deadline )) && kill -0 "$vm_pid" 2>/dev/null ||
-      { echo 'Replacement did not recover its Tailscale identity after reboot' >&2; return 1; }
+      { echo 'Replacement did not recover its Tailscale identity after reboot' >&2
+        cat "$work/boot-probe.err" "$work/boot-status.err" >&2; return 1; }
     sleep 5
   done
   progress "Replacement boot ID changed and the original Tailscale identity and address returned"
@@ -198,7 +213,7 @@ replace_test_host() {
   wrangler r2 object put "$key" --file "$work/ledger.json" --remote
   echo "$key" >> "$work/test-exports"
   kill "$vm_pid"
-  wait "$vm_pid" || true
+  wait "$vm_pid" || progress "QEMU exited $? after the requested stop"
   unset vm_pid
   rm "$work/os-1.raw"
   trial_api import --data '{}'

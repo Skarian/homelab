@@ -27,8 +27,7 @@ const sessions: Record<string, Guidance> = {
   },
 }
 
-// Match only known failures. stderr may also contain an email, an account
-// URL or a local path, so never use any part of it in the diagnostic.
+// Match known failures for guidance. IO attaches the redacted error separately.
 export function opAccessError(stderr: string, code?: string, platform = process.platform,
   integration = process.env.OP_BIOMETRIC_UNLOCK_ENABLED) {
   const problem = (message: string, resolution: string) =>
@@ -53,25 +52,30 @@ export function opAccessError(stderr: string, code?: string, platform = process.
       'Keep the 1Password desktop app open and unlocked with CLI integration enabled.')
 }
 
-function cloudflareSession(io: IO) {
+async function cloudflareSession(io: IO) {
   const uncertain = new Stop('Could not verify Cloudflare sign-in.', 'provider', 1, {
     resolution: 'Check network connectivity and confirm cf is the Cloudflare CLI.',
     effect: 'Checks your existing Cloudflare session without opening a browser.',
     retry,
   })
   let status
-  try { status = decode(io.run('cf', ['auth', 'whoami'], { timeout: 30 })) }
-  catch { throw uncertain }
+  try { status = decode(await io.run('cf', ['auth', 'whoami'], { timeout: 30 })) }
+  catch (error) { io.diagnostics.capture('Read the Cloudflare sign-in', error); throw uncertain }
   if (status?.authenticated === false || status?.tokenValid === false)
     throw new Stop('Cloudflare is signed out or the session expired.', 'provider', 1, sessions.cf)
-  if (status?.authenticated !== true || status.tokenValid !== true) throw uncertain
+  if (status?.authenticated !== true || status.tokenValid !== true) {
+    uncertain.message += ' The response did not confirm ' +
+      ['authenticated', 'tokenValid'].filter(k => status?.[k] !== true).join(' or ') + '.'
+    throw uncertain
+  }
 }
 
-function account(io: IO, tool: string, args: string[], valid: (result: Data) => boolean): Data {
+async function account(io: IO, tool: string, args: string[], valid: (result: Data) => boolean): Promise<Data> {
   try {
-    const result = decode(io.run(tool, args, { timeout: 45, failure: tool === 'op' ? opAccessError : undefined }))
+    const result = decode(await io.run(tool, args, { timeout: 45, failure: tool === 'op' ? opAccessError : undefined }))
     if (result && valid(result)) return result
   } catch (err) {
+    io.diagnostics.capture('Check ' + tool + ' sign-in', err)
     if (err instanceof Stop && err.guidance) throw err
   }
   const service = tool === 'op' ? '1Password' : tool === 'gh' ? 'GitHub' : 'Tailscale'

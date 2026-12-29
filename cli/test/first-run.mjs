@@ -32,7 +32,7 @@ test('real op with a clean profile stops doctor and preview without a vault requ
   const real = new IO()
   real.cwd = dir
   const op = (args, opts) => real.run('op', args, { ...opts, env, isolated: true })
-  if (process.env.TEST_OP_VERSION) assert.equal(op(['--version']), process.env.TEST_OP_VERSION)
+  if (process.env.TEST_OP_VERSION) assert.equal(await op(['--version']), process.env.TEST_OP_VERSION)
   const reads = []
   const fake = lab.run.bind(lab)
   lab.run = (tool, args, opts) => {
@@ -99,18 +99,18 @@ test('real op previews eight sectioned items in one batch and resolves the deplo
     if (!value) continue
     assert.ok(!missing.has(row.title + '/' + label), row.title + '/' + label)
     const ref = 'op://' + id + '/' + row.id + '/' + label + (label === 'otp' ? '?attribute=value' : '')
-    assert.equal(real.run('op', ['read', ref], { isolated: true, env, timeout: 10 }), value.trim())
+    assert.equal(await real.run('op', ['read', ref], { isolated: true, env, timeout: 10 }), value.trim())
   }
 })
 
-test('real OpenSSH accepts the setup stdin format and rejects a malformed public key', () => {
+test('real OpenSSH accepts the setup stdin format and rejects a malformed public key', async () => {
   const io = new IO()
   const log = []
   io.log = line => log.push(line)
   const blob = Buffer.concat([Buffer.from('0000000b7373682d6564323535313900000020', 'hex'), Buffer.alloc(32, 1)])
-  verifyKey(io, 'ssh-ed25519 ' + blob.toString('base64') + ' test')
+  await verifyKey(io, 'ssh-ed25519 ' + blob.toString('base64') + ' test')
   assert.match(log[0], /^LAN recovery fingerprint SHA256:/)
-  assert.throws(() => verifyKey(io, 'ssh-ed25519 AAAA test'), /Invalid LAN recovery public key/)
+  await assert.rejects(verifyKey(io, 'ssh-ed25519 AAAA test'), /Invalid LAN recovery public key/)
 })
 
 test('the terminal hides credentials, accepts quoted paths and stops on Ctrl+C', { timeout: 15000 }, async t => {

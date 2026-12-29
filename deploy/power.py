@@ -16,6 +16,7 @@ from urllib.parse import quote, urlencode
 
 import recovery
 from enrollment import enrollment
+from diagnostics import http_error, protect, report
 
 
 class PowerSent(RuntimeError):
@@ -85,7 +86,7 @@ def execute(api, request, confirmed, reserve):
             wait_for_vm(api, node, target, action, before, task)
     except Exception as exc:
         detail = str(exc) if isinstance(exc, RuntimeError) else "No reliable result."
-        raise PowerSent("Proxmox may have accepted the command. Inspect the private task log. " + detail) from None
+        raise PowerSent("Proxmox may have accepted the command. Inspect the private task log. " + detail) from exc
 
 
 def wait_for_vm(api, node, target, action, before, task):
@@ -95,11 +96,15 @@ def wait_for_vm(api, node, target, action, before, task):
     task_path = f"{prefix}/tasks/{quote(task, safe='')}/status"
     deadline = time.monotonic() + 600
     last = "No completed task observed"
+    last_error = None
     while time.monotonic() < deadline:
         try:
             result = api(task_path)
             if result["status"] == "stopped":
-                require(result["exitstatus"] == "OK", "Power task failed.")
+                if result["exitstatus"] != "OK":
+                    failure = RuntimeError("Power task failed.")
+                    failure.diagnostic = f"{task} returned {result['exitstatus']}"
+                    raise failure
                 after = api(path + "/current")
                 require(after["name"] == before["name"] and str(after["vmid"]) == target, "VM identity changed")
                 # PVE can finish qmreboot before the automatic start.
@@ -109,13 +114,14 @@ def wait_for_vm(api, node, target, action, before, task):
                         action == "shutdown" or fresh):
                     print("PVE task succeeded. Confirmed VM state", after["status"])
                     return
-        except (OSError, http.client.HTTPException):
-            pass  # Retry reads only. Never repeat the command.
+        except (OSError, http.client.HTTPException) as exc:
+            last_error = exc  # Retry reads only. Never repeat the command.
         time.sleep(3)
-    raise RuntimeError("Power state unconfirmed. " + last)
+    raise RuntimeError("Power state unconfirmed. " + last) from last_error
 
 
 def api_for(node, domain, record, auth):
+    protect(auth)
     address = ipaddress.ip_address(record["address"])
     require(address in ipaddress.ip_network("100.64.0.0/10"), "Expected an enrolled tailnet address")
     context = ssl.create_default_context(cadata=record["ca"])
@@ -133,9 +139,11 @@ def api_for(node, domain, record, auth):
             conn.request("GET" if data is None else "POST", "/api2/json/" + path,
                          body=None if data is None else urlencode(data), headers=headers)
             response = conn.getresponse()
-            if data is None and response.status >= 500:
-                raise OSError("PVE temporarily unavailable")
-            require(response.status == 200, f"Native Proxmox operation returned HTTP {response.status}")
+            if response.status != 200:
+                failure = http_error("Native Proxmox operation", response,
+                                     OSError if data is None and response.status >= 500 else RuntimeError)
+                failure.operation = ("GET " if data is None else "POST ") + path
+                raise failure
             return json.load(response)["data"]
         finally:
             conn.close()
@@ -175,8 +183,8 @@ if __name__ == "__main__":
     try:
         run()
     except PowerSent as exc:
-        sys.exit(str(exc))
+        sys.exit(report("Power request", exc, str(exc)))
     except RuntimeError as exc:
-        sys.exit("No power command was sent. " + str(exc))
-    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError, http.client.HTTPException):
-        sys.exit("No power command was sent. Check the live inventory and access.")
+        sys.exit(report("Power preflight", exc, "No power command was sent. " + str(exc)))
+    except Exception as exc:
+        sys.exit(report("Power preflight", exc, "No power command was sent. Check the live inventory and access."))

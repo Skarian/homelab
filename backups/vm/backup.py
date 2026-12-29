@@ -11,6 +11,8 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
+import traceback
 from urllib.parse import urlsplit
 
 
@@ -20,7 +22,39 @@ def require(condition, message):
 
 
 def get(path, *args):
-    return json.loads(subprocess.check_output(["pvesh", "get", path, *args, "--output-format", "json"]))
+    return json.loads(subprocess.check_output(["pvesh", "get", path, *args, "--output-format", "json"],
+                                              stderr=subprocess.PIPE))
+
+
+def failure(exc):
+    chain, seen = [], set()
+    while exc and id(exc) not in seen:
+        seen.add(id(exc))
+        chain.append(describe(exc))
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    return "\nCaused by ".join(chain)
+
+
+def describe(exc):
+    # These tools can return credentials on stdout. Never serialize their argv,
+    # environment, successful output or the backup configuration.
+    frames = traceback.extract_tb(exc.__traceback__)
+    source = " > ".join(f"{f.name}:{f.lineno}" for f in frames if f.filename == __file__)
+    if isinstance(exc, subprocess.SubprocessError):
+        cmd = getattr(exc, "cmd", None)
+        tool = cmd[0] if cmd and isinstance(cmd, (tuple, list)) else "command"
+        if isinstance(exc, subprocess.CalledProcessError):
+            reason = f"{tool} exit {exc.returncode}"
+        elif isinstance(exc, subprocess.TimeoutExpired):
+            reason = f"{tool} timed out after {exc.timeout}s"
+        else:
+            reason = type(exc).__name__
+        stderr = getattr(exc, "stderr", None)
+        if stderr:
+            reason += "\n" + (stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr)
+    else:
+        reason = f"{type(exc).__name__} {exc}"
+    return (source + "\n" + reason).strip()
 
 
 def disks(config):
@@ -55,7 +89,8 @@ def repository(storage, namespace, recovery_fingerprint):
             and namespace and backend.get("encryption-key"), "Expected an enabled, encrypted per-host PBS namespace")
     base = Path("/etc/pve/priv/storage")
     key = json.loads(subprocess.check_output(["proxmox-backup-client", "key", "show",
-                                              base / (storage + ".enc"), "--output-format", "json"]))
+                                              base / (storage + ".enc"), "--output-format", "json"],
+                                             stderr=subprocess.PIPE))
     fingerprint = key["fingerprint"]
     require(fingerprint == backend["encryption-key"] == recovery_fingerprint, "Backup key fingerprint changed")
     repo = f"{backend['username']}@{backend['server']}:{backend.get('port', 8007)}:{backend['datastore']}"
@@ -76,8 +111,21 @@ def backup(node, storage, namespace, repo, fingerprint, vmid):
     require(not config.get("lock"), f"VM {vmid} is busy")
     expected = disks(config)
     before = points()
-    subprocess.run(["vzdump", str(vmid), "--storage", storage, "--mode", "snapshot", "--remove", "0"],
-                   stdout=sys.stdout, check=True)
+    # vzdump writes important errors on stdout as well as stderr. Keep the
+    # complete task output in the journal and forward the failure lines.
+    with tempfile.TemporaryFile() as log:
+        try:
+            subprocess.run(["vzdump", str(vmid), "--storage", storage, "--mode", "snapshot", "--remove", "0"],
+                           stdout=log, stderr=subprocess.STDOUT, check=True)
+        except subprocess.CalledProcessError as exc:
+            log.seek(0)
+            exc.stderr = b"".join(line for line in log if not line.startswith(b"INFO: ") or
+                                  re.search(rb"(?i)fail|error|warning|abort", line))
+            raise
+        finally:
+            log.seek(0)
+            for line in log:
+                print(line.decode(errors="replace"), end="")
     after = points()
     added = after.keys() - before.keys()
     require(len(added) == 1, f"Expected one completed backup for VM {vmid}")
@@ -86,7 +134,7 @@ def backup(node, storage, namespace, repo, fingerprint, vmid):
     snapshot = volume.removeprefix(storage + ":backup/")
     entries = json.loads(subprocess.check_output([
         "proxmox-backup-client", "snapshot", "files", snapshot, "--ns", namespace, "--output-format", "json"
-    ], env=repo))
+    ], env=repo, stderr=subprocess.PIPE))
     check_files(entries, expected)
     require(get(path)["digest"] == config["digest"], f"VM {vmid} changed during backup")
     print(f"Confirmed encrypted configuration and {len(expected)} disk(s) in {snapshot}", flush=True)
@@ -146,14 +194,15 @@ def run(storage, namespace, recovery_fingerprint, platform, points):
     if not guests:
         print("No workload VMs. No snapshot or success report.")
         return False
-    failures = []
+    failures = {}
     for vmid in sorted(guests):
         try:
             points.append(backup(node, storage, namespace, repo, fingerprint, vmid))
-        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError) as exc:
-            print(f"VM {vmid} backup failed. {exc}", file=sys.stderr)
-            failures.append(vmid)
-    require(not failures, f"Failed VM backups {failures}")
+        except Exception as exc:
+            failures[vmid] = f"VM {vmid} backup failed. {failure(exc)}"
+            print(failures[vmid], file=sys.stderr)
+    if failures:
+        raise RuntimeError(f"Failed VM backups {list(failures)}\n" + "\n".join(failures.values()))
     require(guests == workloads(node, platform), "Workloads changed during the backup")
     return True
 
@@ -165,21 +214,31 @@ def report(config, result):
     try:
         conn.request("POST", url.path, result, {"Authorization": "Bearer " + config["token"]})
         response = conn.getresponse()
-        require(response.status == 200, f"Backup report failed with HTTP {response.status}")
+        if response.status != 200:
+            reason = response.read().decode(errors="replace").replace(config["token"], "[redacted]")
+            raise RuntimeError(f"Backup report failed with HTTP {response.status} {reason}")
     finally:
         conn.close()
 
 
 def main(config):
-    result = "failed"
     points = []
     try:
         completed = run(config["storage"], config["namespace"], config["recovery_fingerprint"],
                         config.get("platform", []), points)
-        result = "success" if completed else None
-    finally:
-        if result and "report" in config:
-            report(config["report"], json.dumps({"result": result, "points": points}))
+    except Exception as exc:
+        if "report" in config:
+            message = failure(exc)
+            if config["report"].get("token"):
+                message = message.replace(config["report"]["token"], "[redacted]")
+            detail = {"message": message, "invocation": os.getenv("INVOCATION_ID")}
+            try:
+                report(config["report"], json.dumps({"result": "failed", "points": points, "diagnostic": detail}))
+            except Exception as delivery:
+                print("Also failed to report the backup. " + failure(delivery), file=sys.stderr)
+        raise
+    if completed and "report" in config:
+        report(config["report"], json.dumps({"result": "success", "points": points}))
 
 
 if __name__ == "__main__":

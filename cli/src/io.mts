@@ -1,13 +1,14 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomBytes, createHash } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { request as https } from 'node:https'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createUI } from './ui.mts'
+import { Diagnostics, operation, providerMessage } from './diagnostics.mts'
 
-// Only controlled diagnostics may be shown. A tool error, command line or
-// provider body can include the very secret we were trying to save.
+// Only sanitized failure details may leave this boundary. Successful output,
+// command lines, headers and request bodies can contain credentials.
 export interface Guidance {
   resolution: string
   effect: string
@@ -36,11 +37,26 @@ export function usage(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Stop(reason, 'usage', 2)
 }
 
+// Wait for all reads before closing the log. A fast failure must not hide a
+// second host's rejection or leave a late request writing after the CLI exits.
+export async function allReads<T extends readonly unknown[]>(tasks: readonly [...T]) {
+  const results = await Promise.allSettled(tasks)
+  const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+  if (errors.length === 1) throw errors[0]
+  if (errors.length && errors.every(e => e instanceof Stop && e.code === errors[0].code && e.message === errors[0].message))
+    throw errors[0]
+  if (errors.length) throw new AggregateError(errors, errors.length + ' lab reads failed')
+  return results.map(result => result.status === 'fulfilled' && result.value) as { [P in keyof T]: Awaited<T[P]> }
+}
+
 // Provider-specific JSON is validated at the point where it is used.
 export type Data = Record<string, any>
 export type Strings = Record<string, string>
 export function decode(raw: string, message = 'Could not read the service response.'): any {
-  try { return JSON.parse(raw) } catch { throw new Stop(message) }
+  try { return JSON.parse(raw) } catch (error) {
+    const position = (error as Error).message.match(/at position \d+(?: \(line \d+ column \d+\))?/)?.[0]
+    throw new Stop(message + ' Invalid JSON' + (position ? ' ' + position : '') + ' (' + Buffer.byteLength(raw) + ' bytes).')
+  }
 }
 export const hex = (bytes: number) => randomBytes(bytes).toString('hex')
 export const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
@@ -178,6 +194,7 @@ export function childEnv(tool: string, extra?: Strings): NodeJS.ProcessEnv {
 }
 
 export interface RunOptions {
+  activity?: string
   data?: unknown
   env?: Strings
   cwd?: string
@@ -187,6 +204,7 @@ export interface RunOptions {
   isolated?: boolean
 }
 export interface HttpOptions {
+  activity?: string
   method?: 'POST' | 'PUT' | 'GET' | 'DELETE' | 'PATCH'
   bearer?: string
   headers?: Strings
@@ -221,6 +239,10 @@ export function readDomain(root: string) {
 }
 
 export class IO {
+  diagnostics = new Diagnostics()
+  private activeSpinner?: SpinnerHandle
+  private pending = new Map<symbol, string>()
+  private transient?: SpinnerHandle
   cwd = process.cwd()
   home = homedir()
   json = false
@@ -265,6 +287,7 @@ export class IO {
   }
 
   success(message: string) {
+    this.diagnostics.event('complete', { message })
     if (this.json) return
     if (this.tty) this.ui().success(safeStyled(message))
     else this.log(safeStyled(message))
@@ -276,9 +299,48 @@ export class IO {
     else this.log(safeStyled(message))
   }
 
-  spin(message: string, timer = false): SpinnerHandle {
+  spin(message: string, timer = true): SpinnerHandle {
+    this.diagnostics.event('stage', { message })
     if (!this.tty) return noopSpinner
-    return this.ui().spinner(safe(message), timer)
+    this.activeSpinner?.clear()
+    const spinner = this.ui().spinner(safe(message), timer)
+    const finish = (how: 'done' | 'fail' | 'clear', label?: string) => {
+      if (this.activeSpinner !== handle) return
+      this.activeSpinner = undefined
+      spinner[how](label && safe(label))
+    }
+    const handle: SpinnerHandle = {
+      update: next => { if (this.activeSpinner === handle) spinner.update(safe(next)) },
+      done: label => finish('done', label), fail: label => finish('fail', label), clear: () => finish('clear'),
+    }
+    return this.activeSpinner = handle
+  }
+
+  // Cover short, ungrouped calls without flashing a spinner for every
+  // subprocess. Concurrent requests share one line until the last finishes.
+  async working<T>(message: string, task: () => Promise<T>): Promise<T> {
+    this.diagnostics.event('operation', { message })
+    if (!this.tty || (this.activeSpinner && !this.transient)) return task()
+    const id = Symbol()
+    const timer = setTimeout(() => {
+      this.pending.set(id, message)
+      if (!this.activeSpinner) this.transient = this.spin(message)
+    }, 180)
+    try { return await task() }
+    finally {
+      clearTimeout(timer)
+      if (this.pending.delete(id) && this.transient) {
+        const next = this.pending.values().next().value
+        if (next) this.transient.update(next)
+        else { this.transient.clear(); this.transient = undefined }
+      }
+    }
+  }
+
+  async stage<T>(message: string, task: () => Promise<T>): Promise<T> {
+    const spin = this.spin(message)
+    try { return await task() }
+    finally { spin.clear() }
   }
 
   progress(max: number, message: string): ProgressHandle {
@@ -286,7 +348,45 @@ export class IO {
     return this.ui().progress(max, safe(message))
   }
 
-  run(tool: string, args: string[], options: RunOptions = {}): string {
+  async run(tool: string, args: string[], options: RunOptions = {}): Promise<string> {
+    const name = operation(tool, args)
+    const service: Strings = { gh: 'GitHub', cf: 'Cloudflare', op: '1Password', tailscale: 'Tailscale', rclone: 'Google Drive' }
+    const action = options.activity ?? (service[tool] ? 'Waiting for ' + service[tool] + '...' : 'Running ' + name + '...')
+    const trace = this.diagnostics
+    trace.protectFields(options.env)
+    trace.protectFields(options.data)
+    if (typeof options.data === 'string') trace.protect(options.data)
+    trace.event('process', { name, action })
+    const started = Date.now()
+    return this.working(action, async () => {
+      try {
+        const output = await this.runChild(tool, args, options)
+        trace.event('exit', { name, exit: 0, ms: Date.now() - started })
+        return output
+      } catch (error) {
+        const err = error as NodeJS.ErrnoException & { stdout?: string, stderr?: string, signal?: string, killed?: boolean, inputError?: Error }
+        const code = err.killed && err.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'ETIMEDOUT' : err.code
+        const info = [err.signal, code !== undefined && (typeof code === 'number' ? 'exit ' + code : code)].filter(Boolean).join(', ')
+        // gh api can put a field-by-field rejection on stdout and only the status on stderr.
+        const api = (tool === 'gh' && args[0] === 'api') || tool === 'cf'
+        const structured = api && err.stdout ? providerMessage(err.stdout, trace, true) : ''
+        const message = [err.stderr?.trim(), structured,
+          err.inputError && 'Could not finish sending input. ' + trace.describe(err.inputError),
+          code === 'ETIMEDOUT' && 'Timed out after ' + (options.timeout ?? 90) + ' seconds.',
+          code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' && 'Process output exceeded 16 MiB.']
+          .filter(Boolean).join('\n') || trace.describe(error)
+        const detail = trace.failure(name, [info, message].filter(Boolean).join('\n'), {
+          code, signal: err.signal, ms: Date.now() - started,
+        })
+        const failure = error instanceof Stop ? error : options.failure?.(err.stderr ?? '', typeof code === 'string' ? code : undefined)
+          ?? new Stop(options.reason ?? install[tool] ?? 'The command failed.', 'provider')
+        if (!(error instanceof Stop)) failure.message += '\n' + name + '  ' + detail
+        throw failure
+      }
+    })
+  }
+
+  private runChild(tool: string, args: string[], options: RunOptions): Promise<string> {
     const cmd = executable(tool)
     check(cmd, install[tool])
     // On Unix Node supplies a socket for stdin. Give op a real pipe for
@@ -297,64 +397,108 @@ export class IO {
     const [program, ...argv] = pipe
       ? ['/bin/bash', '-p', '-c', 'exec "$@" < <(/bin/cat)', 'homelab-op', ...cmd, ...args]
       : [...cmd, ...args]
-    const result = spawnSync(program, argv, {
-      cwd: options.cwd ?? this.cwd, timeout: (options.timeout ?? 90) * 1000,
-      windowsHide: true, maxBuffer: 16 * 1024 * 1024, input: body(options.data),
-      env: options.isolated ? options.env : childEnv(tool, options.env),
+    const input = body(options.data)
+    return new Promise<string>((resolve, reject) => {
+      let inputError: Error | undefined
+      const child = execFile(program, argv, {
+        cwd: options.cwd ?? this.cwd, timeout: (options.timeout ?? 90) * 1000,
+        windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8',
+        env: options.isolated ? options.env : childEnv(tool, options.env),
+      }, (error, stdout, stderr) => {
+        if (!error && !inputError) return resolve(stdout.trim())
+        reject(Object.assign(error ?? new Error('The process closed stdin before it received all input.'), { stdout, stderr, inputError }))
+      })
+      // A child can reject a request before draining stdin. Still wait for
+      // its exit so the owner sees the provider's controlled diagnostic.
+      child.stdin?.on('error', error => { if (input) inputError = error })
+      child.stdin?.end(input)
     })
-    if (result.error || result.status !== 0) {
-      // A diagnostic may classify a known failure. Never forward command output.
-      throw options.failure?.(result.stderr?.toString('utf8') ?? '', (result.error as NodeJS.ErrnoException | undefined)?.code)
-        ?? new Stop(options.reason ?? install[tool])
-    }
-    return result.stdout.toString('utf8').trim()
   }
 
   // HTTPS only, no redirects. For Proxmox, connect to the verified tailnet
   // address while checking the node's enrolled CA and DNS identity.
   async request(host: string, path: string, opts: HttpOptions): Promise<any> {
+    const provider = host === 'api.tailscale.com' ? 'Tailscale' : host.endsWith('.googleapis.com') ? 'Google Drive'
+      : host === 'api.github.com' ? 'GitHub' : host === 'api.cloudflare.com' ? 'Cloudflare'
+      : host.startsWith('enroll.') ? 'enrollment' : host.endsWith('letsencrypt.org') ? 'Let’s Encrypt' : 'Proxmox'
+    const action = opts.activity ?? 'Waiting for ' + provider + '...'
+    const trace = this.diagnostics
+    trace.protect(opts.bearer)
+    trace.protectFields(opts.headers)
+    trace.protectFields(opts.data)
+    if (typeof opts.data === 'string')
+      for (const value of new URLSearchParams(opts.data).values()) trace.protect(value)
+    const method = opts.method ?? 'GET'
+    const route = path.split('?')[0].replace(/\/(keys|device|files|accounts|zones|nodes|repos)\/[^/]+/g, '/$1/<id>')
+    const name = provider + ' ' + method + ' ' + route
+    const started = Date.now()
+    trace.event('request', { name, action })
+    return this.working(action, async () => {
+      try { return await this.send(host, path, opts, name, started) }
+      catch (error) {
+        if (error instanceof Stop) throw error
+        const detail = trace.failure(name, trace.describe(error), { ms: Date.now() - started })
+        throw new Stop(opts.reason + '\n' + name + '\n' + detail, 'provider')
+      }
+    })
+  }
+
+  private async send(host: string, path: string, opts: HttpOptions, name: string, started: number): Promise<any> {
     const { data, reason, bearer, ca, address } = opts
     const headers = { 'User-Agent': 'homelab', ...opts.headers,
       ...(bearer && { Authorization: 'Bearer ' + bearer }),
       ...(data !== undefined && typeof data !== 'string' && { 'Content-Type': 'application/json' }) }
-    try {
-      return await new Promise((resolve, reject) => {
-        const req = https({ hostname: address ?? host, servername: host, ca, agent: false,
-          rejectUnauthorized: true, port: opts.port ?? 443, method: opts.method ?? 'GET', path,
-          headers: { ...headers, Host: host + (opts.port ? ':' + opts.port : '') },
-          signal: AbortSignal.timeout(30_000) }, response => {
-          const status = response.statusCode ?? 0
-          if (!(opts.accept ?? [200]).includes(status)) {
-            response.destroy()
-            reject(new Stop(`${reason} (HTTP ${status})`, 'provider'))
-            return
-          }
-          const chunks: Buffer[] = []
-          let size = 0
-          response.on('data', chunk => {
-            size += chunk.length
-            if (size > 16 * 1024 * 1024) response.destroy(new Stop(reason))
-            else chunks.push(chunk)
-          })
-          response.on('error', reject)
-          response.on('end', () => {
-            if (status === 404) return resolve(null)
-            try { resolve(size ? decode(Buffer.concat(chunks).toString('utf8'), reason) : {}) }
-            catch (error) { reject(error) }
-          })
+    return new Promise((resolve, reject) => {
+      const req = https({ hostname: address ?? host, servername: host, ca, agent: false,
+        rejectUnauthorized: true, port: opts.port ?? 443, method: opts.method ?? 'GET', path,
+        headers: { ...headers, Host: host + (opts.port ? ':' + opts.port : '') },
+        signal: AbortSignal.timeout(30_000) }, response => {
+        const status = response.statusCode ?? 0
+        const accepted = (opts.accept ?? [200]).includes(status)
+        const header = (key: string) => String(response.headers[key] ?? '')
+        const requestId = header('x-request-id') || header('x-tailscale-request-id') || header('x-github-request-id') || header('cf-ray')
+        const reference = header('x-homelab-error')
+        const retryAfter = header('retry-after')
+        const context = [requestId && 'Request ID  ' + requestId, reference && 'Lab error  ' + reference,
+          retryAfter && 'Retry-After  ' + retryAfter].filter(Boolean).join('\n')
+        const chunks: Buffer[] = []
+        let size = 0
+        response.on('data', chunk => {
+          size += chunk.length
+          if (size > 16 * 1024 * 1024) response.destroy(new Error('HTTP ' + status + ' response exceeded 16 MiB.'))
+          else chunks.push(chunk)
         })
-        req.on('error', reject)
-        req.end(body(data))
+        response.on('error', error => reject(new Error('HTTP ' + status + ' response interrupted after ' +
+          size + ' bytes.' + (context ? '\n' + context : ''), { cause: error })))
+        response.on('end', () => {
+          const fields = { status, requestId, reference, retryAfter, bytes: size, ms: Date.now() - started }
+          const raw = Buffer.concat(chunks).toString('utf8')
+          const trace = this.diagnostics
+          trace.event('response', { name, ...fields })
+          if (!accepted || (status >= 400 && status !== 404)) {
+            const message = providerMessage(raw, trace) || response.statusMessage || 'Empty error response'
+            const detail = trace.failure(name, [message, context].filter(Boolean).join('\n'), fields)
+            if (!accepted) return reject(new Stop(`${reason} (HTTP ${status})\n${name}\n${detail}`, 'provider'))
+          }
+          if (status === 404) return resolve(null)
+          try {
+            const value = size ? JSON.parse(raw) : {}
+            trace.protectFields(value)
+            resolve(value)
+          } catch (error) {
+            const detail = trace.failure(name, [trace.describe(error), context].filter(Boolean).join('\n'), fields)
+            reject(new Stop(reason + '\n' + name + ' returned invalid JSON (HTTP ' + status + ')\n' + detail, 'provider'))
+          }
+        })
       })
-    } catch (error) {
-      if (error instanceof Stop) throw error
-      throw new Stop(reason, 'provider')
-    }
+      req.on('error', reject)
+      req.end(body(data))
+    })
   }
 
-  checkout() {
-    this.cwd = realpathSync(this.run('git', ['rev-parse', '--show-toplevel']))
-    const origin = this.run('git', ['remote', 'get-url', 'origin'])
+  async checkout() {
+    this.cwd = realpathSync(await this.run('git', ['rev-parse', '--show-toplevel']))
+    const origin = await this.run('git', ['remote', 'get-url', 'origin'])
     const repo = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(origin)?.[1]
     check(repo && repoPattern.test(repo), install.git)
     return repo
@@ -367,16 +511,20 @@ export class IO {
   async ask(message: string, hiddenOrOpts: boolean | AskOptions = false): Promise<string> {
     const opts: AskOptions = typeof hiddenOrOpts === 'boolean' ? { hidden: hiddenOrOpts } : hiddenOrOpts
     if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
+    this.activeSpinner?.clear()
     const ui = this.ui()
     const answer = opts.hidden ? await ui.password(safe(message), opts) : await ui.text(safe(message), opts)
     if (ui.isCancel(answer)) throw new Stop(this.cancelHint ?? 'Cancelled. No changes were made.', 'cancelled', 130)
-    return String(answer ?? '').trim()
+    const value = String(answer ?? '').trim()
+    if (opts.hidden) this.diagnostics.protect(value)
+    return value
   }
 
   async confirm(message: string, allowYesOrOpts: boolean | ConfirmOptions = false) {
     const opts: ConfirmOptions = typeof allowYesOrOpts === 'boolean' ? { allowYes: allowYesOrOpts } : allowYesOrOpts
     if (opts.allowYes && this.yes) return
     if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
+    this.activeSpinner?.clear()
     const ui = this.ui()
     const ok = await ui.confirm(safe(message), { active: opts.active ? safe(opts.active) : undefined, inactive: opts.inactive ? safe(opts.inactive) : undefined })
     if (ui.isCancel(ok) || ok !== true)
@@ -385,6 +533,7 @@ export class IO {
 
   async choose<T extends string>(message: string, choices: Choice<T>[], initialValue?: T): Promise<T> {
     if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
+    this.activeSpinner?.clear()
     const ui = this.ui()
     const clean = choices.map(c => ({ value: c.value, label: safe(c.label), ...(c.hint ? { hint: safe(c.hint) } : {}) }))
     const selected = await ui.select<T>(safe(message), clean, initialValue)
@@ -393,6 +542,7 @@ export class IO {
   }
 
   guide(url: string, message: string, title?: string) {
+    this.activeSpinner?.clear()
     const body = safeStyled(message) + '\n\n' + safe(url)
     if (this.tty) this.ui().note(body, title ? safe(title) : undefined)
     else this.log(safeStyled(message) + '\n  ' + safe(url))
@@ -400,7 +550,12 @@ export class IO {
     const [cmd, ...args] = process.platform === 'win32' ? ['rundll32.exe', 'url.dll,FileProtocolHandler']
       : [process.platform === 'darwin' ? 'open' : 'xdg-open']
     const child = spawn(cmd, [...args, url], { stdio: 'ignore', detached: true, windowsHide: true, env: childEnv(cmd) })
-    child.on('error', () => {}) // The URL is also displayed for a manual visit.
+    child.on('error', error => {
+      this.warn(this.diagnostics.failure('Open browser', this.diagnostics.describe(error)))
+    }) // The URL is also displayed for a manual visit.
+    child.on('exit', (code, signal) => {
+      if (code !== 0) this.warn(this.diagnostics.failure('Open browser', cmd + ' ' + (signal ?? 'exit ' + code)))
+    })
     child.unref()
   }
 
@@ -411,6 +566,7 @@ export class IO {
     try { path = localFile(value) }
     catch (error) {
       if (error instanceof Stop) throw error
+      this.diagnostics.capture('Open the selected file', error)
       throw new Stop('Could not open that file. Check its path and permissions, then run the same command to resume.')
     }
     if (privateFile) outsideCheckout(this.cwd, path)

@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
+refuse() { echo "First boot failed. $1" >&2; exit 1; }
 # Leave the installer password locked until ordinary SSH is key-only.
 install -d /etc/ssh/sshd_config.d
 cat > /etc/ssh/sshd_config.d/00-homelab.conf <<'SSH'
@@ -10,12 +11,12 @@ KbdInteractiveAuthentication no
 SSH
 sshd -t || { rm -f /etc/ssh/sshd_config.d/00-homelab.conf; exit 1; }
 policy=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
-echo "$policy" | grep -Eq '^permitrootlogin (without-password|prohibit-password)$'
-echo "$policy" | grep -qx 'passwordauthentication no'
-echo "$policy" | grep -qx 'kbdinteractiveauthentication no'
+echo "$policy" | grep -Eq '^permitrootlogin (without-password|prohibit-password)$' || refuse 'sshd did not confirm key-only root login'
+echo "$policy" | grep -qx 'passwordauthentication no' || refuse 'sshd did not disable password authentication'
+echo "$policy" | grep -qx 'kbdinteractiveauthentication no' || refuse 'sshd did not disable keyboard-interactive authentication'
 systemctl reload ssh.service
 if getent shadow root | grep -q '^root:!\$6\$'; then passwd -u root; fi
-getent shadow root | grep -q '^root:\$6\$'
+getent shadow root | grep -q '^root:\$6\$' || refuse 'Recovery login is locked or the expected root hash is absent'
 mkdir -p /var/lib/homelab-enroll
 echo '__NONCE__' > /var/lib/homelab-enroll/nonce
 cat > /usr/local/sbin/homelab-enroll <<'EOF'
@@ -23,27 +24,40 @@ cat > /usr/local/sbin/homelab-enroll <<'EOF'
 set -euo pipefail
 umask 077
 cd /var/lib/homelab-enroll
+exec 3>&2
+phase=register
+: >phase.err
 api() {
   curl -fsS -H "Authorization: Bearer $(cat nonce)" -H 'Content-Type: application/json' \
+    --write-out '%{stderr}Enrollment HTTP %{http_code} reference %header{x-homelab-error}\n' \
     --data-binary @- "__URL__/enroll/$1"
 }
 stage() {
   phase=$1
   echo "Starting $phase"
-  printf '{"phase":"%s"}' "$phase" | api progress >/dev/null || true
+  printf '{"phase":"%s"}' "$phase" | api progress >/dev/null 2>&3 ||
+    echo "Could not report the start of $phase (exit $?)" >&3
+  exec 2>phase.err
 }
 failed() {
-  echo "Enrollment failed at $phase (exit $1), systemd will retry" >&2
-  python3 - "$phase" "$1" <<'PY' | api retry >/dev/null || true
+  exec 2>&3
+  echo "Enrollment failed at $phase (exit $1, line $2), systemd will retry" >&2
+  python3 - "$phase" "$1" "$2" <<'PY' | api retry >/dev/null || echo "Could not deliver retry details for $phase (exit $?)" >&3
 import json, sys
-phase, code = sys.argv[1:]
+from pathlib import Path
+phase, code, line = sys.argv[1:]
 report = {"phase": phase, "code": int(code)}
-if phase in ("download", "install"):
-    report["detail"] = open("installer.err", errors="replace").read()[-4096:]
+detail = Path("phase.err").read_text(errors="replace")
+for path in map(Path, ("nonce", "authkey", "authkey.new")):
+    if path.is_file() and (value := path.read_text(errors="replace").strip()):
+        detail = detail.replace(value, "[redacted]")
+print(detail, file=sys.stderr)
+report["detail"] = "homelab-enroll line " + line + "\n" + detail
 json.dump(report, sys.stdout)
 PY
 }
-trap 'failed "$?"' EXIT
+trap 'line=$LINENO' ERR
+trap 'failed "$?" "${line:-unknown}"' EXIT
 state=
 if command -v tailscale >/dev/null; then
   stage connect
@@ -51,10 +65,11 @@ if command -v tailscale >/dev/null; then
 fi
 if [[ $state != Running && ( $state == NeedsLogin || ! -s authkey ) ]]; then
   stage register
-  timeout 30 sh -c 'until test -s /etc/pve/pve-root-ca.pem; do sleep 1; done'
+  timeout 30 sh -c 'until test -s /etc/pve/pve-root-ca.pem; do sleep 1; done' ||
+    { code=$?; echo 'Waiting for /etc/pve/pve-root-ca.pem failed after 30 seconds' >&2; exit "$code"; }
   os_partition=$(lsblk -snro TYPE,FSTYPE,PARTUUID "$(findmnt -nro SOURCE /)" |
     awk '$1 == "part" && $2 == "LVM2_member" {print $3}')
-  [[ -n $os_partition ]]
+  [[ -n $os_partition ]] || { echo 'The root filesystem has no LVM partition UUID' >&2; exit 1; }
   lsblk -J -d -o NAME,SERIAL,MODEL,SIZE,TRAN | python3 -c '
 import glob, json, sys
 keys = "".join(open(f).read() for f in sorted(glob.glob("/etc/ssh/ssh_host_*_key.pub")))
@@ -65,15 +80,15 @@ json.dump({"host_keys": keys, "ca": ca, "os_partition": sys.argv[1], "disks": js
 fi
 if ! command -v tailscale >/dev/null; then
   stage download
-  curl -fsSL https://tailscale.com/install.sh -o install.sh 2>installer.err
+  curl -fsSL https://tailscale.com/install.sh -o install.sh
   stage install
   {
     sed -i 's|https://enterprise\.proxmox\.com/debian/|http://download.proxmox.com/debian/|;
             /^Components:/s/enterprise/no-subscription/' \
       /etc/apt/sources.list.d/{pve-enterprise,ceph}.sources
     sh install.sh
-  } 2>installer.err
-  rm -f install.sh installer.err
+  }
+  rm -f install.sh
 fi
 if __DHCP__ && [ ! -f network-ready ]; then
   stage network
@@ -98,8 +113,9 @@ fi
 stage confirm
 tailscale status --json | python3 -c 'import json, sys; json.dump({"node_id": json.load(sys.stdin)["Self"]["ID"]}, sys.stdout)' |
   api joined
-trap - EXIT
-rm -f authkey
+trap - ERR EXIT
+exec 2>&3
+rm -f authkey phase.err
 systemctl disable homelab-enroll.service
 EOF
 chmod 700 /usr/local/sbin/homelab-enroll

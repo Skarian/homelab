@@ -3,14 +3,22 @@
 node() { ssh -F "$HOMELAB_SSH_CONFIG" pve1 "$@"; }
 guest() { ssh -F "$HOMELAB_SSH_CONFIG" delphi "$@"; }
 gateway() {
-  local port
+  local port reason status=0
   server=homelab-pbs-$1-$(openssl rand -hex 8)
   options=(--name "$server" --publish 127.0.0.1::8007)
   phase "$1" vm &
   pid=$!
-  until docker exec "$server" test -f /tmp/ready 2>/dev/null; do kill -0 "$pid"; sleep 2; done
+  until reason=$(docker exec "$server" test -f /tmp/ready 2>&1); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      wait "$pid" || status=$?
+      echo "PBS $1 exited before readiness (exit $status) $reason" >&2
+      server=
+      return "$((status ? status : 1))"
+    fi
+    sleep 2
+  done
   port=$(docker port "$server" 8007/tcp)
-  [[ $port =~ ^127\.0\.0\.1:([0-9]+)$ ]]
+  [[ $port =~ ^127\.0\.0\.1:([0-9]+)$ ]] || { echo 'PBS must listen only on runner loopback' >&2; return 1; }
   tunnel=$work/tunnel
   ssh -F "$HOMELAB_SSH_CONFIG" -fNM -S "$tunnel" -o ExitOnForwardFailure=yes \
     -R "127.0.0.1:8007:$port" pve1
@@ -66,8 +74,11 @@ boot() {
   node bash -se -- "$1" <<'PVE'
     set -u
     qm start "$1"
-    until qm guest cmd "$1" ping >/dev/null 2>&1; do
-      test "$(qm status "$1")" = "status: running"
+    last=
+    until reason=$(qm guest cmd "$1" ping 2>&1 >/dev/null); do
+      if [[ $reason != "$last" ]]; then echo "VM $1 guest agent pending. $reason" >&2; last=$reason; fi
+      status=$(qm status "$1")
+      [[ $status == "status: running" ]] || { echo "VM $1 stopped before guest agent readiness. $status" >&2; exit 1; }
       sleep 2
     done
 PVE

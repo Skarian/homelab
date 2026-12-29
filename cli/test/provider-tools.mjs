@@ -6,6 +6,7 @@ import { isAbsolute, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { readField } from '../dist/vault.mjs'
+import { logs } from '../dist/logs.mjs'
 import { Providers, account, domain, zone } from './providers.mjs'
 
 const { TEST_CF, TEST_RCLONE } = process.env
@@ -120,6 +121,7 @@ function installFixture() {
   if (process.permission.has('net')) throw new Error('Expected offline execution')
   globalThis.fetch = async (input, init) => {
     console.error(JSON.stringify([init?.method ?? input.method ?? 'GET', String(input.url ?? input), init?.body]))
+    if (process.env.LOG_TEXT) return new Response(process.env.LOG_TEXT, { headers: { 'Content-Type': 'application/octet-stream' } })
     return Response.json(JSON.parse(process.env.FIXTURE_RESPONSE))
   }
 }
@@ -132,12 +134,16 @@ if (TEST_CF) test('real cf sends the intended requests for setup, staging and ro
   const hook = 'data:text/javascript,' + encodeURIComponent('(' + installFixture.toString() + ')()')
   lab.run = (tool, args, opts) => {
     if (tool !== 'cf') return fake(tool, args, opts)
-    const reply = args[0] === 'auth' ? { email: 'owner@example.test' } : JSON.parse(fake(tool, args, opts))
+    const objects = args[0] === 'r2' && args[1] === 'objects'
+    const reply = args[0] === 'auth' ? { email: 'owner@example.test' } : objects
+      ? (args.includes('diagnostics/1-1/') ? [{ key: 'diagnostics/1-1/deploy.log' }] : [])
+      : JSON.parse(fake(tool, args, opts))
     const result = spawnSync(process.execPath, ['--permission', '--allow-fs-read=*', '--allow-fs-write=' + lab.cwd,
       '--import', hook, TEST_CF, ...args], {
       cwd: lab.cwd, timeout: 10000, encoding: 'utf8',
       env: { ...profile(lab.cwd), ...opts.env, CLOUDFLARE_API_TOKEN: 'f'.repeat(40),
         CLOUDFLARE_TELEMETRY_DISABLED: '1', WRANGLER_SEND_METRICS: 'false',
+        ...(objects && args[2] === 'get' && { LOG_TEXT: 'worker failed\nline two' }),
         FIXTURE_RESPONSE: JSON.stringify({ success: true, errors: [], messages: [], result: reply }) },
     })
     assert.equal(result.status, 0, result.stderr)
@@ -146,7 +152,8 @@ if (TEST_CF) test('real cf sends the intended requests for setup, staging and ro
     assert.equal(url.origin, 'https://api.cloudflare.com')
     const path = url.pathname.replace('/client/v4/accounts/' + account + '/', '')
       .replace('/client/v4/zones/' + zone + '/', '').replace(/^\/client\/v4\//, '')
-    const route = method + ' ' + path.replace(/^tokens\/[0-9a-f]{32}$/, 'tokens/id')
+    const route = method + ' ' + decodeURIComponent(path).replace(/^tokens\/[0-9a-f]{32}$/, 'tokens/id')
+    if (objects && args[2] === 'list') assert.equal(url.searchParams.get('prefix'), args[args.indexOf('--prefix') + 1])
     requests.add(route)
     if (route === 'GET dns_records') assert.equal(url.searchParams.get('name.exact'), 'backup.staging.' + domain)
     if (route === 'POST dns_records') assert.deepEqual(JSON.parse(body), lab.records[0])
@@ -156,7 +163,12 @@ if (TEST_CF) test('real cf sends the intended requests for setup, staging and ro
   }
   await lab.execute('init', { staging: true })
   await lab.rotate(['cloudflare'])
+  const result = await logs(lab, { repo: lab.repo, run: '1', r2: true, 'allow-providers': true })
+  assert.equal(result.exit, 0, result.text)
+  assert.equal(result.data.files[0].content, 'worker failed\nline two')
   assert.deepEqual(requests, new Set(['GET user', 'GET zones', 'GET tokens/permission_groups',
+    'GET r2/buckets/homelab-recovery/objects', 'GET r2/buckets/homelab-state/objects',
+    'GET r2/buckets/homelab-recovery/objects/diagnostics/1-1/deploy.log',
     'GET r2/buckets', 'POST r2/buckets', 'GET tokens', 'POST tokens', 'GET tokens/id',
     'DELETE tokens/id', 'GET workers/scripts-search', 'GET dns_records', 'POST dns_records']))
 })

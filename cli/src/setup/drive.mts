@@ -86,7 +86,7 @@ function downloadedClient(io: IO, since: number) {
         matches.push({ path: localFile(path), client: match[1] })
     }
     if (matches.length === 1) return matches[0]
-  } catch { /* A different download location or a blocked directory is fine. */ }
+  } catch (error) { io.diagnostics.capture('Look for the Google client in Downloads', error) }
 }
 
 async function desktopClient(io: IO, label: string, step: string) {
@@ -109,6 +109,7 @@ async function desktopClient(io: IO, label: string, step: string) {
   const path = download?.path ?? await io.file('Path to the Desktop client JSON for ' + label, /.+\.json$/i, true)
   if (download) outsideCheckout(io.cwd, path)
   const app = decode(readFileSync(path, 'utf8'), 'Choose a Google Desktop client JSON file.')?.installed
+  io.diagnostics.protectFields(app)
   check(typeof app?.client_id === 'string' && clientId.test(app.client_id) &&
     typeof app.client_secret === 'string' && /^[a-zA-Z0-9_.-]{8,}$/.test(app.client_secret),
     'Choose a Google Desktop client JSON containing both client_id and client_secret.')
@@ -137,7 +138,7 @@ async function authorize(io: IO, label: string, step: string, projects: Set<stri
   try {
     const config = join(dir, 'rclone.conf')
     writeFileSync(config, '', { flag: 'wx', mode: 0o600 })
-    io.run('rclone', ['config', 'create', 'gdrive', 'drive', 'scope', 'drive.file', '--config', config], {
+    await io.run('rclone', ['config', 'create', 'gdrive', 'drive', 'scope', 'drive.file', '--config', config], {
       env: { RCLONE_CONFIG_GDRIVE_CLIENT_ID: client, RCLONE_CONFIG_GDRIVE_CLIENT_SECRET: secret },
       timeout: 600, reason: 'Google Drive sign-in stopped. Use the account that created this Personal app or the original account for an existing connection.',
     })
@@ -292,17 +293,17 @@ export async function drive(journal: Journal, live: boolean, staging?: Vault, en
       if (stage) checkStaging(stage, access.client, access.owner)
     } while (!await reviewAccount(io, label, access, previous, mode, approved))
     projects.add(access.project)
-    const save = () => {
-      if (config !== saved || !previous) vault.put(title, { [field]: config, 'homelab-account': access.owner,
+    const save = async () => {
+      if (config !== saved || !previous) await vault.put(title, { [field]: config, 'homelab-account': access.owner,
         ...(operation && { 'homelab-consent': operation }) })
       if (!saved) io.success('Saved the ' + label + ' connection in 1Password. You can remove its downloaded JSON file.')
     }
     return { ...access, save }
   }
   const production = await connect(connections[0])
-  production.save()
+  await production.save()
   const tests = await connect(connections[1])
-  tests.save()
+  await tests.save()
   if (!staging || !env) return
   const trial = await connect(connections[2])
   const key = 'STAGING_DENIED_FILE', pinned = journal.state.sentinel
@@ -315,12 +316,12 @@ export async function drive(journal: Journal, live: boolean, staging?: Vault, en
     'Staging can access production data or its isolation could not be confirmed.')
   // A running staging workflow may already read this vault. Publish a new
   // grant only after proving it cannot see the production marker.
-  trial.save()
-  env.setVariable('STAGING_DRIVE_CLIENT_ID', trial.client)
-  env.setVariable('STAGING_DRIVE_ACCOUNT', trial.owner)
+  await trial.save()
+  await env.setVariable('STAGING_DRIVE_CLIENT_ID', trial.client)
+  await env.setVariable('STAGING_DRIVE_ACCOUNT', trial.owner)
   if (!pinned || !env.secrets[key]) {
     await env.secret(key, marker)
     journal.state.sentinel = { id: marker, updated: env.secrets[key] }
-    journal.save()
+    await journal.save()
   }
 }

@@ -1,5 +1,5 @@
 import { isIPv4 } from 'node:net'
-import { check, decode, domainPattern, IO, isId, readDomain, repoPattern, sha256, type Data } from './io.mts'
+import { allReads, check, decode, domainPattern, IO, isId, readDomain, repoPattern, sha256, type Data } from './io.mts'
 import { GitHub } from './github.mts'
 import { dedicated, metadata, op, opId, readField } from './vault.mts'
 
@@ -36,75 +36,92 @@ export class Lab {
   io: IO
   domain: string
   repo?: string
-  private token?: string
+  private token?: Promise<string>
   private inventory?: Host[]
   private scoped: boolean
-  private binding?: { vault: string, recovery: string }
-  private readerItems?: Data[]
-  private readerCache = new Map<string, string>()
+  private binding?: Promise<{ vault: string, recovery: string }>
+  private readerItems?: Promise<Data[]>
+  private readerCache = new Map<string, Promise<string>>()
 
-  constructor(io: IO, repo?: string) {
-    this.io = io
+  static async open(io: IO, repo?: string) {
     const domain = process.env.HOMELAB_DOMAIN
     const injected = process.env.HOMELAB_OPERATIONS_TOKEN || process.env.OPERATIONS_TOKEN
     const scoped = injected || process.env.HOMELAB_PVE_READERS || process.env.HOMELAB_PDM_READER
     check(!scoped || domain, 'Set HOMELAB_DOMAIN explicitly when supplying operations or reader credentials.')
-    this.scoped = !!scoped
-    this.repo = repo || process.env.HOMELAB_REPO
-    if (this.repo) check(repoPattern.test(this.repo), 'Use owner/repository for --repo.')
-    if (domain) {
-      this.domain = domain
-    } else {
-      const local = !this.repo
-      this.repo ||= io.checkout()
-      try { this.domain = new GitHub(io, this.repo).api('actions/variables/LAB_DOMAIN').value }
-      catch { check(false, 'Could not read LAB_DOMAIN from GitHub. Run homelab doctor or homelab init first.') }
-      check(!local || readDomain(io.cwd).trim() === this.domain,
+    repo ||= process.env.HOMELAB_REPO
+    if (repo) check(repoPattern.test(repo), 'Use owner/repository for --repo.')
+    let selected = domain
+    if (!selected) {
+      const local = !repo
+      repo ||= await io.checkout()
+      try { selected = (await new GitHub(io, repo).api('actions/variables/LAB_DOMAIN')).value }
+      catch (error) {
+        io.diagnostics.capture('Read LAB_DOMAIN', error)
+        check(false, 'Could not read LAB_DOMAIN from GitHub. Run homelab doctor or homelab init first.')
+      }
+      check(!local || readDomain(io.cwd).trim() === selected,
         'Local config/domain does not match GitHub LAB_DOMAIN. Check your fork and run homelab init.')
     }
-    check(typeof this.domain === 'string' && domainPattern.test(this.domain), 'Invalid lab domain. Run homelab init to configure it.')
-    this.token = injected
+    check(typeof selected === 'string' && domainPattern.test(selected), 'Invalid lab domain. Run homelab init to configure it.')
+    return new Lab(io, selected, repo, !!scoped, injected)
   }
 
-  owner(workflow: string, switches: string[]) {
-    this.repo ||= this.io.checkout()
-    const gh = new GitHub(this.io, this.repo).owner()
+  private constructor(io: IO, domain: string, repo: string | undefined, scoped: boolean, token?: string) {
+    this.io = io
+    this.domain = domain
+    this.repo = repo
+    this.scoped = scoped
+    if (token) this.token = Promise.resolve(token)
+  }
+
+  async owner(workflow: string, switches: string[]) {
+    this.repo ||= await this.io.checkout()
+    const gh = await new GitHub(this.io, this.repo).owner()
     check(gh.variables.LAB_DOMAIN === this.domain, 'Refusing to dispatch to a different lab.')
     for (const flag of switches) check(gh.variables[flag] === 'true', flag + ' is disabled in this repository.')
-    gh.checkWorkflow(workflow)
+    await gh.checkWorkflow(workflow)
     return gh
   }
 
   private ownerVaults() {
-    if (this.binding) return this.binding
+    return this.binding ??= this.readBinding().catch(error => {
+      this.binding = undefined
+      throw error
+    })
+  }
+
+  private async readBinding() {
     check(!this.scoped, 'Supply the required scoped reader or operations token. Owner vault access is disabled in scoped mode.')
-    this.repo ||= this.io.checkout()
+    this.repo ||= await this.io.checkout()
     const gh = new GitHub(this.io, this.repo)
-    const variables = Object.fromEntries(['actions', 'environments/production'].flatMap(path =>
-      gh.list(path + '/variables', 'variables').map(v => [v.name, v.value])))
+    const variables: Record<string, string> = {}
+    for (const path of ['actions', 'environments/production'])
+      for (const { name, value } of await gh.list(path + '/variables', 'variables')) variables[name] = value
     check(variables.LAB_DOMAIN === this.domain, 'Check the selected GitHub repository and domain.')
     const vault = dedicated(variables.OP_VAULT || this.domain)
     // A fork can point at an arbitrary zone and name somebody else's vault.
     // Verify the owner's private setup receipt before reading any passwords.
-    const item = op(this.io, ['item', 'get', metadata, '--vault', vault, '--reveal'])
+    const item = await op(this.io, ['item', 'get', metadata, '--vault', vault, '--reveal'])
     const receipt = decode(readField(item, 'receipts'), 'Check the private setup receipt in 1Password.')
     check(item.title === metadata && (item.state ?? 'ACTIVE') === 'ACTIVE' &&
       receipt.target.repo.toLowerCase() === this.repo.toLowerCase() && receipt.target.domain === this.domain &&
       opId.test(item.vault.id) && receipt.binding.lab === item.vault.id &&
       opId.test(receipt.binding.recovery) && receipt.binding.recovery === variables.RECOVERY_VAULT_ID,
       'The lab domain, repository or vault differs from the private setup receipt.')
-    this.binding = { vault: item.vault.id, recovery: receipt.binding.recovery }
-    return this.binding
+    return { vault: item.vault.id, recovery: receipt.binding.recovery }
   }
 
-  enrollmentClient() {
-    const { vault } = this.ownerVaults()
-    const token = this.io.run('op', ['read', `op://${vault}/deploy-token/password`],
+  async enrollmentClient() {
+    const { vault } = await this.ownerVaults()
+    const token = await this.io.run('op', ['read', `op://${vault}/deploy-token/password`],
       { reason: 'Unlock 1Password and check the deploy-token login for this lab.' })
     check(token && !/\s/.test(token), 'Missing deployment credential in 1Password.')
     const host = 'enroll.' + this.domain
     const status = 'Basic ' + Buffer.from('lab:' + sha256(token + ':status')).toString('base64')
     return {
+      diagnostics: () => this.io.request(host, '/diagnostics', {
+        bearer: token, reason: 'Could not read private diagnostics. Check the deployed enrollment Worker and owner access.',
+      }),
       read: () => this.io.request(host, '/status', {
         headers: { Accept: 'application/json', Authorization: status },
         reason: 'Could not reach the enrollment Worker. Check the deployed Worker, login and lab DNS.',
@@ -118,13 +135,14 @@ export class Lab {
 
   async worker(path: 'alerts' | 'inventory' | 'history' | 'request-restore', data?: Data) {
     if (!this.token) {
-      const { vault } = this.ownerVaults()
-      this.token = this.io.run('op', ['read', `op://${vault}/monitoring/password`],
+      const { vault } = await this.ownerVaults()
+      this.token ??= this.io.run('op', ['read', `op://${vault}/monitoring/password`],
         { reason: 'Unlock 1Password and check the monitoring login or provide a scoped operations token.' })
     }
-    check(this.token && !/\s/.test(this.token), 'Missing monitoring credential.')
+    const token = await this.token
+    check(token && !/\s/.test(token), 'Missing monitoring credential.')
     return this.io.request('enroll.' + this.domain, '/' + path, {
-      method: data === undefined ? 'GET' : path === 'alerts' ? 'PUT' : 'POST', data, bearer: this.token,
+      method: data === undefined ? 'GET' : path === 'alerts' ? 'PUT' : 'POST', data, bearer: token,
       reason: 'Could not reach the enrollment Worker. Check LAB_MONITORING, the deployed Worker and your token.',
     })
   }
@@ -153,32 +171,39 @@ export class Lab {
     const key = host ? host.name + ':g' + host.generation : 'pdm'
     const cached = this.readerCache.get(key)
     if (cached) return cached
+    const auth = this.readCredential(key, user, host).catch(error => {
+      this.readerCache.delete(key)
+      throw error
+    })
+    this.readerCache.set(key, auth)
+    return auth
+  }
+
+  private async readCredential(key: string, user: string, host?: Host) {
     const supplied = host ? process.env.HOMELAB_PVE_READERS : process.env.HOMELAB_PDM_READER
     let value: string
     if (supplied !== undefined) {
       value = host ? decode(supplied, 'HOMELAB_PVE_READERS must be a JSON object.')[key] : supplied
     } else {
-      const { recovery: vault } = this.ownerVaults()
-      const rows = this.readerItems ??= op(this.io, ['item', 'list', '--vault', vault, '--include-archive'])
+      const { recovery: vault } = await this.ownerVaults()
+      const rows = await (this.readerItems ??= op(this.io, ['item', 'list', '--vault', vault, '--include-archive']))
       const matches = rows.filter((r: Data) => host ? r.title === `Proxmox ${host.name} ${user}` :
         /^Proxmox management reader [a-f0-9]{32}$/.test(r.title))
       check(matches.length === 1 && opId.test(matches[0].id) && (matches[0].state ?? 'ACTIVE') === 'ACTIVE',
         'No unique active Proxmox reader found. Supply the current read-only token or check host setup.')
-      const item = op(this.io, ['item', 'get', matches[0].id, '--vault', vault, '--reveal'])
+      const item = await op(this.io, ['item', 'get', matches[0].id, '--vault', vault, '--reveal'])
       check(item.id === matches[0].id && item.title === matches[0].title && item.vault.id === vault &&
         (item.state ?? 'ACTIVE') === 'ACTIVE' && readField(item, 'username') === user,
         'Unexpected Proxmox reader identity.')
       value = readField(item, 'password')
     }
     check(typeof value === 'string' && /^[a-zA-Z0-9_-]{24,128}$/.test(value), 'Missing or invalid read-only credential for ' + key + '.')
-    const auth = host ? `PVEAPIToken=${user}=${value}` : `PDMAPIToken ${user}:${value}`
-    this.readerCache.set(key, auth)
-    return auth
+    return host ? `PVEAPIToken=${user}=${value}` : `PDMAPIToken ${user}:${value}`
   }
 
   async pdm(path: string) {
     const result = await this.io.request('home.' + this.domain, '/api2/json/' + path, {
-      headers: { Authorization: this.reader() }, reason: 'Could not reach Proxmox Datacenter Manager. Check the tailnet, dashboard and reader token.',
+      headers: { Authorization: await this.reader() }, reason: 'Could not reach Proxmox Datacenter Manager. Check the tailnet, dashboard and reader token.',
     })
     check(Array.isArray(result.data), 'Invalid Datacenter Manager response.')
     return result.data as Data[]
@@ -188,7 +213,7 @@ export class Lab {
     check(host.state === 'verified' && host.address && inTailnet(host.address) &&
       host.ca?.startsWith('-----BEGIN CERTIFICATE-----'), 'No verified tailnet address and CA for ' + host.name + '.')
     const result = await this.io.request(host.name + '.' + this.domain, `/api2/json/nodes/${host.name}/${path}`, {
-      port: 8006, address: host.address, ca: host.ca, headers: { Authorization: this.reader(host) },
+      port: 8006, address: host.address, ca: host.ca, headers: { Authorization: await this.reader(host) },
       reason: 'Could not reach Proxmox on ' + host.name + '. Check Tailscale, enrollment, TLS and read-only access.',
     })
     check(result.data !== null && typeof result.data === 'object', 'Invalid Proxmox response.')
@@ -197,7 +222,7 @@ export class Lab {
 
   async guests(host: Host, containers = false): Promise<Guest[]> {
     const kinds = containers ? ['qemu', 'lxc'] as const : ['qemu'] as const
-    const groups = await Promise.all(kinds.map(async type => {
+    const groups = await allReads(kinds.map(async type => {
       const rows: Data[] = await this.pve(host, type)
       check(Array.isArray(rows), 'Missing guest list from Proxmox.')
       return rows.filter(row => !row.template).map(row => {
@@ -212,7 +237,7 @@ export class Lab {
 
   async vms(name?: string) {
     const hosts = name ? [await this.host(name)] : (await this.hosts()).filter(h => h.state === 'verified')
-    return (await Promise.all(hosts.map(h => this.guests(h)))).flat()
+    return (await allReads(hosts.map(h => this.guests(h)))).flat()
   }
 
   async vm(selector: string, name?: string) {

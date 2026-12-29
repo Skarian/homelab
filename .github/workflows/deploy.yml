@@ -57,6 +57,7 @@ jobs:
     environment: production
     env:
       LIVE_TEST: ${{ inputs.live_test && '1' || '' }}
+      HOMELAB_REPORT_ERRORS: ${{ !inputs.live_test && !inputs.trial && 'true' || '' }}
       TRIAL: ${{ inputs.trial }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
@@ -274,12 +275,29 @@ jobs:
           RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
           PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
         run: python3 -B deploy/rotation.py confirm
+      - &reporting-login
+        name: Read the deployment login only for a queued private error
+        if: failure() && env.HOMELAB_ERROR_QUEUED == 'true' && !inputs.live_test && !inputs.trial
+        id: diagnostic
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
+      - &reporting-step
+        name: Forward the queued error to private lab history
+        if: failure() && steps.diagnostic.outcome == 'success'
+        env:
+          DEPLOY_TOKEN: ${{ steps.diagnostic.outputs.DEPLOY_TOKEN }}
+          HOMELAB_REPORT_ERRORS: 'true'
+        run: python3 -B deploy/diagnostics.py forward
       - name: Remove temporary recovery hashes
         if: always() && !inputs.live_test && !inputs.trial
         env:
           PLATFORM_WORK: ${{ steps.hosts.outputs.platform_work }}
         run: |
-          rm -f -- "$RUNNER_TEMP/recovery.json" "$RUNNER_TEMP/rotation-items"
+          rm -f -- "$RUNNER_TEMP/recovery.json" "$RUNNER_TEMP/rotation-items" "$RUNNER_TEMP/homelab-error.json"
           if [[ $PLATFORM_WORK =~ ^/tmp/homelab-[a-zA-Z0-9]{10}$ ]]; then rm -rf -- "$PLATFORM_WORK"; fi
 
   report-deployment:
@@ -340,6 +358,8 @@ jobs:
             /config/production.sh
             /config/tunnels.json
             /deploy/tunnels.py
+            /deploy/diagnostics.py
+            /deploy/enrollment.py
       - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         if: vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan'
@@ -353,6 +373,7 @@ jobs:
         if: steps.tunnels.outcome == 'success'
         env:
           CF_TUNNEL_API_TOKEN: ${{ steps.tunnels.outputs.CF_TUNNEL_API_TOKEN }}
+          HOMELAB_REPORT_ERRORS: ${{ !inputs.live_test && 'true' || '' }}
           LAB_DOMAIN: ${{ env.DOMAIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
@@ -366,6 +387,8 @@ jobs:
             if [[ $LIVE == true ]]; then args+=(--trial-connector); fi
           fi
           python3 -B deploy/tunnels.py "${args[@]}"
+      - *reporting-login
+      - *reporting-step
       - name: Load the pre-migration connector until management is enabled
         if: inputs.live_test && vars.LAB_TUNNELS != 'true'
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c

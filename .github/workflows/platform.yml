@@ -12,6 +12,7 @@ on:
       - deploy/node.sh
       - deploy/hosts.sh
       - deploy/commission.py
+      - deploy/diagnostics.py
       - deploy/dashboards.py
       - tests/dashboards.py
       - deploy/recovery.py

@@ -71,6 +71,31 @@ async function withTTY(fn) {
   }
 }
 
+test('Clack draws repeated frames while a real subprocess is running and releases the line for the next prompt', async () => {
+  await withEnv({ CI: undefined, TERM: 'xterm-256color' }, async () => {
+    await withTTY(async ({ io, screen, send }) => {
+      const label = 'Checking the test account'
+      const child = () => io.run('node', ['-e', 'setTimeout(() => {}, 850)'], { activity: label })
+      await io.stage(label, child)
+      const first = stripVTControlCharacters(screen())
+      assert.ok(first.split(label).length >= 3, first)
+      assert.match(first, /\[0s\]/)
+      await child()
+      const second = stripVTControlCharacters(screen()).slice(first.length)
+      assert.ok(second.split(label).length >= 3, second)
+      const stopped = screen()
+      await new Promise(resolve => setTimeout(resolve, 200))
+      assert.equal(screen(), stopped)
+      send('y')
+      await io.confirm('Continue?')
+      io.nonInteractive = true
+      const quiet = screen()
+      await child()
+      assert.equal(screen(), quiet)
+    })
+  })
+})
+
 test('real Clack prompts enforce default-deny confirm, arrow-key select, defaults and hidden passwords', async () => {
   await withTTY(async ({ io, send }) => {
     send('\r')
@@ -140,7 +165,7 @@ test('human formatting helpers and zero-host screens give clear guidance instead
       if (path === '/history') return []
       return { data: {} }
     }
-    const lab = new Lab(io)
+    const lab = await Lab.open(io)
     const status = await health(lab, 'status', false)
     assert.equal(status.exit, 0)
     assert.match(status.text, /no hosts enrolled yet/i)
@@ -189,7 +214,7 @@ test('power dry-run renders readable guest table while preserving exact confirma
       if (path.endsWith('/tasks?source=active')) return { data: [] }
       return { data: {} }
     }
-    const lab = new Lab(io)
+    const lab = await Lab.open(io)
     const inspected = await inspectHost(lab, 'first')
     assert.match(inspected.text, /5d 1h/)
     const dry = await power(lab, 'host', 'shutdown', 'first', { 'dry-run': true })
@@ -223,7 +248,7 @@ test('interactive backup restore and staging stop use choices instead of requiri
       if (path.endsWith('/qemu')) return { data: [{ vmid: 202, name: 'delphi', status: 'running', cpus: 2, maxmem: 2 * GiB, uptime: 100 }] }
       return { data: {} }
     }
-    const lab = new Lab(io)
+    const lab = await Lab.open(io)
     const prepared = await restore(lab, 'delphi', { prepare: true })
     assert.equal(prepared.data.destination, 'first')
     assert.equal(prepared.data.snapshot, 'vm/202/2026-12-23T02:32:41Z')
@@ -358,7 +383,7 @@ test('all help screens wrap within 80 columns and devices use plain English head
       if (path.includes('hardware/pci')) return { data: [{ id: '0000:01:00.0', device_name: 'NIC', iommugroup: 3 }] }
       return { data: [] }
     }
-    const res = await devices(new Lab(io), 'first')
+    const res = await devices(await Lab.open(io), 'first')
     assert.match(res.text, /Disks/)
     assert.match(res.text, /Network interfaces/)
     assert.match(res.text, /PCI devices/)
@@ -429,7 +454,7 @@ test('dry-run and prepare follow-up commands preserve exact groups, flags and --
       if (path.endsWith('/tasks?source=active')) return { data: [] }
       return { data: {} }
     }
-    const lab = new Lab(io, 'owner/custom-fork')
+    const lab = await Lab.open(io, 'owner/custom-fork')
     const pDry = await power(lab, 'vm', 'stop', 'delphi', { 'dry-run': true, repo: 'owner/custom-fork', host: 'first' })
     assert.match(pDry.text, /homelab vm stop delphi --repo owner\/custom-fork --host first --confirm /)
 
@@ -509,7 +534,7 @@ test('spinners stop cleanly on thrown errors without leaking timers, and notices
         digest: 'sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881',
       }],
     }, '1.2.1')
-    assert.throws(() => installRelease(io, rel, payload))
+    await assert.rejects(installRelease(io, rel, payload))
     assert.equal(activeSpinners, 0)
   })
 })
@@ -535,7 +560,7 @@ test('health and alerts format known incidents in plain English, sanitize unknow
         jobs: {}, backups: {}, reports: { first: { at: Date.now(), generation: 1, storage: 20, security: 0 } },
       }
     }
-    const lab = new Lab(io)
+    const lab = await Lab.open(io)
     const status = await health(lab, 'status', false)
     assert.match(status.text, /Alert emails on/)
     assert.match(status.text, /first backup verification failed/)

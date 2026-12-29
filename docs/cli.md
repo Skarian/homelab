@@ -149,6 +149,14 @@ use a numeric VM ID to resolve ambiguous names. `vm ssh` runs interactive
 OpenSSH with strict host-key checking. Configure the trusted alias and
 known host key first. The default alias is the VM name.
 
+## Diagnose a failure
+
+Run `homelab logs` for the latest local failure. It works offline. Look for
+the operation that failed and the provider's explanation before repeating
+a command. Use `homelab logs --run 12345` for failed GitHub Actions steps.
+The [diagnostics guide](diagnostics.md) covers private Worker history,
+Cloudflare R2 files, permissions, retention and reading a previous attempt.
+
 ## Controlled operations
 
 Terraform in your fork remains the source of truth for persistent changes.

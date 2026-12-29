@@ -6,13 +6,38 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from io import StringIO
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxmox" / "health"))
 from report import appliance, dashboard_health, summary, send, updates, weekly_job, spare_scan
+import report as collector
 
 
 class Reports(unittest.TestCase):
+    @patch("report.send")
+    @patch("report.collect", side_effect=OSError(5, "private disk read failure"))
+    def test_collection_failure_keeps_local_detail_and_does_not_replace_the_original(self, collect, send):
+        send.side_effect = RuntimeError("offline")
+        config = {"token": "private"}
+        with patch.dict(os.environ, INVOCATION_ID="b" * 32), patch("sys.stderr", new_callable=StringIO) as errors:
+            with self.assertRaisesRegex(OSError, "private disk"):
+                collector.main(config)
+        self.assertIn("private disk read failure", errors.getvalue())
+        self.assertIn("offline", errors.getvalue())
+        send.assert_called_once_with(config, {"collectionFailed": True, "diagnostic": {
+            "invocation": "b" * 32, "message": "Collect Proxmox host health OSError errno 5"}})
+
+    @patch("report.send")
+    @patch("report.spare_scan", return_value="failed")
+    @patch("report.updates", return_value=(1, 0))
+    @patch("report.read", side_effect=[[{"enabled": True, "type": "dir", "active": True, "used": 1, "total": 10}], [], []])
+    def test_failed_spare_scan_carries_the_service_context(self, read, updates, spare, send):
+        collector.main({})
+        sample = send.call_args.args[-1]
+        self.assertEqual(sample["storage"], 10)
+        self.assertIn("Storage expansion service failed", sample["diagnostic"]["message"])
+
     @patch("report.subprocess.check_output")
     def test_spare_scan(self, run):
         for status, expected in (("activating", "pending"), ("inactive", "ok"), ("failed", "failed"),
@@ -104,6 +129,20 @@ class Reports(unittest.TestCase):
         self.assertNotIn("lastBackup", data)
         with self.assertRaises(ValueError):
             summary([], [], [], (None, None))
+
+    @patch("report.subprocess.check_output")
+    @patch("report.read")
+    def test_guest_failure_preserves_exit_signal_and_truncation_without_trusting_guest_text(self, read, execute):
+        read.return_value = dict(name="backup", tags="homelab-platform;guest-backup")
+        execute.return_value = json.dumps({"exitcode": 124, "signal": 9, "out-truncated": True,
+                                           "err-truncated": True, "err-data": "private reason", "pid": "private"})
+        with patch("report.problems", []), patch("sys.stderr", new_callable=StringIO) as log:
+            self.assertIsNone(appliance("backup", 9102, {}))
+            summary = " ".join(collector.problems)
+            self.assertIn("private reason", log.getvalue())
+            self.assertNotIn("private", summary)
+            self.assertIn("stderr was truncated", summary)
+            self.assertIn("exitcode 124, signal 9, stdout truncated", summary)
 
     @patch("report.subprocess.check_output")
     @patch("report.read")

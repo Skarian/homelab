@@ -58,7 +58,8 @@ class Dashboard:
             conn.request("GET", "/")
             result = conn.getresponse()
             page = result.read(1048576)
-            require(result.status == 200 and b"<title>" in page and b"<script" in page, "Missing dashboard UI")
+            require(result.status == 200 and b"<title>" in page and b"<script" in page,
+                    f"Missing {self.product} dashboard UI (HTTP {result.status}, read {len(page)} bytes)")
         finally:
             conn.close()
 
@@ -70,10 +71,27 @@ class Dashboard:
         headers = {**self.headers, "Content-Type": "application/json"} if body is not None else self.headers
         conn.request(method, "/api2/json/" + path, body=body, headers=headers)
         res = conn.getresponse()
-        if res.status in (502, 503, 504) and method == "GET":
-            conn.close()
-            raise ConnectionError(f"{self.product} unavailable")
-        require(res.status == 200, f"{self.product} {method} {path} returned {res.status}")
+        if res.status != 200:
+            kind = ConnectionError if res.status in (502, 503, 504) and method == "GET" else ValueError
+            error = kind(f"{self.product} {method} {path.split('?')[0]} returned HTTP {res.status}")
+            try:
+                # Never dump a response with tickets, cookies or CSRF tokens.
+                text = res.read().decode(errors="replace")
+                try:
+                    body = json.loads(text)
+                    if isinstance(body, dict):
+                        text = json.dumps({k: body[k] for k in ("message", "errors", "error") if k in body})
+                    else:
+                        text = ""
+                except ValueError:
+                    # Plain-text errors are already readable.
+                    text = text.strip()
+                error.diagnostic = f"{res.reason}\n{text}"
+            except (OSError, http.client.HTTPException) as read_error:
+                raise error from read_error
+            finally:
+                conn.close()
+            raise error
         if path == "access/ticket":
             cookie = SimpleCookie()
             for key, value in res.getheaders():
@@ -159,13 +177,14 @@ def rotate(request):
     try:
         dashboard.admin(prior)
     except ValueError:
-        # A retry may find the replacement already active. Validate it below.
-        pass
+        # A retry may find the replacement already active. Keep the original
+        # failure in the exception chain if the new credential also fails.
+        Dashboard(role).admin(password)
     else:
         require(subprocess.check_output(["getent", "shadow", "root"], text=True).split(":")[1] == shadow,
                 "The console account changed during rotation")
         subprocess.run(["chpasswd"], input=f"root:{password}\n", text=True, check=True)
-    Dashboard(role).admin(password)
+        Dashboard(role).admin(password)
     return {"verified": role}
 
 
@@ -201,7 +220,14 @@ def management(request):
                for name in request["remotes"]):
             return {"updated": updated, "counts": {
                 name: len(inventory[name]["resources"]) for name in request["remotes"]}}
-    raise ValueError("Missing dashboard inventory")
+    failures = []
+    for name in request["remotes"]:
+        entry = inventory.get(name)
+        if not entry:
+            failures.append(f"{name} is absent from the remote list")
+        elif entry.get("error") or not entry.get("resources"):
+            failures.append(f"{name}  {entry.get('error') or 'No resources reported'}")
+    raise ValueError("Missing dashboard inventory after five checks\n" + "\n".join(failures))
 
 
 if __name__ == "__main__":

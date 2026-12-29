@@ -91,24 +91,24 @@ async function selectDomain(env: Environment, stage: Environment | undefined, lo
   return { domain, zone: undefined }
 }
 
-function checkCheckout(io: IO, previous: string) {
+async function checkCheckout(io: IO, previous: string) {
   check(readDomain(io.cwd) === previous &&
-    !io.run('git', ['--no-optional-locks', 'status', '--porcelain', '--', 'config/domain']),
+    !await io.run('git', ['--no-optional-locks', 'status', '--porcelain', '--', 'config/domain']),
     'Local config/domain has uncommitted changes. Keep or revert them before running setup again.')
 }
 
-export function saveDomain(io: IO, previous: string, domain: string) {
+export async function saveDomain(io: IO, previous: string, domain: string) {
   const path = join(io.cwd, 'config/domain')
   const temp = path + '.' + hex(12)
   writeFileSync(temp, domain + '\n', { flag: 'wx' })
   try {
-    checkCheckout(io, previous)
+    await checkCheckout(io, previous)
     renameSync(temp, path)
   } finally { rmSync(temp, { force: true }) }
 }
 
 async function inspect(io: IO, opts: Options) {
-  const repo = io.checkout()
+  const repo = await io.checkout()
   const previous = readDomain(io.cwd)
   const environments = opts.stage ? 'production and staging' : 'production'
   if (io.interactive) io.intro(introTitle(opts))
@@ -123,10 +123,10 @@ async function inspect(io: IO, opts: Options) {
   const pSpin = io.spin('Checking Cloudflare and GitHub...')
   let github: GitHub, env: Environment, stage: Environment | undefined
   try {
-    signIns.cf(io)
-    github = new GitHub(io, repo).inspect()
-    env = new Environment(github, 'production')
-    stage = opts.stage ? new Environment(github, 'staging') : undefined
+    await signIns.cf(io)
+    github = await new GitHub(io, repo).inspect()
+    env = await new Environment(github, 'production').load()
+    stage = opts.stage ? await new Environment(github, 'staging').load() : undefined
     pSpin.done(`GitHub ready (${github.repo})`)
   } catch (err) {
     pSpin.fail('Cloud account check stopped')
@@ -136,9 +136,9 @@ async function inspect(io: IO, opts: Options) {
   const cfSpin = io.spin(`Checking Cloudflare (${domain}) and Tailscale...`)
   let cf: Cloudflare, tenant: Tailnet
   try {
-    cf = new Cloudflare(domain, env)
+    cf = await Cloudflare.inspect(domain, env)
     check(!zone || zone === cf.zone, 'The Cloudflare zone changed. Run homelab credentials status again.')
-    tenant = new Tailnet(io, env)
+    tenant = await Tailnet.inspect(io, env)
     cfSpin.done(`Cloudflare (${domain}) and Tailscale (${tenant.suffix}) ready`)
   } catch (err) {
     cfSpin.fail('Cloudflare or Tailscale check stopped')
@@ -148,7 +148,7 @@ async function inspect(io: IO, opts: Options) {
   const sync = previous.replace(/\r?\n$/, '') !== domain
   if (sync) {
     check(!opts.rotating, 'Run homelab init to update config/domain before rotating credentials.')
-    checkCheckout(io, previous)
+    await checkCheckout(io, previous)
   }
   const name = dedicated(env.get('OP_VAULT') || domain)
   const configuredStage = stage?.get('STAGING_VAULT')
@@ -167,15 +167,15 @@ async function inspect(io: IO, opts: Options) {
   ].join('\n'), opts.vaults, opts.retry + ' --allow-providers', `Inspect 1Password for ${domain}?`, `Find saved credentials for ${domain} (read-only)`)
 
   const vSpin = io.spin('Waiting for 1Password unlock...')
-  let list: Data[]
+  let list: Data[], account: string | undefined
   try {
     if (!env.secrets.OP_SERVICE_ACCOUNT_TOKEN) {
-      const account = signIns.op(io).email
+      account = (await signIns.op(io)).email
       vSpin.update('Reading 1Password vaults...')
-      io.log('1Password  ' + (email.test(account) ? account : 'Check your selected op account'))
     }
-    list = op(io, ['vault', 'list'])
+    list = await op(io, ['vault', 'list'])
     vSpin.done('1Password vaults loaded')
+    if (account) io.log('1Password  ' + (email.test(account) ? account : 'Check your selected op account'))
   } catch (err) {
     vSpin.fail('1Password check stopped')
     throw err
@@ -186,8 +186,8 @@ async function inspect(io: IO, opts: Options) {
     check(matches.length === 1, 'A configured vault is inaccessible. Restore access in 1Password before continuing.')
     return matches[0].name
   }
-  const recovery = new Vault(io, recoveryId ? byId(recoveryId) : domain + '-recovery', list, [])
-  // Vault construction with managed titles reads items immediately. Resolve
+  const recovery = await Vault.open(io, recoveryId ? byId(recoveryId) : domain + '-recovery', list, [])
+  // Opening a vault with managed titles reads items immediately. Resolve
   // recovery first so even a mistaken binding cannot enumerate its contents.
   const separate = (candidate: string, other: string) =>
     check(candidate.toLowerCase() !== other.toLowerCase(), 'Use distinct vaults for lab, recovery and staging.')
@@ -195,7 +195,7 @@ async function inspect(io: IO, opts: Options) {
   if (configuredStage) separate(name, configuredStage)
   for (const selected of [name, recovery.name])
     check(![legacyStage, domain + '-staging'].includes(selected.toLowerCase()), 'The staging vault cannot be used for production.')
-  const vault = new Vault(io, name, list, [...Object.keys(production), metadata])
+  const vault = await io.working('Reading saved lab credentials...', () => Vault.open(io, name, list, [...Object.keys(production), metadata]))
   const journal = new Journal(vault, github.repo, domain)
   const binding = journal.state.binding ?? {}
   check(!binding.staging || (vault.id !== binding.staging && recovery.id !== binding.staging),
@@ -209,7 +209,7 @@ async function inspect(io: IO, opts: Options) {
     separate(selected, name)
     const reason = 'The configured staging vault is inaccessible. Restore access in 1Password.'
     check(!pinned || selected === pinned, reason)
-    test = new Vault(io, selected, list, [...Object.keys(trial), metadata])
+    test = await io.working('Reading staging credentials...', () => Vault.open(io, selected, list, [...Object.keys(trial), metadata]))
     check(!existing || test.id, reason)
   }
   const vaults = test ? [vault, recovery, test] : [vault, recovery]
@@ -452,15 +452,26 @@ function plan(lab: Setup, available: typeof executable) {
 
 async function checkEnrollment(lab: Setup) {
   const reason = 'Check the deployed enrollment Worker and finish pending enrollments before rotating credentials.'
-  const current = lab.github.api('contents/hosts.json?ref=main')
-  check(current.encoding === 'base64' && current.type === 'file', reason)
+  const current = await lab.github.api('contents/hosts.json?ref=main')
+  check(current?.encoding === 'base64' && current.type === 'file' && typeof current.content === 'string',
+    'GitHub did not return hosts.json on main as a base64 file. ' + reason)
   const desired = decode(Buffer.from(current.content, 'base64').toString('utf8'), reason)
   const { hosts } = await lab.io.request('enroll.' + lab.domain, '/hosts',
     { bearer: lab.vault.get('deploy-token', 'password'), reason })
-  check(desired && typeof desired === 'object' && !Array.isArray(desired) && hosts && !Array.isArray(hosts) &&
-    Object.entries(desired as Record<string, Data>).every(([name, config]) =>
-      hosts[name]?.name === name && hosts[name].address && hosts[name].state === 'verified' &&
-      hosts[name].generation === config.generation), reason)
+  check(desired && typeof desired === 'object' && !Array.isArray(desired), 'Expected an object in hosts.json on main. ' + reason)
+  check(hosts && typeof hosts === 'object' && !Array.isArray(hosts), 'The Worker returned no host inventory. ' + reason)
+  const problems = []
+  for (const [name, config] of Object.entries(desired as Record<string, Data>)) {
+    const host = hosts[name]
+    if (!host) { problems.push(name + ' has no enrollment record.'); continue }
+    if (host.name !== name) problems.push(name + ' has a different registered name.')
+    if (!host.address) problems.push(name + ' has no tailnet address.')
+    if (host.state !== 'verified') problems.push(name + ' is ' +
+      (['joined', 'registered', 'answered'].includes(host.state) ? host.state : 'unverified') + '.')
+    if (!Number.isSafeInteger(config?.generation) || host.generation !== config.generation)
+      problems.push(name + ' has a different or missing install generation.')
+  }
+  check(!problems.length, reason + '\n' + problems.join('\n'))
 }
 
 async function validate(lab: Setup, gaps: string[]) {
@@ -482,8 +493,8 @@ async function validate(lab: Setup, gaps: string[]) {
   // Collect only local validation errors from the already approved batch.
   // Never continue on to a provider after an access failure or invalid binding.
   const problems = new Set<string>()
-  const inspectValue = (validate: () => void, context = '') => {
-    try { validate() }
+  const inspectValue = async (validate: () => unknown, context = '') => {
+    try { await validate() }
     catch (error) {
       if (!(error instanceof Stop) || error.code !== 'failed') throw error
       problems.add(context + error.message)
@@ -495,16 +506,16 @@ async function validate(lab: Setup, gaps: string[]) {
     const address = vault.get(title, label)
     if (address && !email.test(address)) problems.add('Check the email address in ' + title + '/' + label + ' in 1Password.')
   }
-  for (const [slot, [title, keys]] of Object.entries(cfSlots)) inspectValue(() => {
+  for (const [slot, [title, keys]] of Object.entries(cfSlots)) await inspectValue(() => {
     const { existing } = savedCredential(vault, slot, title, keys)
     if (groups.has('cloudflare') || !existing[0]) cf.policies(slot)
   })
   const key = vault.get('recovery', 'public-key'), seed = vault.get('installer', 'otp')
-  if (key) inspectValue(() => verifyKey(io, key), 'Check recovery/public-key. ')
+  if (key) await inspectValue(() => verifyKey(io, key), 'Check recovery/public-key. ')
   if (seed && !otp.test(seed)) problems.add('Check the existing installer OTP in 1Password (installer/otp).')
   if (env.get('ACME_TERMS') && !terms.test(env.get('ACME_TERMS'))) problems.add('Check the accepted Let’s Encrypt agreement.')
   const clients: [string, string][] = []
-  for (const [slot, [title]] of Object.entries(tsSlots)) inspectValue(() => {
+  for (const [slot, [title]] of Object.entries(tsSlots)) await inspectValue(() => {
     const { existing: [client, secret] } = savedCredential(vault, slot, title, clientFields)
     if (client && !groups.has('tailscale')) clients.push([client, secret])
   })
@@ -513,12 +524,14 @@ async function validate(lab: Setup, gaps: string[]) {
     effect: 'Nothing was changed. Retrying checks accounts and 1Password again.',
     retry: 'homelab credentials status' + (lab.stage ? ' --staging' : ''),
   })
-  if (groups.size || active) check(cf.published() === active,
+  if (groups.size || active) check(await cf.published() === active,
     'Production status and the published enrollment Worker disagree. Reconcile them before rotating.')
   if (active && fleet && !journal.state.rotation) await checkEnrollment(lab)
-  for (const [client, secret] of clients) await verifyClient(io, client, secret)
-  github.checkWorkflow('deploy')
-  github.checkWorkflow('credentials')
+  await io.stage('Checking saved Tailscale clients and GitHub workflows...', async () => {
+    for (const [client, secret] of clients) await verifyClient(io, client, secret)
+    await github.checkWorkflow('deploy')
+    await github.checkWorkflow('credentials')
+  })
 }
 
 async function reconcile(lab: Setup) {
@@ -528,20 +541,22 @@ async function reconcile(lab: Setup) {
   const afterWritesHint = init
     ? `Stopped. Earlier changes are saved in 1Password. Run homelab init${stageFlag} to resume.`
     : `Stopped. Earlier rotation changes are saved. Run homelab credentials status${stageFlag} for the resume command.`
-  const rotation = init ? undefined : journal.begin([...groups].sort(), !!stage)
+  const rotation = init ? undefined : await journal.begin([...groups].sort(), !!stage)
   if (rotation) io.cancelHint = afterWritesHint
   if (init) {
     const saveOwner = await collectOwner(vault, tenant, env)
-    if (sync) checkCheckout(io, previous)
+    if (sync) await checkCheckout(io, previous)
     io.cancelHint = afterWritesHint
-    github.pinDomain(domain)
-    if (sync) saveDomain(io, previous, domain)
-    for (const v of vaults) v.create()
-    Object.assign(journal.state.binding ??= {}, lab.identity())
-    journal.save()
-    env.prepare()
-    stage?.prepare()
-    saveOwner()
+    await io.stage('Saving base settings in 1Password and GitHub...', async () => {
+      await github.pinDomain(domain)
+      if (sync) await saveDomain(io, previous, domain)
+      for (const v of vaults) await v.create()
+      Object.assign(journal.state.binding ??= {}, lab.identity())
+      await journal.save()
+      await env.prepare()
+      await stage?.prepare()
+      await saveOwner()
+    })
     io.success('Saved base settings, vaults and GitHub environments')
   }
   if (init || groups.has('access') || groups.has('github')) await generate(journal, github, rotation)
@@ -564,16 +579,18 @@ async function reconcile(lab: Setup) {
   }
   if (init || groups.has('vault')) {
     if (stage && test) {
-      if (init) stage.setVariable('STAGING_VAULT', test.name)
+      if (init) await stage.setVariable('STAGING_VAULT', test.name)
       await stage.linkVault(journal, test, undefined, !init)
     }
-    if (init) env.setVariable('OP_VAULT', vault.name)
+    if (init) await env.setVariable('OP_VAULT', vault.name)
     await env.linkVault(journal, vault, recovery, !init)
-    if (init) env.setVariable('RECOVERY_VAULT_ID', recovery.id!)
+    if (init) await env.setVariable('RECOVERY_VAULT_ID', recovery.id!)
     io.success('1Password service accounts linked to GitHub')
   }
-  check(!missing(vault, production).length && (!test || !missing(test, trial).length),
-    'Some required entries are still missing. Run homelab credentials status' + stageFlag + ' to see what remains.')
+  const absent = [...missing(vault, production).map(path => 'production/' + path),
+    ...(test ? missing(test, trial).map(path => 'staging/' + path) : [])]
+  check(!absent.length, 'Missing required entries after setup\n' + absent.join('\n') +
+    '\nRun homelab credentials status' + stageFlag + ' to review remaining changes.')
   if (init || fleet) await verifyBinding(journal, env, vault, production, recovery)
   if (stage && test) await verifyBinding(journal, stage, test, trial)
   if (rotation && lab.active && fleet) {
@@ -588,13 +605,14 @@ async function reconcile(lab: Setup) {
       'Retire old GitHub token')
     await io.confirm('Have you revoked the old GitHub dispatch token?', { active: 'Yes, revoked', inactive: 'Not yet' })
     rotation.pat = true
-    journal.save()
+    await journal.save()
   }
   await accounts(journal, lab.targets.map(([env]) => env))
   if (rotation) {
-    try { journal.finish() }
+    try { await journal.finish() }
     catch (error) {
       if (!(error instanceof Stop)) throw error
+      io.diagnostics.capture('Confirm the final rotation receipt', error)
       throw new Stop('Could not confirm the final rotation record in 1Password. Do not start a new rotation.', 'unconfirmed', 1, {
         resolution: 'Check 1Password access and run the resume command below.',
         effect: 'If the final record already saved, resuming makes no extra changes.',
@@ -611,7 +629,7 @@ export async function credentials(io: IO, opts: Options, available = executable)
       effect: 'A preview asks for cloud account and lab vault access separately and makes no changes.',
       retry: opts.retry + ' --dry-run' + (io.json ? ' --json' : ' --no-input'),
     })
-  requireTools(io, available, opts.preview)
+  await io.working('Checking local setup tools...', () => requireTools(io, available, opts.preview))
   const lab = await inspect(io, opts)
   if (opts.resume && !lab.journal.state.rotation)
     return { data: { repo: lab.github.repo, domain: lab.domain, rotated: [], alreadyFinished: true },
@@ -628,7 +646,7 @@ export async function credentials(io: IO, opts: Options, available = executable)
     return { ...result, text: result.text + suffix }
   }
   io.log(result.text)
-  requireTools(io, available, false, result.data.prerequisites)
+  await io.working('Checking required tools...', () => requireTools(io, available, false, result.data.prerequisites))
   if (lab.groups.size) {
     const action = lab.journal.state.rotation ? 'Resume this rotation' : 'Start this rotation'
     await io.confirm(action + ' and retire old managed tokens after verification?', {

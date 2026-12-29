@@ -16,15 +16,15 @@ const opReads = [['user', 'get', '--me'], ['item', 'list', '--include-archive', 
 const opWrites = [['vault', 'create', '--description'], ['item', 'create', '--reveal', '--vault'],
   ['item', 'edit', '--reveal', '--vault'], ['service-account', 'create', '--raw', '--vault']]
 
-function probe(io: IO, tool: string, args: string[]) {
+async function probe(io: IO, tool: string, args: string[]) {
   try {
-    return io.run(tool, args, { timeout: 5, env: { OP_BIOMETRIC_UNLOCK_ENABLED: 'false', OP_CACHE: 'false' } })
-  } catch { return '' }
+    return await io.run(tool, args, { timeout: 5, env: { OP_BIOMETRIC_UNLOCK_ENABLED: 'false', OP_CACHE: 'false' } })
+  } catch (error) { io.diagnostics.capture('Check ' + tool + ' compatibility', error); return '' }
 }
 
-function compatibility(io: IO, preview: boolean) {
+async function compatibility(io: IO, preview: boolean) {
   for (const [kind, action, ...flags] of preview ? opReads : [...opReads, ...opWrites]) {
-    const help = probe(io, 'op', [kind, action, '--help'])
+    const help = await probe(io, 'op', [kind, action, '--help'])
     const missing = flags.filter(flag => !new RegExp('(?:^|\\s)' + flag + '(?:\\s|=|$)').test(help))
     if (missing.length) return {
       message: `Cannot confirm op ${kind} ${action} supports ${missing.join(' and ')}.`,
@@ -56,13 +56,13 @@ function missingTool(tool: string, status: string) {
   }
 }
 
-export function requireTools(io: IO, available: typeof executable, preview: boolean, tools = required) {
+export async function requireTools(io: IO, available: typeof executable, preview: boolean, tools = required) {
   const missing = []
   for (const tool of tools) {
     const status = toolStatus(tool, available)
     if (status !== 'found') missing.push(missingTool(tool, status))
     else if (tool === 'op') {
-      const issue = compatibility(io, preview)
+      const issue = await compatibility(io, preview)
       if (issue) missing.push(issue)
     }
   }
@@ -100,28 +100,33 @@ function formatToolStatus(status: string) {
 
 export async function doctor(io: IO, args: Data, available = executable): Promise<Result> {
   const diagnostics: (Guidance & { message: string })[] = []
-  const tools = [...required, ...Object.keys(optional)].map(tool => {
-    const lookup = toolStatus(tool, available)
-    const found = lookup === 'found'
-    const needed = required.includes(tool)
-    const version = found && versions[tool] ? probe(io, tool, versions[tool]).split('\n')[0]
-      .match(/\b[vV]?(\d+\.\d+(?:\.\d+)?(?:-[\w.-]+)?)/)?.[1] : undefined
-    const issue = found && tool === 'op' ? compatibility(io, false) :
-      !found && needed ? missingTool(tool, lookup) : undefined
-    if (issue) diagnostics.push(issue)
-    let status: string = lookup
-    if (!found && !needed) status = lookup === 'missing' ? 'optional, absent' : 'optional, inaccessible'
-    if (found && tool === 'op') status = issue ? 'check flags' : 'setup flags found'
-    return { tool, purpose: optional[tool] ?? 'setup', required: needed, available: found, version, status }
+  const tools = await io.working('Checking local command-line tools...', async () => {
+    const tools = []
+    for (const tool of [...required, ...Object.keys(optional)]) {
+      const lookup = toolStatus(tool, available)
+      const found = lookup === 'found'
+      const needed = required.includes(tool)
+      const version = found && versions[tool] ? (await probe(io, tool, versions[tool])).split('\n')[0]
+        .match(/\b[vV]?(\d+\.\d+(?:\.\d+)?(?:-[\w.-]+)?)/)?.[1] : undefined
+      const issue = found && tool === 'op' ? await compatibility(io, false) :
+        !found && needed ? missingTool(tool, lookup) : undefined
+      if (issue) diagnostics.push(issue)
+      let status: string = lookup
+      if (!found && !needed) status = lookup === 'missing' ? 'optional, absent' : 'optional, inaccessible'
+      if (found && tool === 'op') status = issue ? 'check flags' : 'setup flags found'
+      tools.push({ tool, purpose: optional[tool] ?? 'setup', required: needed, available: found, version, status })
+    }
+    return tools
   })
   let repo, domain
   if (!args['tools-only']) {
     try {
-      repo = io.checkout()
+      repo = await io.checkout()
       const local = readDomain(io.cwd).trim()
       if (!domainPattern.test(local)) throw new Stop('Invalid config/domain.')
       domain = local
-    } catch {
+    } catch (error) {
+      io.diagnostics.capture('Check the lab checkout', error)
       diagnostics.push({
         message: 'Could not verify a lab Git repository with a valid config/domain.',
         resolution: 'Open your lab repository with a GitHub origin and one domain name in config/domain.',
@@ -138,7 +143,7 @@ export async function doctor(io: IO, args: Data, available = executable): Promis
     for (const [tool, identity] of Object.entries(signIns)) {
       const spin = io.spin(tool === 'op' ? 'Waiting for 1Password unlock...' : `Checking ${services[tool]}...`)
       try {
-        identity(io)
+        await identity(io)
         providers.push({ tool, ok: true })
         spin.done(`${services[tool]} signed in`)
       } catch (err) {

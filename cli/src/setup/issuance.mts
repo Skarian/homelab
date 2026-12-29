@@ -42,12 +42,13 @@ export async function issue(journal: Journal, provider: Issuer, slots: Slot[], r
     state.issuing = reserved
     pending.push([slot, title, keys])
   }
-  journal.save()
+  await journal.save()
   for (const [slot, title, keys] of pending) {
-    await issueOne(vault, provider, slot, title, keys, reserved[slot], operation)
+    await vault.io.working('Setting up the ' + slot + ' credential...', () =>
+      issueOne(vault, provider, slot, title, keys, reserved[slot], operation))
     delete reserved[slot]
   }
-  journal.save()
+  await journal.save()
 }
 
 async function issueOne(vault: Vault, provider: Issuer, slot: string, title: string, keys: string[], name: string, operation: string | null) {
@@ -59,18 +60,20 @@ async function issueOne(vault: Vault, provider: Issuer, slot: string, title: str
     await vault.io.confirm(`Unused ${slot} token ${name} was created earlier without saving its value. Revoke that unused token and try again?`, {
       active: 'Yes, revoke and retry', inactive: 'No, cancel',
     })
-    vault.load()
+    await vault.load()
     check(vault.get(title, receipt) === raw && stable(keys.map(key => vault.get(title, key))) === stable(existing) &&
       await provider.lookup(name) === orphan, 'Reservation changed. Rerun setup to reload the vault.')
     await provider.retire(orphan)
     check(!await provider.lookup(name), 'Provider did not confirm removing the unused token.')
   }
   const issued = await provider.issue(slot, name)
-  check(stable(Object.keys(issued.values).sort()) === stable([...keys].sort()) &&
-    Object.values(issued.values).every(Boolean), 'Provider returned an incomplete credential.')
+  const absent = keys.filter(key => !issued.values[key])
+  check(stable(Object.keys(issued.values).sort()) === stable([...keys].sort()) && !absent.length,
+    'Provider returned an incomplete credential for ' + slot + '. ' +
+      (absent.length ? 'Missing ' + absent.join(', ') : 'Unexpected credential fields.'))
   const record: Data = { name, id: issued.id, operation }
   if (operation && existing.every(Boolean)) record.prior = prior ? { id: prior.id, name: prior.name } : { legacy: true }
-  vault.put(title, { ...issued.values, [receipt]: stable(record, true) })
+  await vault.put(title, { ...issued.values, [receipt]: stable(record, true) })
 }
 
 export async function retire(journal: Journal, provider: Issuer, slot: string, title: string) {
@@ -100,5 +103,5 @@ export async function retire(journal: Journal, provider: Issuer, slot: string, t
     }
   }
   retired.push(slot)
-  journal.save()
+  await journal.save()
 }

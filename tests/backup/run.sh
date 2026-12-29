@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "%s line %s exit %s pipeline [%s]\n" "${BASH_SOURCE[0]##*/}" "$LINENO" "$?" "${PIPESTATUS[*]}" >&2' ERR
 cd "$(dirname "$0")"
 image=homelab-pbs-trial:4.2.16
 network=none
@@ -7,7 +8,8 @@ prefix=
 config=
 mode=${1:-local}
 if [[ $mode == drive || $mode == clean || $mode == retry ]]; then
-  [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REF == refs/heads/main && -n ${RCLONE_DRIVE_CONFIG:-} ]]
+  [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REF == refs/heads/main && -n ${RCLONE_DRIVE_CONFIG:-} ]] ||
+    { echo 'Drive rehearsal requires manual dispatch on main and RCLONE_DRIVE_CONFIG' >&2; exit 1; }
   network=bridge
   config=$RCLONE_DRIVE_CONFIG
   base=homelab-pbs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
@@ -58,13 +60,23 @@ phase() {
     --tmpfs /srv/cache:size=256m "$image" "$1" "$prefix" "${2:-}"
 }
 cleanup() {
-  local status=$?
-  if [[ $tunnel ]]; then ssh -F "$HOMELAB_SSH_CONFIG" -S "$tunnel" -O exit pve1 || true; fi
+  local status=$? cleanup_status=0
+  if [[ $tunnel ]]; then
+    ssh -F "$HOMELAB_SSH_CONFIG" -S "$tunnel" -O exit pve1 ||
+      { cleanup_status=$?; echo "Closing the PBS tunnel failed (exit $cleanup_status)" >&2; }
+  fi
   # docker stop can return while the background docker run --rm still
   # holds the fixture volume. Reap it before releasing that volume.
-  if [[ $server ]] && docker stop "$server" >/dev/null; then wait "$pid" || true; fi
-  if ! docker volume rm "$volume" >/dev/null && (( status == 0 )); then status=1; fi
-  exit "$status"
+  if [[ $server ]]; then
+    if docker stop "$server" >/dev/null; then
+      wait "$pid" || echo "Background PBS process exited $? during cleanup" >&2
+    else
+      cleanup_status=$?
+      echo "Stopping the PBS container failed (exit $cleanup_status)" >&2
+    fi
+  fi
+  docker volume rm "$volume" >/dev/null || { cleanup_status=$?; echo "Removing the fixture volume failed (exit $cleanup_status)" >&2; }
+  exit "$((status ? status : cleanup_status))"
 }
 trap cleanup EXIT
 if [[ $mode == clean ]]; then

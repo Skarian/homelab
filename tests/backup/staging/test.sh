@@ -53,12 +53,15 @@ curl() {
 export -f rclone curl
 bash /test/staging/storage.sh
 if SCOPE=drive bash /test/staging/storage.sh; then exit 1; fi
-if GRANT=drive bash /test/staging/storage.sh; then exit 1; fi
+if GRANT=drive bash /test/staging/storage.sh 2>/tmp/grant-error; then exit 1; fi
+grep -Fq 'Google did not grant exactly drive.file' /tmp/grant-error
+if grep -Fq 'test-value' /tmp/grant-error; then exit 1; fi
 if ISSUED_TO=another.apps.googleusercontent.com bash /test/staging/storage.sh; then exit 1; fi
 if STAGING_DRIVE_CLIENT_ID=another.apps.googleusercontent.com bash /test/staging/storage.sh; then exit 1; fi
 if STAGING_ACCOUNT=another-user bash /test/staging/storage.sh; then exit 1; fi
 for code in 200 401 403 429 500; do
-  if DENIED_STATUS=$code bash /test/staging/storage.sh 2>/dev/null; then exit 1; fi
+  if DENIED_STATUS=$code bash /test/staging/storage.sh 2>/tmp/isolation-error; then exit 1; fi
+  grep -Fq "HTTP $code, expected 404" /tmp/isolation-error
 done
 
 # Recovery cleanup can run on a fresh runner with only GitHub's run ID.
@@ -115,8 +118,10 @@ sudo() {
 export -f date sleep free getent git docker sudo
 session() { bash /test/staging/session.sh homelab-pbs-recover-0123456789abcdef; }
 echo 1000 > /tmp/time
-if BIND=0.0.0.0 session; then exit 1; fi
-if TAG=tag:ci session; then exit 1; fi
+if BIND=0.0.0.0 session 2>/tmp/bind-error; then exit 1; fi
+grep -Fq 'PBS must listen only on runner loopback' /tmp/bind-error
+if TAG=tag:ci session 2>/tmp/tag-error; then exit 1; fi
+grep -Fq 'only tag:backup-staging' /tmp/tag-error
 if LOGIN=denied session; then exit 1; fi
 if STAGING_DEADLINE=1059 session; then exit 1; fi
 test ! -e /tmp/access

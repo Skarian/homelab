@@ -11,6 +11,16 @@ import backup
 
 
 class Coverage(unittest.TestCase):
+    def test_cleanup_and_timeout_keep_both_causes_but_never_argv_or_stdout(self):
+        cause = subprocess.TimeoutExpired(["vzdump", "private-arg"], 60, b"private-out", b"bridge offline")
+        try:
+            raise RuntimeError("Failed cleanup") from cause
+        except RuntimeError as exc:
+            message = backup.failure(exc)
+        self.assertIn("Failed cleanup", message)
+        self.assertIn("vzdump timed out after 60s\nbridge offline", message)
+        self.assertNotIn("private", message)
+
     def test_missing_volume_boot_state_and_plaintext(self):
         config = {"scsi0": "homelab:vm-100-disk-0,size=24G", "ide2": "local:cloudinit,media=cdrom",
                   "efidisk0": "local:vm-100-disk-1", "tpmstate0": "local:vm-100-disk-2"}
@@ -74,12 +84,19 @@ class Coverage(unittest.TestCase):
         config = {"storage": "store", "namespace": "first", "recovery_fingerprint": "key", "report": {"url": "test"}}
         workloads.return_value = {100, 101}
         point = "vm/101/2026-12-23T02:32:41Z"
-        run.side_effect = [subprocess.CalledProcessError(1, "vzdump"), point]
+        run.side_effect = [subprocess.CalledProcessError(1, ["vzdump", "hidden-argv"], output=b"hidden-output",
+                                                         stderr=b"upload failed\nDrive quota exhausted"), point]
         with self.assertRaises(RuntimeError), patch("sys.stderr", new_callable=StringIO) as errors:
             backup.main(config)
         self.assertIn("VM 100 backup failed", errors.getvalue())
         self.assertEqual([c.args[-1] for c in run.call_args_list], [100, 101])
-        report.assert_called_once_with(config["report"], json.dumps({"result": "failed", "points": [point]}))
+        report.assert_called_once()
+        payload = json.loads(report.call_args.args[1])
+        self.assertEqual(payload["result"], "failed")
+        self.assertEqual(payload["points"], [point])
+        self.assertIn("VM 100 backup failed", payload["diagnostic"]["message"])
+        self.assertIn("upload failed\nDrive quota exhausted", payload["diagnostic"]["message"])
+        self.assertNotIn("hidden-", str(payload) + errors.getvalue())
         run.side_effect = None
         run.return_value = point
         workloads.side_effect = [{100, 101}, {101}]

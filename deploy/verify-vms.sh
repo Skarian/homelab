@@ -43,10 +43,12 @@ fi
 remote pvesh get "/nodes/$node/qemu" --full 1 --output-format json |
   jq -r --slurpfile expected "$work/expected-vms.json" '
     . as $live | $expected[0][] as $vm |
-    [$live[] | select(.vmid == $vm.id and .template != 1 and
-      (($vm.name // "") == "" or .name == $vm.name) and
-      .status == $vm.power and .qmpstatus == $vm.power)] |
-    if length != 1 then error("VM \($vm.id) did not match its planned identity or power")
+    [$live[] | select(.vmid == $vm.id)] |
+    if length != 1 then error("VM \($vm.id) expected one live entry, got \(length)")
+    elif .[0].template == 1 then error("VM \($vm.id) is a template")
+    elif ($vm.name // "") != "" and .[0].name != $vm.name then error("VM \($vm.id) name differs from plan")
+    elif .[0].status != $vm.power or .[0].qmpstatus != $vm.power then
+      error("VM \($vm.id) expected \($vm.power), got status \(.[0].status) and QMP \(.[0].qmpstatus)")
     elif $vm.power == "running" and $vm.agent then $vm.id else empty end' > "$work/agents"
 
 while read -r id; do

@@ -8,6 +8,8 @@ import re
 import sys
 from urllib.parse import urlencode
 
+from diagnostics import http_error, provider_message, report
+
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 MARKER = "homelab-tunnel-"
@@ -57,9 +59,14 @@ def request(path, method="GET", body=None):
         # A create whose response was lost may have no configuration yet.
         if reply.status == 404 and method == "GET" and path.endswith("/configurations"):
             return {"result": {}}
-        require(reply.status // 100 == 2, f"Cloudflare {method} returned HTTP {reply.status}")
+        if reply.status // 100 != 2:
+            resource = "DNS records" if "dns_records" in path else "tunnel" if "cfd_tunnel" in path else "account"
+            raise http_error(f"Cloudflare {method} {resource}", reply)
         response = json.load(reply)
-        require(response["success"] is True, "Cloudflare operation failed")
+        if response["success"] is not True:
+            failure = RuntimeError("Cloudflare operation failed")
+            failure.diagnostic = provider_message(response)
+            raise failure
         return response
     finally:
         conn.close()
@@ -228,7 +235,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except ValueError as exc:
-        sys.exit(str(exc))
-    except (KeyError, TypeError, OSError, http.client.HTTPException, AttributeError):
-        sys.exit("Cannot verify the Cloudflare account, tunnel or zone. Check the scoped token and ID pins.")
+    except Exception as exc:
+        reason = str(exc) if type(exc) is ValueError else "Check the scoped token and ID pins."
+        sys.exit(report("Reconcile Cloudflare tunnels", exc, reason))

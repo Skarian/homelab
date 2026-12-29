@@ -70,7 +70,7 @@ docker run --rm --platform linux/amd64 --cap-add SYS_ADMIN --mount type=volume,d
     test -s "$bundle"
     if [ "$FIXTURE" = 1 ] && [ -f /src/test-ca.pem ]; then cat /src/test-ca.pem >> "$bundle"; fi
     mksquashfs /tmp/installer /tmp/pve-installer.squashfs -noappend -no-progress -comp zstd
-    uuid=$(xorriso -indev "/in/$ISO" -report_system_area cmd 2>/dev/null | sed -n "s/^-volume_date uuid //p" | tr -d "\047")
+    uuid=$(xorriso -indev "/in/$ISO" -report_system_area cmd | sed -n "s/^-volume_date uuid //p" | tr -d "\047")
     # Keep the original BIOS and EFI El Torito images. For USB boot give
     # GPT an independent copy of the stock ESP, outside the ISO file tree.
     # Omit the legacy Apple HFS+ partition that overlaps the rebuilt GPT.

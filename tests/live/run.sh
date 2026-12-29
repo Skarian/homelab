@@ -6,8 +6,11 @@ cleanup_trial() {
   if (( status != 0 )) && [[ -n ${LIVE_TEST:-} ]]; then
     log_event "Check the marked Drive cleanup and testing/$TEST_HOST/terraform.tfstate if the trial failed"
   fi
+  if [[ ${trial_published:-} == true ]]; then
+    save_trial_errors || log_event 'Failed to archive trial Worker errors before cleanup'
+  fi
   if [[ -n ${vm_pid:-} ]]; then
-    kill "$vm_pid" 2>/dev/null || true
+    kill "$vm_pid" || log_event "QEMU shutdown request failed (exit $?)"
     wait "$vm_pid" || progress "QEMU exited $? (shutdown requested during cleanup)"
   fi
   if [[ -f $work/test-exports ]]; then
@@ -77,6 +80,7 @@ trial_login() {
 RECOVERY_HASHES=$work/logins.json
 trial_login 1
 publish_enrollment
+trial_published=true
 boot_test_host 1
 progress "Backing up the enrolled VM through a disposable PBS gateway"
 printf '%s' "$DEPLOY_TOKEN:vm-backup:$TEST_HOST:1" | sha256sum |

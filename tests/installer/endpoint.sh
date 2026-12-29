@@ -32,3 +32,40 @@ test "$url" = https://enroll.lab.test
 if bash installer/build-iso.sh media.iso https://enroll.lab.test/answer 2>/dev/null; then exit 1; fi
 if bash installer/build-iso.sh media.iso --fixture 2>/dev/null; then exit 1; fi
 echo 'PASS: local confirmation and domain checks'
+
+# Exercise only the console request helper, with a local curl replacement.
+client=$(mktemp -d)
+trap 'rm -f "$client/curl" "$client/request" "$client/out" "$client/body" "$client/body.err"; rmdir "$client"' EXIT
+sed -n '/^request() {/,/^}/p' installer/src/authorize.sh > "$client/request"
+. "$client/request"
+reply=$client/body
+interfaces='{}'
+report() { printf '%s\n' "$1" >> "$client/out"; }
+json() { jq "$@"; }
+cat > "$client/curl" <<'STUB'
+#!/bin/sh
+set -eu
+grep -q 'Authorization: Bearer secret-code'
+while [ "$1" != -o ]; do shift; done
+printf '%s' 'private-grant' > "$2"
+if [ "$fixture" = tls ]; then echo 'certificate chain failed' >&2; exit 60; fi
+printf '%s' "$fixture"
+STUB
+chmod +x "$client/curl"
+export fixture
+fixture='200 '
+request answer secret-code
+test "$status" = 200 && test ! -f "$client/out"
+fixture='424 10a6d12c-9a0b-4abc-9876-123456789abc'
+request authorize secret-code
+test "$status" = 424
+grep -Fxq 'authorize returned HTTP 424 (reference 10a6d12c-9a0b-4abc-9876-123456789abc)' "$client/out"
+fixture='502 unsafe-reference'
+request answer secret-code
+fixture=tls
+request ready secret-code
+request ready secret-code
+test "$status" = 000
+test "$(grep -c 'curl exit 60.*certificate chain failed' "$client/out")" = 1
+if grep -Eq 'secret-code|private-grant|unsafe-reference' "$client/out"; then exit 1; fi
+echo 'PASS: transport failure, status and private reference reach the installer console'

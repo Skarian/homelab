@@ -3,6 +3,7 @@ import { TOTP } from 'otpauth'
 import firstBoot from './first-boot.sh'
 import { alerts, checkDispatch, event, inventory, overdue, report, tick } from './health.js'
 import { history, recordBackup, restore, retire, writer } from './history.js'
+import { clean, diagnostics, failureResponse, InvalidBody, providerFailure, record as diagnose, rejected, requestObject } from './diagnostics.js'
 
 const text = (body, status = 200) => new Response(body, { status })
 const maxAttempts = 5
@@ -12,7 +13,7 @@ const sha256 = async value => [...new Uint8Array(await crypto.subtle.digest('SHA
   .map(byte => byte.toString(16).padStart(2, '0')).join('')
 const secret = () => [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('')
 const str = JSON.stringify
-const localOnly = key => key === 'monitor' || key === 'history' || key.startsWith('power:')
+const localOnly = key => key === 'monitor' || key === 'history' || key.startsWith('power:') || key.startsWith('diag:')
 
 async function installerBody(request) {
   // A reboot can cut a progress report short. Discard it without throwing
@@ -45,12 +46,21 @@ export class Store extends DurableObject {
       'POST restore': this.deployer(restore), 'POST writer': this.deployer(writer),
       'POST retire': this.deployer(retire),
       'GET alerts': alerts, 'PUT alerts': alerts, 'GET inventory': inventory,
+      'GET diagnostics': this.deployer(diagnostics), 'POST diagnostics': this.deployer(diagnostics),
       'POST report': report, 'POST event': this.deployer(event),
       'GET export': this.deployer(this.export), 'POST import': this.deployer(this.import),
       'POST open': this.deployer(this.open), 'POST close': this.deployer(this.close),
     }[`${request.method} ${route}`]
     if (!handler) return text('not found', 404)
-    const response = await handler.call(this, request, arg)
+    let response
+    try {
+      response = await handler.call(this, request, arg)
+    } catch (error) {
+      // Never interpolate URL arguments (first-boot nonces), bodies or headers.
+      if (error instanceof InvalidBody) return rejected(this, request.method + ' ' + route, error.message)
+      const id = diagnose(this, request.method + ' ' + route, error, {}, [bearer(request), arg])
+      return failureResponse(id, 500)
+    }
     if (!['hosts', 'report'].includes(route) || !response.ok) console.log(request.method, route, response.status)
     return response
   }
@@ -65,6 +75,9 @@ export class Store extends DurableObject {
     try {
       await this.ctx.blockConcurrencyWhile(() => checkDispatch(this, Date.now()))
       await tick(this, Date.now(), message => this.env.MAIL.send(message))
+    } catch (error) {
+      const id = diagnose(this, 'Scheduled health check and alert delivery', error)
+      throw new Error('Health check failed' + (id ? ' (reference ' + id + ')' : ''))
     } finally {
       this.sending = false
     }
@@ -120,6 +133,18 @@ export class Store extends DurableObject {
     return { name, host, macs, record, matches }
   }
 
+  installerFault(detail, message, context = {}) {
+    // /ready polls every five seconds and is public. Reuse the reference
+    // instead of letting repeated requests evict the rest of the history.
+    const problem = detail instanceof SyntaxError ? 'Malformed ROOT_HASHES JSON' : detail
+    const key = [problem, context.host, context.generation].join('/')
+    if (this.lastFault?.key !== key || Date.now() - this.lastFault.at >= 300_000) {
+      const id = diagnose(this, 'Validate installer configuration', problem, context)
+      this.lastFault = { key, id, at: Date.now() }
+    }
+    return failureResponse(this.lastFault.id, 500, message)
+  }
+
   async answer(request, step) {
     const token = await sha256(bearer(request))
     const body = await installerBody(request)
@@ -131,7 +156,7 @@ export class Store extends DurableObject {
     const nonceHash = await sha256(nonce)
     if (!this.kv.get('open')) return text('enrollment closed until records are restored', 503)
     if (!/^[A-Z2-7]{32}$/i.test(this.env.INSTALL_TOTP))
-      return text('invalid installer configuration', 500)
+      return this.installerFault('INSTALL_TOTP must contain 32 base32 characters', 'invalid installer configuration')
     const grant = this.kv.get('grant')
     if (step === 'answer' && (grant?.hash !== token || grant.until <= Date.now()))
       return text('invalid install grant', 401)
@@ -140,10 +165,14 @@ export class Store extends DurableObject {
     if (step !== 'answer' && this.kv.get('code')?.attempts >= maxAttempts) return locked()
     const { name, host, macs, record, matches } = target
     let recovery
-    try { recovery = JSON.parse(this.env.ROOT_HASHES)?.[name] } catch {}
+    const context = { host: name, generation: host.generation }
+    try { recovery = JSON.parse(this.env.ROOT_HASHES)?.[name] }
+    catch (error) { return this.installerFault(error, 'emergency login unavailable', context) }
     if (recovery?.generation !== host.generation ||
         !/^\$6\$[A-Za-z0-9./]{1,16}\$[A-Za-z0-9./]{86}$/.test(recovery.hash))
-      return text('emergency login unavailable', 500)
+      return this.installerFault(!recovery ? 'Missing host in ROOT_HASHES'
+        : recovery.generation !== host.generation ? 'Recovery login generation differs from host generation'
+        : 'Invalid root password hash format', 'emergency login unavailable', context)
     const os_partition = matches.length ? record.os_partition ?? null : null
     const retry_disk = matches.length && record.state === 'answered' ? record.install_disk ?? 'unknown' : null
     if (step === 'ready') return text(os_partition || retry_disk ? 'reinstall' : 'ready')
@@ -152,7 +181,9 @@ export class Store extends DurableObject {
       if (failure) return failure
       return this.ctx.blockConcurrencyWhile(async () => {
         this.kv.delete('grant')
-        if (!await checkDispatch(this, Date.now(), true)) return text('dispatch unavailable', 424)
+        const failure = {}
+        if (!await checkDispatch(this, Date.now(), true, failure))
+          return failureResponse(failure.id, 424, 'dispatch unavailable')
         const preview = { name, generation: host.generation, os_partition, retry_disk }
         this.kv.put('grant', { ...preview, hash: nonceHash, macs, until: Date.now() + 10 * 60_000 })
         return Response.json({ ...preview, token: nonce }, { headers: { 'Cache-Control': 'no-store' } })
@@ -212,9 +243,27 @@ ordering = "network-online"
 
   async enroll(request, step) {
     const body = await installerBody(request)
-    if (!body) return text('invalid enrollment report', 400)
     const nonceHash = await sha256(bearer(request))
-    return this.ctx.blockConcurrencyWhile(() => this.register(nonceHash, step, body))
+    if (step === 'retry' && typeof body?.detail === 'string')
+      body.detail = clean(this, body.detail, [bearer(request)])
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const name = this.kv.get('nonce:' + nonceHash)
+      const action = 'First boot ' + (['keys', 'joined', 'retry', 'progress'].includes(step) ? step : 'request')
+      const context = name && { host: name, generation: this.kv.get('host:' + name)?.generation }
+      try {
+        const response = body ? await this.register(nonceHash, step, body) : text('invalid enrollment report', 400)
+        // curl -f deliberately withholds bodies on the host. Preserve our own
+        // rejection at its source, once, and only for an authenticated install.
+        if (!context || response.ok || response.headers.has('X-Homelab-Error')) return response
+        const reason = await response.text()
+        const id = diagnose(this, action, reason, { ...context, status: response.status })
+        return failureResponse(id, response.status, reason)
+      }
+      catch (error) {
+        // An uncaught exception here resets the Durable Object and loses context.
+        return failureResponse(error.reference ?? diagnose(this, action, error, context, [bearer(request)]))
+      }
+    })
   }
 
   async register(nonceHash, step, body) {
@@ -231,7 +280,16 @@ ordering = "network-online"
         const last = record.retry
         const count = last?.phase === phase && last.code === code ? last.count + 1 : 1
         record.retry = { phase, code, count, at: record.last_seen }
-        if (['download', 'install'].includes(phase) && typeof detail === 'string') record.retry.detail = detail.slice(-4096)
+        if (['download', 'install'].includes(phase) && typeof detail === 'string') record.retry.detail = clean(this, detail, [record.authkey]).slice(-4096)
+        // A second failure with the same exit code can have a different cause.
+        // Keep only a comparison digest outside the private history.
+        const fingerprint = typeof detail === 'string' ? await sha256(detail) : ''
+        this.retryDetails ??= new Map()
+        if (count === 1 || fingerprint !== this.retryDetails.get(name) || count % 10 === 0) {
+          diagnose(this, 'First boot ' + phase, typeof detail === 'string' && detail || 'See journalctl -u homelab-enroll.service',
+            { host: name, generation: record.generation, code, count }, [record.authkey])
+          this.retryDetails.set(name, fingerprint)
+        }
       }
       this.kv.put(`host:${name}`, record)
       console.log(name, step, phase, record.retry?.code, record.retry?.count)
@@ -250,8 +308,12 @@ ordering = "network-online"
       this.kv.put(`host:${name}`, record)
       console.log(name, 'registered')
       if (!record.authkey || !(Date.parse(record.authkey_expires) > Date.now())) {
-        const { key, expires } = await this.tailscaleKey()
-        if (!key || !(Date.parse(expires) > Date.now())) return text('invalid Tailscale key lifetime', 502)
+        const { key, expires } = await this.tailscaleKey({ host: name, generation: record.generation })
+        if (!key || !(Date.parse(expires) > Date.now())) {
+          const id = diagnose(this, 'Create Tailscale host key', !key ? 'Missing key' : 'Missing or invalid expiration',
+            { host: name, generation: record.generation })
+          return failureResponse(id, 502, 'invalid Tailscale key lifetime')
+        }
         record.authkey = key
         record.authkey_expires = expires
       }
@@ -263,7 +325,7 @@ ordering = "network-online"
       if (!record.host_keys) return text('register host keys first', 409)
       if (record.node_id && record.node_id !== body.node_id) return text('a different Tailscale device is recorded; reconcile it first', 409)
       if (record.state === 'joined') return text('ok')
-      const device = await this.tailscaleDevice(body.node_id, record.name)
+      const device = await this.tailscaleDevice(body.node_id, record.name, record.generation)
       if (device.hostname !== record.name || !device.tags?.includes(this.env.TAILSCALE_TAG)) return text('device does not match this host', 409)
       const latest = this.kv.get(`host:${name}`)
       Object.assign(latest, { node_id: body.node_id, address: device.addresses[0], state: 'joined', last_seen: record.last_seen })
@@ -276,8 +338,9 @@ ordering = "network-online"
       console.log(name, 'joined')
       try {
         Object.assign(latest, await this.dispatchDeploy(`enrolled ${name}`))
-      } catch {
-        console.error(name, 'deployment dispatch unconfirmed')
+      } catch (error) {
+        const id = diagnose(this, 'Dispatch deployment after enrollment', error, { host: name, generation: record.generation })
+        console.error(name, 'deployment dispatch unconfirmed', id)
         return text('ok')
       }
       this.kv.put(`host:${name}`, latest)
@@ -286,19 +349,27 @@ ordering = "network-online"
     return text('not found', 404)
   }
 
-  async tailscale(path, init = {}) {
+  async tailscale(path, init, metadata) {
     const oauth = await fetch('https://api.tailscale.com/api/v2/oauth/token', {
-      method: 'POST',
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10_000),
       body: new URLSearchParams({ client_id: this.env.TAILSCALE_CLIENT_ID, client_secret: this.env.TAILSCALE_CLIENT_SECRET }),
     })
-    if (!oauth.ok) throw new Error(`Tailscale OAuth: ${oauth.status}`)
+    if (!oauth.ok) throw Object.assign(new Error('Tailscale OAuth rejected'), {
+      reference: await providerFailure(this, 'POST Tailscale OAuth token', oauth, [], metadata),
+    })
     const { access_token } = await oauth.json()
-    const response = await fetch(`https://api.tailscale.com/api/v2${path}`, { ...init, headers: { Authorization: `Bearer ${access_token}` } })
-    if (!response.ok) throw new Error(`Tailscale ${path}: ${response.status}`)
+    if (!access_token) throw new Error('Tailscale OAuth response is missing access_token')
+    const response = await fetch(`https://api.tailscale.com/api/v2${path}`, {
+      ...init, headers: { Authorization: `Bearer ${access_token}` }, redirect: 'manual', signal: AbortSignal.timeout(10_000),
+    })
+    if (!response.ok) throw Object.assign(new Error('Tailscale request rejected'), {
+      reference: await providerFailure(this, init.method === 'POST' ? 'POST Tailscale host key' : 'GET Tailscale device',
+        response, [access_token], metadata),
+    })
     return response.json()
   }
 
-  async tailscaleKey() {
+  async tailscaleKey(metadata) {
     const expirySeconds = 90 * 24 * 3600
     if (this.env.FAKE_TAILSCALE) return { key: `tskey-test-${secret()}`, expires: new Date(Date.now() + expirySeconds * 1000).toISOString() }
     return this.tailscale('/tailnet/-/keys', {
@@ -307,22 +378,26 @@ ordering = "network-online"
         capabilities: { devices: { create: { reusable: false, ephemeral: this.env.TAILSCALE_TAG === 'tag:homelab-test', preauthorized: true, tags: [this.env.TAILSCALE_TAG] } } },
         expirySeconds,
       }),
-    })
+    }, metadata)
   }
 
-  tailscaleDevice(id, name) {
+  tailscaleDevice(id, name, generation) {
     if (this.env.FAKE_TAILSCALE) return { hostname: name, tags: [this.env.TAILSCALE_TAG], addresses: ['100.64.0.1'], keyExpiryDisabled: true }
-    return this.tailscale(`/device/${encodeURIComponent(id)}`)
+    return this.tailscale(`/device/${encodeURIComponent(id)}`, {}, { host: name, generation })
   }
 
   dispatchIdentity() {
     return sha256(this.env.GITHUB_TOKEN ?? '')
   }
 
-  async dispatchDeploy(reason, check = false) {
+  async dispatchDeploy(reason, check = false, failure = {}) {
     if (this.env.FAKE_GITHUB === '1' && this.env.DOMAIN === 'lab.test' && !this.env.GITHUB_TOKEN)
       return check ? { run: 1 } : undefined
-    if (!this.env.GITHUB_TOKEN || !this.env.GITHUB_REPO) return { dispatch_failed: true }
+    const action = check ? 'Check GitHub deployment dispatch' : 'Dispatch GitHub deployment'
+    if (!this.env.GITHUB_TOKEN || !this.env.GITHUB_REPO) {
+      failure.id = diagnose(this, action, 'Missing ' + (!this.env.GITHUB_TOKEN ? 'GITHUB_TOKEN' : 'GITHUB_REPO'))
+      return { dispatch_failed: true }
+    }
     const inputs = { reason, trial: this.env.TRIAL || '' }
     if (check) inputs.check_dispatch = 'true'
     const response = await fetch(`https://api.github.com/repos/${this.env.GITHUB_REPO}/actions/workflows/deploy.yml/dispatches`, {
@@ -333,14 +408,17 @@ ordering = "network-online"
       body: JSON.stringify({ ref: 'main', inputs }),
     })
     if (!response.ok) {
-      console.error('deploy dispatch', response.status)
+      const id = await providerFailure(this, action, response)
+      failure.id = id
+      console.error('deploy dispatch', response.status, id)
       return { dispatch_failed: true }
     }
     const run = (await response.json()).workflow_run_id
     if (!Number.isSafeInteger(run) || run <= 0) throw new Error('missing workflow run')
     const header = response.headers.get('GitHub-Authentication-Token-Expiration')
     const expires = Date.parse(header)
-    if (header && !Number.isFinite(expires)) console.warn('Unrecognized dispatch token expiration')
+    if (header && !Number.isFinite(expires))
+      diagnose(this, action, 'Invalid GitHub-Authentication-Token-Expiration date', { run: String(run) })
     return check && Number.isFinite(expires) ? { run, expires } : { run }
   }
 
@@ -368,22 +446,27 @@ ordering = "network-online"
   }
 
   async reservePower(request, name) {
-    const { generation, issued } = await request.json()
+    const { generation, issued } = await requestObject(request)
     // Synchronous reads and write in one Durable Object turn. Losing the
     // response consumes the confirmation but cannot repeat the power command.
     const host = this.kv.get('host:' + name)
     const key = 'power:' + name
     const age = Date.now() / 1000 - issued
     if (host?.state !== 'verified' || host.name !== name || host.generation !== generation ||
-        JSON.parse(this.env.HOSTS ?? '{}')[name]?.generation !== generation ||
-        !Number.isSafeInteger(issued) || age < 0 || age > 900 || issued <= (this.kv.get(key) ?? 0))
-      return text('stale power request', 409)
+        JSON.parse(this.env.HOSTS ?? '{}')[name]?.generation !== generation)
+      return rejected(this, 'Reserve power request', 'Host generation changed or is not verified', 409)
+    if (!Number.isSafeInteger(issued) || age < 0 || age > 900)
+      return rejected(this, 'Reserve power request', 'Confirmation is outside its 15-minute window', 409)
+    if (issued <= (this.kv.get(key) ?? 0))
+      return rejected(this, 'Reserve power request', 'Confirmation was already consumed or superseded', 409)
     this.kv.put(key, issued)
     return text('reserved')
   }
 
   async progress(request) {
-    const { hosts, commit, run, stage } = await request.json()
+    const { hosts, commit, run, stage } = await requestObject(request)
+    if (!Array.isArray(hosts) || !hosts.every(name => typeof name === 'string'))
+      return rejected(this, 'Update deployment progress', 'Expected an array of host names')
     for (const name of hosts) {
       const host = this.kv.get('host:' + name)
       if (host) this.kv.put('host:' + name, { ...host, deployment: { commit, run, stage, at: new Date().toISOString() } })
@@ -399,8 +482,8 @@ ordering = "network-online"
     const host = this.kv.get('host:' + name)
     if (!expected || bearer(request) !== expected || host?.generation !== generation || host.backup?.kind !== 'vm')
       return text('unauthorized', 401)
-    const result = recordBackup(this, name, generation, body)
-    if (!result) return text('invalid backup report', 400)
+    const result = recordBackup(this, name, generation, body, bearer(request))
+    if (result.error) return rejected(this, 'Accept VM backup report', result.error, 400, { host: name, generation })
     const at = new Date().toISOString()
     host.backup = { kind: 'vm', at, since: host.backup.since ?? host.backup.at ?? at,
       lastSuccess: result === 'success' ? at : host.backup?.lastSuccess, failed: result !== 'success' }
@@ -447,10 +530,12 @@ ordering = "network-online"
   }
 
   async verified(request, name) {
-    const { commit, backups } = await request.json()
-    if (![undefined, false, 'vm'].includes(backups)) return text('unsupported backup policy', 400)
+    const { commit, backups } = await requestObject(request)
+    if (![undefined, false, 'vm'].includes(backups))
+      return rejected(this, 'Verify deployment', 'Unsupported backup policy. Expected false or vm.')
     const record = this.kv.get(`host:${name}`)
-    if (!['joined', 'verified'].includes(record?.state)) return text('host has not joined', 409)
+    if (!['joined', 'verified'].includes(record?.state))
+      return rejected(this, 'Verify deployment', 'Host has not joined', 409)
     if (record.nonce) this.kv.delete(`nonce:${record.nonce}`)
     delete record.nonce
     if (backups === 'vm') {
@@ -469,7 +554,7 @@ ordering = "network-online"
   }
 
   async import(request) {
-    const entries = Object.entries(await request.json())
+    const entries = Object.entries(await requestObject(request))
     this.ctx.storage.transactionSync(() => {
       const code = this.kv.get('code')
       for (const [key] of this.kv.list()) if (!localOnly(key)) this.kv.delete(key)

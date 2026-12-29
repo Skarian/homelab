@@ -172,7 +172,8 @@ def main(archive, records):
 if __name__ == "__main__":
     try:
         main(*sys.argv[1:])
-    except ValueError as exc:
-        sys.exit(str(exc))
-    except Exception:
-        sys.exit("Missing or inconsistent proposal, deployment state, or live host measurements")
+    except Exception as exc:
+        from diagnostics import describe, label
+        if os.environ.get("HOMELAB_PRIVATE_CAPACITY") == "true" and sys.argv[-1] != "--check":
+            sys.exit(describe(exc))  # Captured only in the private capacity object.
+        sys.exit("Invalid proposal or unavailable measurements (" + label(exc) + ")")

@@ -9,16 +9,16 @@ const visible = new Set(['email', 'owner', 'client-id', 'public-key', 'access-ke
 const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 export const password = () => Array.from({ length: 48 }, () => alphabet[randomInt(alphabet.length)]).join('')
 
-// Only fixed operation labels may leave this module. Arguments and provider
-// errors can contain names, identifiers, local paths and secrets.
+// Label operations separately from the arguments. IO retains sanitized
+// provider errors while successful credentials remain in memory.
 const operations = ['vault list', 'vault get', 'vault create', 'item list', 'item get', 'item create', 'item edit']
 
-export function op(io: IO, args: string[], data?: unknown, env?: Strings) {
+export async function op(io: IO, args: string[], data?: unknown, env?: Strings) {
   const command = operations.find(name => name === args[0] + ' ' + args[1])
   const many = command === 'item get' && args[2] === '-'
   const label = many ? 'op item get - (batch)' : command ? 'op ' + command : 'operation'
   const reason = `1Password ${label} failed.`
-  const raw = io.run('op', [...args, '--format=json'], {
+  const raw = await io.run('op', [...args, '--format=json'], {
     data, env, reason,
     failure(stderr, code) {
       const access = !env && opAccessError(stderr, code)
@@ -28,9 +28,14 @@ export function op(io: IO, args: string[], data?: unknown, env?: Strings) {
       return new Stop(reason + ' Check account access, vault permissions and CLI limits before retrying.', 'provider')
     },
   })
-  if (many) return batch(raw)
+  if (many) {
+    const items = batch(raw)
+    io.diagnostics.protectFields(items)
+    return items
+  }
   const invalid = `Invalid JSON response from 1Password ${label}.`
   const value = decode(raw, invalid)
+  io.diagnostics.protectFields(value)
   check(value && typeof value === 'object' && Array.isArray(value) === (args[1] === 'list'), invalid)
   return value
 }
@@ -124,14 +129,19 @@ export class Vault {
     this.id = matches[0]?.id ?? null
     if (this.id) {
       check(opId.test(this.id), 'Invalid vault identity.')
-      if (this.titles.size) this.load()
     }
   }
 
-  private index(): Strings {
+  static async open(io: IO, name: string, vaults: Data[], titles: string[]) {
+    const vault = new Vault(io, name, vaults, titles)
+    if (vault.id && vault.titles.size) await vault.load()
+    return vault
+  }
+
+  private async index(): Promise<Strings> {
     check(this.id && opId.test(this.id), 'Invalid vault identity.')
     const result: Strings = {}
-    for (const row of op(this.io, ['item', 'list', '--vault', this.id, '--include-archive'])) {
+    for (const row of await op(this.io, ['item', 'list', '--vault', this.id, '--include-archive'])) {
       const title = row.title.toLowerCase()
       if (!this.titles.has(title)) continue
       check(title === row.title && !result[title] && (row.state ?? 'ACTIVE') === 'ACTIVE' && opId.test(row.id),
@@ -148,28 +158,28 @@ export class Vault {
     return item
   }
 
-  private fetch(title: string, id: string) {
+  private async fetch(title: string, id: string) {
     check(this.id && opId.test(id), 'Invalid 1Password identity.')
-    return this.verify(title, id, op(this.io, ['item', 'get', id, '--vault', this.id, '--reveal']))
+    return this.verify(title, id, await op(this.io, ['item', 'get', id, '--vault', this.id, '--reveal']))
   }
 
-  load() {
+  async load() {
     check(this.id, 'Missing 1Password vault.')
-    const index = this.index()
+    const index = await this.index()
     const ids = Object.values(index)
-    const entries: Data[] = ids.length ? op(this.io, ['item', 'get', '-', '--vault', this.id, '--reveal'],
+    const entries: Data[] = ids.length ? await op(this.io, ['item', 'get', '-', '--vault', this.id, '--reveal'],
       ids.map(id => ({ id, vault: { id: this.id } }))) : []
     check(entries.length === ids.length && new Set(entries.map(e => e.title)).size === ids.length &&
       entries.every(e => Object.hasOwn(index, e.title)), 'The selected lab entries changed while reading the vault. Retry setup.')
     this.items = Object.fromEntries(entries.map(e => [e.title, this.verify(e.title, index[e.title], e)]))
   }
 
-  create() {
+  async create() {
     if (this.id) return
-    this.id = op(this.io, ['vault', 'create', this.name, '--description', 'Managed by homelab setup']).id
-    const matches = op(this.io, ['vault', 'list']).filter((v: Data) => v.name.toLowerCase() === this.name.toLowerCase())
+    this.id = (await op(this.io, ['vault', 'create', this.name, '--description', 'Managed by homelab setup'])).id
+    const matches = (await op(this.io, ['vault', 'list'])).filter((v: Data) => v.name.toLowerCase() === this.name.toLowerCase())
     check(this.id && opId.test(this.id) && matches.length === 1 && matches[0].id === this.id &&
-      matches[0].name === this.name && (!this.titles.size || !Object.keys(this.index()).length),
+      matches[0].name === this.name && (!this.titles.size || !Object.keys(await this.index()).length),
       'Check the newly created 1Password vault.')
   }
 
@@ -186,7 +196,7 @@ export class Vault {
     })
   }
 
-  put(title: string, values: Strings) {
+  async put(title: string, values: Strings) {
     check(this.titles.has(title) && this.id && Object.keys(values).length, 'Unexpected vault write.')
     const old = this.items[title]
     const changes = Object.entries(values).filter(([k, v]) => v !== this.get(title, k))
@@ -199,15 +209,15 @@ export class Vault {
     let id: string
     if (old) {
       id = old.id
-      check(this.fetch(title, id).version === old.version, 'Another process edited the vault. Retry against fresh values.')
-      const out = op(this.io, ['item', 'edit', id, '--vault', this.id, '--reveal'], item)
+      check((await this.fetch(title, id)).version === old.version, 'Another process edited the vault. Retry against fresh values.')
+      const out = await op(this.io, ['item', 'edit', id, '--vault', this.id, '--reveal'], item)
       check(out.id === id, 'Unexpected item after edit.')
     } else {
-      check(!this.index()[title], 'Another process created an item. Retry.')
-      id = op(this.io, ['item', 'create', '-', '--vault', this.id, '--reveal'], item).id
-      check(this.index()[title] === id, 'Cannot confirm a unique vault entry.')
+      check(!(await this.index())[title], 'Another process created an item. Retry.')
+      id = (await op(this.io, ['item', 'create', '-', '--vault', this.id, '--reveal'], item)).id
+      check((await this.index())[title] === id, 'Cannot confirm a unique vault entry.')
     }
-    const saved = this.fetch(title, id)
+    const saved = await this.fetch(title, id)
     check(Object.entries(values).every(([k, v]) => readField(saved, k) === v),
       'Readback failed for ' + title + '. Check vault history before continuing.')
     this.items[title] = saved
@@ -227,24 +237,25 @@ export class Journal {
     check(stable(this.state.target) === stable(target), 'This vault belongs to a different lab or repository.')
   }
 
-  save(verification?: string) {
-    this.vault.put(metadata, { receipts: stable(this.state), ...(verification && { 'homelab-check': verification }) })
+  async save(verification?: string) {
+    await this.vault.io.working('Saving setup progress in 1Password...', () =>
+      this.vault.put(metadata, { receipts: stable(this.state), ...(verification && { 'homelab-check': verification }) }))
   }
 
-  begin(groups: string[], staging: boolean): Data {
+  async begin(groups: string[], staging: boolean): Promise<Data> {
     const existing = this.state.rotation
     if (existing) {
       check(stable(groups) === stable(existing.groups) && staging === existing.staging, 'Resume with the same rotation groups.')
       return existing
     }
     this.state.rotation = { id: hex(16), groups, staging }
-    this.save()
+    await this.save()
     return this.state.rotation
   }
 
-  finish() {
+  async finish() {
     this.state.last = this.state.rotation
     delete this.state.rotation
-    this.save()
+    await this.save()
   }
 }

@@ -44,6 +44,41 @@ beforeEach(async () => {
   })
 })
 
+test('host error reports are scoped, private and do not refresh a failed heartbeat', async () => {
+  const diagnostic = { invocation: 'a'.repeat(32), message: 'Could not read package lists', run: 'malicious' }
+  expect((await report(normal)).status).toBe(200)
+  const last = (await status()).reports.first.at
+  expect((await report({ collectionFailed: true, diagnostic }, 2)).status).toBe(401)
+  for (let i = 0; i < 2; i++) expect((await report({ collectionFailed: true, diagnostic })).status).toBe(200)
+  expect((await status()).reports.first.at).toBe(last)
+  expect(JSON.stringify(await status())).not.toContain(diagnostic.message)
+  await session(store => {
+    const host = store.kv.get('host:first')
+    store.kv.put('host:first', { ...host, backup: { kind: 'vm' } })
+  })
+  await backup(JSON.stringify({ result: 'failed', points: [], diagnostic: { ...diagnostic, message: 'VM 302 upload failed' } }))
+  const { events } = await (await call('GET', 'diagnostics', admin)).json()
+  const rows = events.filter(event => event.invocation === diagnostic.invocation)
+  expect(rows).toHaveLength(2)
+  expect(rows.find(row => row.action === 'Host health')).toMatchObject({ message: diagnostic.message, host: 'first', generation: 1 })
+  expect(rows.find(row => row.action === 'VM backup')).toMatchObject({ message: 'VM 302 upload failed', host: 'first' })
+  expect(JSON.stringify(rows)).not.toContain('malicious')
+  expect(JSON.stringify(await status())).not.toContain('VM 302')
+  expect(await (await call('GET', 'history', ops)).text()).not.toContain('VM 302')
+})
+
+test('invalid authenticated host data reports every bad measurement without reflecting values', async () => {
+  const previous = (await status()).reports.first
+  const response = await report({ ...normal, storage: 'private-reading', security: -5 })
+  expect(response.status).toBe(400)
+  const message = (await response.json()).error
+  expect(message).toContain('storage, security')
+  const { events } = await (await call('GET', 'diagnostics', admin)).json()
+  expect(events.at(-1)).toMatchObject({ id: response.headers.get('X-Homelab-Error'), host: 'first', generation: 1, message })
+  expect(JSON.stringify(events)).not.toContain('private-reading')
+  expect((await status()).reports.first).toEqual(previous)
+})
+
 test('operations sees only current, verified connection details and never the enrollment record', async () => {
   await session(store => {
     store.env.DOMAIN = 'lab.test'
