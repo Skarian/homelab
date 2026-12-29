@@ -1,14 +1,28 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { check, decode, IO, Stop, type Strings } from '../io.mts'
+import { check, decode, IO, localFile, outsideCheckout, Stop, type Strings } from '../io.mts'
 import { Environment } from '../github.mts'
-import { Journal, stable, Vault } from '../vault.mts'
+import { bytes, fields } from '../output.mts'
+import { Journal, Vault } from '../vault.mts'
+import { email } from './access.mts'
 
 const clientId = /^([0-9]+)-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/
 const field = 'rclone-config'
 const scope = 'https://www.googleapis.com/auth/drive.file'
 const form = { 'Content-Type': 'application/x-www-form-urlencoded' }
+// Google's Personal mode shortcut for desktop clients. The Workspace API
+// preset includes Drive. Only rclone requests user access, scoped to drive.file.
+const personal = 'https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=desktop'
+
+export function driveConnections(lab: Vault, staging?: Vault) {
+  const connections = [
+    { label: 'VM backups', vault: lab, title: 'vm-backup' },
+    { label: 'disposable tests', vault: lab, title: 'backup' },
+  ]
+  if (staging) connections.push({ label: 'interactive staging', vault: staging, title: 'backup' })
+  return connections
+}
 
 // Only a single personal Drive remote is permitted. Do not accept arbitrary
 // rclone directives, helper commands, other remotes or broad/shared grants.
@@ -33,10 +47,8 @@ export function parseDrive(config: string) {
 // Read only the entries already approved for this setup. Do not refresh a
 // Google token or launch a browser to validate a preview.
 export function savedDriveProjects(lab: Vault, staging?: Vault, env?: Environment, report?: (error: Stop) => void) {
-  const entries: [Vault, string][] = [[lab, 'vm-backup'], [lab, 'backup']]
-  if (staging) entries.push([staging, 'backup'])
   const projects = new Set<string>()
-  for (const [vault, title] of entries) {
+  for (const { vault, title } of driveConnections(lab, staging)) {
     const config = vault.get(title, field)
     if (!config) continue
     try {
@@ -59,34 +71,75 @@ function checkStaging(env: Environment, client: string, owner?: string) {
     (!owner || ['', owner].includes(env.get('STAGING_DRIVE_ACCOUNT'))), 'Unexpected staging Google Drive grant.')
 }
 
+// Only look after the owner selects Downloads. Don't guess between files,
+// read an old client, follow a link or import an unrelated JSON document.
+function downloadedClient(io: IO, since: number) {
+  const folder = join(io.home, 'Downloads')
+  try {
+    const matches = []
+    for (const name of readdirSync(folder)) {
+      const match = /^client_secret_(.+?)(?: ?\(\d+\))?\.json$/.exec(name)
+      if (!match || !clientId.test(match[1])) continue
+      const path = join(folder, name)
+      const stat = lstatSync(path)
+      if (stat.isFile() && stat.birthtimeMs >= since && stat.size > 0 && stat.size < 131072)
+        matches.push({ path: localFile(path), client: match[1] })
+    }
+    if (matches.length === 1) return matches[0]
+  } catch { /* A different download location or a blocked directory is fine. */ }
+}
+
+async function desktopClient(io: IO, label: string, step: string) {
+  const since = Date.now()
+  io.guide(personal, [
+    '1. Sign in with your personal Google account. Drive is in the Workspace API group.',
+    '2. If Google selects an existing project, choose “Create a new project”.',
+    '3. Choose Desktop app. If asked for a name, use “Homelab ' + label + '”.',
+    '4. Review the terms, click Continue, then Download JSON.',
+    '',
+    'Already have a client for ' + label + '? Use its file below.',
+  ].join('\n'), 'Google Drive · ' + label + ' (' + step + ')')
+  const mode = await io.choose('How should Homelab import the Google client?', [
+    { value: 'download', label: 'Use the new Google file in Downloads' },
+    { value: 'path', label: 'Enter the path to a Desktop client JSON file' },
+  ])
+  const download = mode === 'download' ? downloadedClient(io, since) : undefined
+  if (mode === 'download' && !download)
+    io.step('Couldn’t identify a single new Google file in Downloads. Choose the file you just saved.')
+  const path = download?.path ?? await io.file('Path to the Desktop client JSON for ' + label, /.+\.json$/i, true)
+  if (download) outsideCheckout(io.cwd, path)
+  const app = decode(readFileSync(path, 'utf8'), 'Choose a Google Desktop client JSON file.')?.installed
+  check(typeof app?.client_id === 'string' && clientId.test(app.client_id) &&
+    typeof app.client_secret === 'string' && /^[a-zA-Z0-9_.-]{8,}$/.test(app.client_secret),
+    'Choose a Google Desktop client JSON containing both client_id and client_secret.')
+  check(!download || download.client === app.client_id, 'The downloaded Google client does not match its filename.')
+  return { client: app.client_id as string, secret: app.client_secret as string }
+}
+
 async function authorize(io: IO, label: string, step: string, projects: Set<string>,
   stage?: Environment, prior?: ReturnType<typeof parseDrive>) {
-  let client = prior?.client, secret = prior?.secret
-  if (!client || !secret) {
-    io.guide('https://console.cloud.google.com/auth/clients', [
-      `Create a Desktop OAuth client for ${label}`,
-      '1. Pick a dedicated Google Cloud project and enable the Google Drive API',
-      '2. Set OAuth audience to External, add only the drive.file scope and publish to Production',
-      '3. Download the Desktop client JSON file outside this Git repository',
-    ].join('\n'), `Google Drive (${step})`)
-    const path = await io.file(`Path to the Desktop client JSON for ${label}`, /.+\.json$/, true)
-    const app = decode(readFileSync(path, 'utf8'), 'Choose a Google Desktop client JSON file.')?.installed
-    check(typeof app?.client_id === 'string' && clientId.test(app.client_id) &&
-      typeof app.client_secret === 'string' && /^[a-zA-Z0-9_.-]{8,}$/.test(app.client_secret),
-      'Choose a Google Desktop client JSON containing both client_id and client_secret.')
-    client = app.client_id as string
-    secret = app.client_secret as string
-    check(!projects.has(clientId.exec(client)![1]), 'Use a separate Google Cloud project for each backup client.')
-    if (stage) checkStaging(stage, client)
+  let selected = prior ?? await desktopClient(io, label, step)
+  if (!prior) {
+    while (projects.has(clientId.exec(selected.client)![1])) {
+      io.warn('That project already belongs to another connection. Choose “Create a new project” in Google.')
+      await io.confirm('Open Google to create a separate project for ' + label + '?', {
+        active: 'Yes, reopen Google', inactive: 'Stop setup',
+        cancelMessage: 'Use a separate Google Cloud project for ' + label + '. ' + (io.cancelHint ?? ''),
+      })
+      selected = await desktopClient(io, label, step)
+    }
+    if (stage) checkStaging(stage, selected.client)
   }
-  const spin = io.spin(`Opening browser via rclone to authorize ${label}...`)
+  const { client, secret } = selected
+  const spin = io.spin('Approve ' + label + ' in your browser with ' +
+    (prior ? 'the original Google account.' : 'the account you used to create the app.'))
   const dir = mkdtempSync(join(tmpdir(), 'homelab-oauth-'))
   try {
     const config = join(dir, 'rclone.conf')
     writeFileSync(config, '', { flag: 'wx', mode: 0o600 })
     io.run('rclone', ['config', 'create', 'gdrive', 'drive', 'scope', 'drive.file', '--config', config], {
       env: { RCLONE_CONFIG_GDRIVE_CLIENT_ID: client, RCLONE_CONFIG_GDRIVE_CLIENT_SECRET: secret },
-      timeout: 600, reason: 'Google Drive sign-in failed. Confirm the OAuth app is published to Production, then try again.',
+      timeout: 600, reason: 'Google Drive sign-in stopped. Use the account that created this Personal app or the original account for an existing connection.',
     })
     const tokens = [...readFileSync(config, 'utf8').matchAll(/^token[ \t]*=[ \t]*(.+)$/gm)]
     check(tokens.length === 1, 'Expected one rclone token.')
@@ -114,16 +167,66 @@ async function grant(io: IO, config: string) {
   const bearer = result.access_token
   check(bearer, 'Google did not return an access token.')
   const info = await io.request('oauth2.googleapis.com', '/tokeninfo', {
-    method: 'POST', bearer, data: '', reason: 'Could not verify the Google OAuth grant.',
+    method: 'POST', headers: form, bearer, data: '', reason: 'Could not verify the Google OAuth grant.',
   })
   check(info.aud === client && (info.azp ?? client) === client && info.scope === scope,
     'Google granted the wrong app or extra scopes. Revoke the unintended grant before retrying.')
   const api = (route: string, data?: unknown, accept?: number[]) => io.request('www.googleapis.com', '/drive/v3/' + route, {
     bearer, method: data ? 'POST' : 'GET', data, accept, reason: 'Could not verify Google Drive ownership or isolation.',
   })
-  const owner = (await api('about?fields=user(permissionId)')).user.permissionId
+  const about = () => api('about?fields=user(permissionId,emailAddress),storageQuota(limit,usage)', undefined, [200, 403])
+  let details = await about()
+  // A project can be created even when Google's automatic API activation fails.
+  // Keep the browser grant in memory and retry without making another client.
+  const disabled = (entries: unknown, reason: string) =>
+    Array.isArray(entries) && entries.some(entry => entry?.reason === reason)
+  if (disabled(details?.error?.errors, 'accessNotConfigured') || disabled(details?.error?.details, 'SERVICE_DISABLED')) {
+    io.guide('https://console.cloud.google.com/apis/library/drive.googleapis.com?project=' + project,
+      'Click Enable, then return here to finish connecting this account.', 'Enable the Google Drive API')
+    await io.confirm('Ready to check Drive again?', { active: 'Yes, retry', inactive: 'Stop setup' })
+    details = await about()
+    check(!details?.error, 'Google could not open My Drive. Allow a few minutes for the Drive API to activate, then retry.')
+  }
+  check(!details?.error, 'Google could not open My Drive. Check your Drive access and Google API quota, then retry.')
+  const owner = details?.user?.permissionId
   check(typeof owner === 'string' && /^[\w-]{5,100}$/.test(owner), 'Missing Google Drive account identity.')
-  return { client, project, owner, api }
+  return { client, project, owner, address: details.user.emailAddress, quota: details.storageQuota, api }
+}
+
+function storage(quota?: Strings) {
+  // Google One shares space with Gmail and Photos. usageInDrive alone would
+  // overstate the space available to a backup.
+  if (!quota || ![quota.limit, quota.usage].every(n => typeof n === 'string' && /^\d{1,19}$/.test(n)))
+    return 'Google did not report available space'
+  const size = (n: bigint) => n >= 2 ** 40 ? (Number(n) / 2 ** 40).toFixed(2) + ' TiB' : bytes(Number(n))
+  const limit = BigInt(quota.limit), used = BigInt(quota.usage)
+  return size(limit > used ? limit - used : 0n) + ' free of ' + size(limit)
+}
+
+async function reviewAccount(io: IO, label: string, access: Awaited<ReturnType<typeof grant>>,
+  previous: string, fresh: boolean, approved: Set<string>) {
+  check(!previous || previous === access.owner, 'Sign in with the original Google Drive account for ' + label + '.')
+  if (approved.has(access.owner)) return true
+  const identified = typeof access.address === 'string' && email.test(access.address)
+  check(previous || identified, 'Google did not share an email address. Confirm your account in Google Drive and retry before saving this connection.')
+  if (approved.size) io.warn('Google returned a different account for ' + label + '.')
+  if (io.interactive) io.note(fields({
+    Account: identified ? access.address : 'Previously verified Google account',
+    Destination: 'My Drive',
+    Storage: storage(access.quota),
+    Access: 'Files this app creates or you share with it',
+  }), 'Google Drive · ' + label)
+  if (!previous) {
+    const choice = await io.choose('Use this Google account for ' + label + '?', [
+      { value: 'save', label: 'Yes, use My Drive' },
+      { value: 'stop', label: 'Stop setup' },
+      ...(fresh ? [{ value: 'retry', label: 'Choose another account', hint: 'opens Google to create a new Personal project' }] : []),
+    ], 'stop')
+    if (fresh && choice === 'retry') return false
+    if (choice !== 'save') throw new Stop(io.cancelHint ?? 'Stopped before saving this account.', 'cancelled', 130)
+  }
+  approved.add(access.owner)
+  return true
 }
 
 async function sentinel(api: Awaited<ReturnType<typeof grant>>['api'], name: string, create: boolean): Promise<string> {
@@ -144,40 +247,53 @@ export async function drive(journal: Journal, staging?: Vault, env?: Environment
   // Reserve all saved projects up front. A partial setup may already have a
   // grant for a later step, even if the very first client is missing.
   const projects = savedDriveProjects(journal.vault, staging, env)
-  const total = staging && env ? 3 : 2
-  let index = 0
-  async function connect(label: string, vault: Vault, title: string) {
-    index++
-    let config = vault.get(title, field)
+  const connections = driveConnections(journal.vault, staging)
+  const approved = new Set<string>()
+  const needed = connections.filter(({ vault, title }) => !vault.get(title, field)).length
+  let step = 0
+  async function connect({ label, vault, title }: typeof connections[number]) {
+    const saved = vault.get(title, field)
     const stage = vault === staging ? env : undefined
-    const changed = !config || (operation && vault.get(title, 'homelab-consent') !== operation)
-    if (changed) config = await authorize(vault.io, label, `${index} of ${total}`, projects, stage, config ? parseDrive(config) : undefined)
-    const access = await grant(vault.io, config)
-    if (stage) checkStaging(stage, access.client, access.owner)
-    projects.add(access.project)
+    const changed = !saved || (operation && vault.get(title, 'homelab-consent') !== operation)
+    const io = vault.io
     const previous = vault.get(title, 'homelab-account')
-    check(!previous || previous === access.owner, 'Sign in with the original Google Drive account.')
-    if (changed || !previous) vault.put(title, { [field]: config, 'homelab-account': access.owner,
-      ...(operation && { 'homelab-consent': operation }) })
-    return access
+    const progress = saved ? '' : ++step + ' of ' + needed
+    let config: string, access: Awaited<ReturnType<typeof grant>>
+    do {
+      config = changed ? await authorize(io, label, progress, projects, stage, saved ? parseDrive(saved) : undefined) : saved
+      access = await grant(io, config)
+      if (stage) checkStaging(stage, access.client, access.owner)
+    } while (!await reviewAccount(io, label, access, previous, !saved, approved))
+    projects.add(access.project)
+    const save = () => {
+      if (changed || !previous) vault.put(title, { [field]: config, 'homelab-account': access.owner,
+        ...(operation && { 'homelab-consent': operation }) })
+      if (!saved) io.success('Saved the ' + label + ' connection in 1Password. You can remove its downloaded JSON file.')
+    }
+    return { ...access, save }
   }
-  const production = await connect('production VM backups', journal.vault, 'vm-backup')
-  await connect('disposable installer and backup tests', journal.vault, 'backup')
+  const production = await connect(connections[0])
+  production.save()
+  const tests = await connect(connections[1])
+  tests.save()
   if (!staging || !env) return
-  const trial = await connect('interactive staging', staging, 'backup')
-  const marker = await sentinel(production.api, 'homelab-sentinel-' + journal.vault.id, !journal.state.sentinel)
+  const trial = await connect(connections[2])
+  const key = 'STAGING_DENIED_FILE', pinned = journal.state.sentinel
+  const marker = await sentinel(production.api, 'homelab-sentinel-' + journal.vault.id, !pinned)
+  check(!pinned || (pinned.id === marker && (!env.secrets[key] || pinned.updated === env.secrets[key])),
+    'The pinned staging marker changed. Check the production Drive file and staging environment.')
   const actual = await production.api('files/' + marker + '?fields=id,trashed')
   check(actual.id === marker && actual.trashed === false &&
     await trial.api('files/' + marker + '?fields=id', undefined, [200, 404]) === null,
     'Staging can access production data or its isolation could not be confirmed.')
+  // A running staging workflow may already read this vault. Publish a new
+  // grant only after proving it cannot see the production marker.
+  trial.save()
   env.setVariable('STAGING_DRIVE_CLIENT_ID', trial.client)
   env.setVariable('STAGING_DRIVE_ACCOUNT', trial.owner)
-  const key = 'STAGING_DENIED_FILE'
-  if (!journal.state.sentinel || !env.secrets[key]) {
+  if (!pinned || !env.secrets[key]) {
     await env.secret(key, marker)
     journal.state.sentinel = { id: marker, updated: env.secrets[key] }
     journal.save()
   }
-  check(stable(journal.state.sentinel) === stable({ id: marker, updated: env.secrets[key] }),
-    'The pinned staging marker changed. Check the production Drive file and staging environment.')
 }

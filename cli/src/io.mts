@@ -209,6 +209,11 @@ export function localFile(path: string, max = 131072): string {
   return realpathSync(file)
 }
 
+export function outsideCheckout(root: string, path: string) {
+  const rel = relative(root, path)
+  check(isAbsolute(rel) || rel.startsWith('..' + sep), 'Keep private files outside your Git repository first.')
+}
+
 export function readDomain(root: string) {
   const path = join(root, 'config/domain')
   check(localFile(path, 1024) === path, 'Restore config/domain from Git so it is a regular file.')
@@ -408,10 +413,7 @@ export class IO {
       if (error instanceof Stop) throw error
       throw new Stop('Could not open that file. Check its path and permissions, then run the same command to resume.')
     }
-    if (privateFile) {
-      const rel = relative(this.cwd, path)
-      check(isAbsolute(rel) || rel.startsWith('..' + sep), 'Keep private files outside your Git repository first.')
-    }
+    if (privateFile) outsideCheckout(this.cwd, path)
     check(!pattern || pattern.test(path), 'That file has the wrong extension. Choose the matching file.')
     return path
   }

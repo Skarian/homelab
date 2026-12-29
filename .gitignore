@@ -24,6 +24,8 @@
 !**/.env.*.example
 
 # --- Keys / certs ---
+client_secret_*.json
+rclone.conf
 *.iso
 **/*.pem
 **/*.key

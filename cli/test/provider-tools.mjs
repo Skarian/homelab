@@ -1,9 +1,10 @@
 // CI only. Run real provider programs with synthetic data and an empty profile.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { test } from 'node:test'
+import { readField } from '../dist/vault.mjs'
 import { Providers, account, domain, zone } from './providers.mjs'
 
 const { TEST_CF, TEST_RCLONE } = process.env
@@ -27,11 +28,27 @@ if (TEST_RCLONE) test('real rclone accepts the setup arguments and stops at brow
       const result = spawnSync(TEST_RCLONE, [...args, '--non-interactive'], {
         env: { ...profile(lab.cwd), ...opts.env }, cwd: lab.cwd, timeout: 10000, encoding: 'utf8',
       })
-      assert.equal(result.status, 0, result.stderr)
+      assert.equal(result.status, 0, result.error?.message ?? result.stderr)
       const question = JSON.parse(result.stdout)
       assert.equal(question.Option.Name, 'config_is_local')
       assert.equal(question.Option.Default, true)
       assert.match(readFileSync(args.at(-1), 'utf8'), /^scope = drive\.file\r?$/m)
+      // Ask rclone how it would authorize on a machine without a browser.
+      // This proves its effective client and scope, including the env overrides.
+      const remote = spawnSync(TEST_RCLONE, ['config', 'update', 'gdrive', '--config', args.at(-1),
+        '--non-interactive', '--continue', '--state', question.State, '--result', 'false'], {
+        env: { ...profile(lab.cwd), ...opts.env }, cwd: lab.cwd, timeout: 10000, encoding: 'utf8',
+      })
+      assert.equal(remote.status, 0, remote.error?.message ?? remote.stderr)
+      const token = JSON.parse(remote.stdout).Option
+      assert.equal(token.Name, 'config_token')
+      const auth = /rclone authorize "drive" "([\w-]+)"/.exec(token.Help)
+      assert.ok(auth)
+      assert.deepEqual(JSON.parse(Buffer.from(auth[1], 'base64url')), {
+        client_id: opts.env.RCLONE_CONFIG_GDRIVE_CLIENT_ID,
+        client_secret: opts.env.RCLONE_CONFIG_GDRIVE_CLIENT_SECRET,
+        scope: 'drive.file',
+      })
       questions++
     }
     return fake(tool, args, opts)
@@ -39,6 +56,50 @@ if (TEST_RCLONE) test('real rclone accepts the setup arguments and stops at brow
   await lab.execute()
   await lab.execute()
   assert.equal(questions, 2)
+})
+
+if (TEST_RCLONE) test('rclone and the PBS gateway accept setup and rotated Drive grants', async t => {
+  const lab = new Providers(t)
+  const config = join(lab.cwd, 'synthetic.conf')
+  function inspect(item) {
+    const value = readField(item, 'rclone-config')
+    writeFileSync(config, value, { mode: 0o600 })
+    const dump = spawnSync(TEST_RCLONE, ['config', 'dump', '--config', config], {
+      env: profile(lab.cwd), cwd: lab.cwd, timeout: 10000, encoding: 'utf8',
+    })
+    assert.equal(dump.status, 0, dump.error?.message ?? dump.stderr)
+    const parsed = JSON.parse(dump.stdout)
+    assert.deepEqual(Object.keys(parsed), ['gdrive'])
+    const { type, client_id, client_secret, scope, token, ...other } = parsed.gdrive
+    assert.equal(type, 'drive')
+    assert.equal(scope, 'drive.file')
+    assert.deepEqual(other, {})
+    const refresh = JSON.parse(token).refresh_token
+    assert.ok(refresh)
+    // PBS runs on Linux. Check its real reader against both versions of the
+    // generated config in CI, using only the synthetic vault.
+    if (process.platform === 'linux') {
+      const gateway = spawnSync('python3', ['-B', '-c',
+        'import gateway,json,sys; print(json.dumps(gateway.drive_identity(sys.stdin.read())))'], {
+        cwd: new URL('../../platform/', import.meta.url), input: value, encoding: 'utf8', timeout: 10000,
+      })
+      assert.equal(gateway.status, 0, gateway.error?.message ?? gateway.stderr)
+      assert.deepEqual(JSON.parse(gateway.stdout), { type, client_id, client_secret, scope, refresh })
+    }
+    return { client_id, client_secret, refresh }
+  }
+  const inspectAll = () => [lab.item(0, 'vm-backup'), lab.item(0, 'backup'), lab.item(2, 'backup')].map(inspect)
+  await lab.execute('init', { staging: true })
+  const before = inspectAll()
+  assert.equal(new Set(before.map(g => g.client_id)).size, 3)
+  assert.equal(before[2].client_id, lab.envs.staging.variables.STAGING_DRIVE_CLIENT_ID)
+  await lab.rotate(['drive'], { staging: true })
+  const after = inspectAll()
+  for (const [i, next] of after.entries()) {
+    assert.equal(next.client_id, before[i].client_id)
+    assert.equal(next.client_secret, before[i].client_secret)
+    assert.notEqual(next.refresh, before[i].refresh)
+  }
 })
 
 // The pinned cf program parses the real argv and serializes every request.

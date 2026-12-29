@@ -87,6 +87,7 @@ export class Providers extends IO {
   async choose(message, choices) {
     if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + message, 'input_required', 3)
     this.prompts.push(message)
+    if (this.decline && message.includes(this.decline) && message.startsWith('Use this Google account')) return 'stop'
     if (message.includes('Cloudflare domain')) {
       const idx = this.choice ? Number(this.choice) - 1 : 0
       return choices[idx]?.value ?? this.choice
@@ -363,7 +364,13 @@ export class Providers extends IO {
       return { aud: bearer, scope: this.wrongScope ? 'drive' : 'https://www.googleapis.com/auth/drive.file' }
     }
     assert.equal(host, 'www.googleapis.com')
-    if (path.includes('about?')) return { user: { permissionId: 'same-google-owner' } }
+    if (path.includes('about?')) {
+      assert.equal(path, '/drive/v3/about?fields=user(permissionId,emailAddress),storageQuota(limit,usage)')
+      return {
+        user: { permissionId: 'same-google-owner', emailAddress: 'personal@example.test' },
+        storageQuota: { limit: '5497558138880', usage: '1649267441664', usageInDrive: '123' },
+      }
+    }
     if (method === 'POST') {
       this.writes.push('sentinel')
       this.marker = 'private-marker'
