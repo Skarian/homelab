@@ -197,6 +197,30 @@ class Tunnels(unittest.TestCase):
             self.sync(**ids)
         self.assertEqual(len(self.api.writes), 1)
 
+    def test_preflight_rechecks_the_trial_route_even_when_pinned(self):
+        _, pins = self.sync()
+        self.api.tunnels[pins["trial"]]["name"] = "legacy"
+        record = next(iter(self.api.dns.values()))
+        del record["comment"]
+        self.api.writes.clear()
+
+        def check():
+            return cf.reconcile(self.api, self.specs, account, zone, pins, True,
+                                trial_only=True, preflight=True)
+
+        config = self.api.configs[pins["trial"]]
+        config["ingress"][0]["path"] = ".*"
+        with self.assertRaisesRegex(ValueError, "replace different"):
+            check()
+        self.assertFalse(self.api.writes)
+        config["ingress"][0]["path"] = "^/$"
+        self.assertEqual(check(), (["trial DNS"], pins))
+        self.assertEqual(check(), ([], pins))
+        record["content"] = "other.cfargotunnel.com"
+        with self.assertRaisesRegex(ValueError, "repoint"):
+            check()
+        self.assertEqual(len(self.api.writes), 1)
+
     def test_conflicts_and_identity(self):
         _, ids = self.sync()
         uid = ids["trial"]

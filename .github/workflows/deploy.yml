@@ -1,5 +1,5 @@
 name: Deploy
-run-name: ${{ inputs.check_dispatch && 'Enrollment dispatch check' || inputs.credential_rotation && format('Credential rollout {0}', inputs.receipt) || '' }}
+run-name: ${{ inputs.check_dispatch && 'Enrollment dispatch check' || inputs.credential_rotation && format('Credential rollout {0}', inputs.receipt) || inputs.activate_revision && format('First deployment {0}', inputs.reason) || inputs.live_test && inputs.receipt && format('Live trial {0}', inputs.receipt) || '' }}
 
 on:
   push:
@@ -30,11 +30,14 @@ on:
       reason:
         description: Why this deployment was requested
         required: false
+      activate_revision:
+        description: Exact first-install commit approved through homelab activate
+        type: string
       credential_rotation:
         description: Pending owner request ID from homelab credentials rotate
         type: string
       receipt:
-        description: Public attempt ID from homelab credentials rotate
+        description: Public attempt ID from homelab credentials rotate or preflight
         type: string
 
 permissions:
@@ -48,11 +51,12 @@ concurrency:
 
 jobs:
   deploy:
+    name: deploy (${{ matrix.pass }})
     strategy:
       max-parallel: 1
       matrix:
         pass: ${{ fromJSON(inputs.trial && '["interrupt","resume"]' || '["deploy"]') }}
-    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.tunnels_only && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true')
+    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.tunnels_only && (inputs.live_test || inputs.trial || vars.LAB_ENABLED == 'true' || (inputs.activate_revision && github.actor == github.repository_owner))
     runs-on: ubuntu-24.04
     environment: production
     env:
@@ -65,6 +69,19 @@ jobs:
       TF_IN_AUTOMATION: "true"
       WRANGLER_SEND_METRICS: "false"
     steps:
+      - &check-preflight
+        name: Check the owner and deployment switches before a setup rehearsal
+        if: inputs.live_test && inputs.receipt
+        env:
+          RECEIPT: ${{ inputs.receipt }}
+          ENABLED: ${{ vars.LAB_ENABLED }}
+          OTHER: ${{ inputs.trial || inputs.credential_rotation || '' }}
+        run: |
+          [[ $RECEIPT =~ ^[0-9a-f]{24}$ && -z $OTHER && $ENABLED != true &&
+             $GITHUB_ACTOR == "$GITHUB_REPOSITORY_OWNER" && $GITHUB_RUN_ATTEMPT == 1 ]] || {
+            echo 'Run homelab preflight as the repository owner with production turned off.' >&2
+            exit 1
+          }
       - name: Check private dashboard dependencies before touching the fleet
         if: ${{ !inputs.live_test && !inputs.trial && (vars.LAB_VM_BACKUP == 'true' || vars.LAB_PLATFORM == 'true' || vars.LAB_SSO == 'true') && vars.LAB_DASHBOARDS != 'true' }}
         run: |
@@ -81,6 +98,20 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
           persist-credentials: false
+      - name: Limit first deployment to the approved main revision and one new host
+        if: inputs.activate_revision
+        env:
+          REVISION: ${{ inputs.activate_revision }}
+          ATTEMPT: ${{ inputs.reason }}
+          ENABLED: ${{ vars.LAB_ENABLED }}
+          CONFLICT: ${{ inputs.live_test || inputs.trial || inputs.credential_rotation || inputs.receipt || '' }}
+        run: |
+          [[ $GITHUB_ACTOR == "$GITHUB_REPOSITORY_OWNER" && $GITHUB_RUN_ATTEMPT == 1 &&
+             $ATTEMPT =~ ^[0-9a-f]{24}$ && $GITHUB_SHA == "$REVISION" && $ENABLED != true && -z $CONFLICT ]] || {
+            echo 'Run homelab activate as the owner against the approved commit on main.' >&2
+            exit 1
+          }
+          jq -e 'type == "object" and length == 1 and all(.[]; .generation == 1 and .replace_generation == null)' hosts.json >/dev/null
       - &production
         name: Resolve the lab domain and production vault
         env:
@@ -89,12 +120,13 @@ jobs:
         run: bash config/production.sh
 
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
-        if: ${{ !inputs.live_test && !inputs.credential_rotation }}
+        if: ${{ !inputs.live_test && !inputs.credential_rotation && !inputs.activate_revision }}
         with:
           terraform_version: 1.14.0
           terraform_wrapper: false
 
       - name: Install Ansible
+        if: ${{ !inputs.activate_revision }}
         run: |
           python3 -m venv "$RUNNER_TEMP/ansible"
           "$RUNNER_TEMP/ansible/bin/pip" install -r deploy/requirements.txt
@@ -110,7 +142,7 @@ jobs:
           docker build -t homelab-pbs-trial:4.2.16 tests/backup
 
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
-        if: ${{ !inputs.live_test }}
+        if: ${{ !inputs.live_test && !inputs.activate_revision }}
         with:
           oauth-client-id: ${{ vars.TAILSCALE_FEDERATED_CLIENT_ID }}
           audience: ${{ vars.TAILSCALE_FEDERATED_AUDIENCE }}
@@ -128,6 +160,8 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           REQUEST: ${{ inputs.credential_rotation }}
+          FIRST_DEPLOYMENT: ${{ inputs.activate_revision }}
+          FIRST_ATTEMPT: ${{ inputs.reason }}
           RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
           RECEIPT: ${{ inputs.receipt }}
           BACKUP_SETUP: ${{ inputs.backup_setup }}
@@ -202,6 +236,7 @@ jobs:
           CREDENTIAL_ROTATION: ${{ steps.rotation.outputs.request }}
           PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
           LAB_MONITORING: ${{ vars.LAB_MONITORING }}
+          FIRST_DEPLOYMENT: ${{ inputs.activate_revision }}
           PUSH_BASE: ${{ github.event.before }}
           TRIAL_PASS: ${{ matrix.pass }}
           GH_TOKEN: ${{ inputs.live_test && github.token || '' }}
@@ -335,7 +370,7 @@ jobs:
               --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID}')"
 
   public-tunnel:
-    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.trial && !inputs.credential_rotation && (inputs.tunnels_only || inputs.live_test || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan')
+    if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.trial && !inputs.credential_rotation && !inputs.activate_revision && (inputs.tunnels_only || inputs.live_test || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan')
     runs-on: ubuntu-24.04
     environment: production
     concurrency:
@@ -344,6 +379,7 @@ jobs:
     permissions:
       contents: read
     steps:
+      - *check-preflight
       - name: Check tunnel-only dispatch settings
         if: inputs.tunnels_only && (inputs.live_test || (vars.LAB_TUNNELS != 'true' && vars.LAB_TUNNELS != 'plan') || inputs.backup_setup != 'verify')
         run: |
@@ -362,7 +398,7 @@ jobs:
             /deploy/enrollment.py
       - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
-        if: vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan'
+        if: vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan' || (inputs.live_test && inputs.receipt)
         id: tunnels
         with:
           export-env: false
@@ -378,19 +414,21 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
           CLOUDFLARE_TUNNEL_IDS: ${{ vars.CLOUDFLARE_TUNNEL_IDS }}
-          APPLY: ${{ vars.LAB_TUNNELS == 'true' }}
+          APPLY: ${{ vars.LAB_TUNNELS == 'true' || (inputs.live_test && inputs.receipt != '') }}
           LIVE: ${{ inputs.live_test }}
+          PREFLIGHT: ${{ inputs.live_test && inputs.receipt != '' }}
         run: |
           args=()
           if [[ $APPLY == true ]]; then
             args+=(--apply)
             if [[ $LIVE == true ]]; then args+=(--trial-connector); fi
+            if [[ $PREFLIGHT == true ]]; then args+=(--preflight); fi
           fi
           python3 -B deploy/tunnels.py "${args[@]}"
       - *reporting-login
       - *reporting-step
       - name: Load the pre-migration connector until management is enabled
-        if: inputs.live_test && vars.LAB_TUNNELS != 'true'
+        if: inputs.live_test && !inputs.receipt && vars.LAB_TUNNELS != 'true'
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
           export-env: true

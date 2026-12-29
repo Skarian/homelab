@@ -70,7 +70,7 @@ async function service(tenant: Tailnet, env: Environment, zone: string, domain: 
   const name = 'svc:backup-staging'
   let address = env.get('STAGING_VIP')
   if (!address || tenant.token) {
-    await tenant.authorize(true)
+    check(tenant.token, 'Run homelab init --staging to verify the staging service.')
     const path = 'tailnet/-/services'
     const services = (await tenant.api('list staging services', path)).vipServices
     check(Array.isArray(services), 'Could not read the Tailscale service list. Check Tailscale Services access before retrying.')

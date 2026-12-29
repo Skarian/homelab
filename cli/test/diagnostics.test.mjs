@@ -58,21 +58,22 @@ test('partial setup finds every missing tag together, reuses the key and creates
   const p = resumed(t)
   const request = p.request.bind(p)
   const calls = []
-  let policyReads = 0
+  p.policy = JSON.stringify({ grants: [], tagOwners: { 'tag:private': [secret] } })
   p.request = async (host, path, opts) => {
     if (host === 'api.tailscale.com' && opts.bearer) {
       calls.push([opts.method, path, opts.bearer, opts.activity])
-      if (path.endsWith('/acl') && ++policyReads === 1) return { tagOwners: { 'tag:private': [secret] } }
     }
     return request(host, path, opts)
   }
   await p.execute()
-  assert.equal(policyReads, 2)
+  assert.equal(calls.filter(([method, path]) => path.endsWith('/acl') && method === 'GET').length, 2)
+  assert.match(p.policy, /tag:private/)
+  assert.equal(p.writes.filter(w => w === 'policy').length, 1)
   assert.equal(new Set(calls.map(call => call[2])).size, 1)
-  assert.deepEqual(calls.slice(0, 3).map(c => c[1]), ['/api/v2/device/node', '/api/v2/tailnet/-/acl', '/api/v2/tailnet/-/acl'])
+  assert.deepEqual(calls.slice(0, 3).map(c => c[1]), ['/api/v2/device/node', '/api/v2/tailnet/-/acl', '/api/v2/tailnet/-/settings'])
   assert.deepEqual(calls.filter(c => c[0] === 'POST').map(c => c[3]),
-    ['Tailscale · create the dashboard OAuth client for tag:homelab-issuer...'])
-  assert.match(p.output.join('\n'), /tag:ci.*tag:homelab-test.*tag:homelab-issuer/)
+    ['Validating Tailscale policy changes...', 'Saving Tailscale policy...', 'Tailscale · create the dashboard OAuth client for tag:homelab-issuer...'])
+  assert.match(p.output.join('\n'), /tag:ci.*tag:homelab-test.*tag:homelab-issuer/s)
   assert.doesNotMatch(p.output.join('\n'), /tag:private|NEVER_ECHO/)
   const before = calls.length
   await p.execute()
@@ -135,11 +136,11 @@ test('a malformed successful response identifies every failed Tailscale invarian
 
 test('stopping on a policy gap makes no Tailscale writes, explains what is missing and reminds the owner to revoke', async t => {
   const p = new Providers(t)
-  const request = p.request.bind(p)
-  p.decline = 'Check the saved tags'
-  p.request = (host, path, opts) => path.endsWith('/acl') ? { tagOwners: {} } : request(host, path, opts)
-  await assert.rejects(p.execute('init', { staging: true }), /tag:backup-staging/)
+  p.decline = 'Apply these Tailscale changes'
+  await assert.rejects(p.execute('init', { staging: true }), { exit: 130 })
   assert.deepEqual(p.keys, {})
+  assert.match(p.output.join('\n'), /tag:backup-staging/)
+  assert.ok(!p.writes.includes('policy'))
   assert.match(p.output.join('\n'), /Revoke your temporary Tailscale API key/)
 })
 
@@ -147,22 +148,13 @@ test('enrollment requests one tag, detects old rules and requires the identity t
   for (const sso of [false, true]) {
     const p = new Providers(t)
     p.repoVars.LAB_SSO = String(sso)
-    const request = p.request.bind(p)
-    p.decline = 'Check the saved tags'
-    p.request = async (host, path, opts) => {
-      const result = await request(host, path, opts)
-      if (path.endsWith('/acl')) {
-        result.tagOwners['tag:homelab-test'] = ['autogroup:admin']
-        delete result.tagOwners['tag:homelab-idp']
-      }
-      return result
-    }
-    await assert.rejects(p.execute(), error => {
-      assert.match(error.message, /Add "tag:homelab-test" to the owners/)
-      assert.equal(error.message.includes('tag:homelab-idp'), sso)
-      return true
-    })
+    p.policy = '{"tagOwners":{"tag:homelab-test":["autogroup:admin"]},"grants":[]}'
+    p.decline = 'Apply these Tailscale changes'
+    await assert.rejects(p.execute(), { exit: 130 })
+    assert.match(p.output.join('\n'), /Update tag:homelab-test.*Add tag:homelab-test/)
+    assert.equal(p.output.join('\n').includes('tag:homelab-idp'), sso)
     assert.deepEqual(p.keys, {})
+    assert.ok(!p.writes.some(w => ['policy','settings','preferences'].includes(w)))
   }
 })
 

@@ -48,22 +48,22 @@ connections to ports 8443 and 8007 remain blocked. No public proxy, Funnel,
 wildcard hostname or workload route is involved. The public DNS records
 contain tailnet IPs. Certificate transparency logs will contain the names.
 
-Before enabling this on trusted main, arrange the following once.
+Before enabling this on trusted main, review what `homelab init` configured.
 
-1. Set `PLATFORM_TAILNET` to the exact MagicDNS suffix (such as
-   `example.ts.net`). Authorize the dedicated client in `dashboards/client-id`
-   and `dashboards/client-secret` in the lab vault to create auth keys only
-   via the [issuer tag](../docs/operations.md) for `tag:homelab-pdm` and
+1. Setup saves the exact MagicDNS suffix in `PLATFORM_TAILNET`. The
+   dedicated client in `dashboards/client-id` and `dashboards/client-secret`
+   can create auth keys via the [issuer tag](../docs/operations.md#tailscale-access)
+   for `tag:homelab-pdm` and
    `tag:homelab-pbs`. The client stays on the runner.
    Each new VM receives a single-use, ten-minute join key for its own tag.
-2. Grant the owner and `tag:ci` TCP 443 to the two appliances. Allow
+2. The proposed rules give the owner and `tag:ci` TCP 443 to both appliances. They allow
    `tag:homelab-pdm` to reach `tag:homelab` on TCP 8006, and `tag:homelab` to
    reach `tag:homelab-pbs` on TCP 443. Avoid broader matching grants. Check
    with a non-owner device and verify a tagged appliance cannot initiate
    other connections. Keep the enrollment test tag separate.
-3. Approve the current Let's Encrypt subscriber agreement and put its
-   exact PDF URL in `ACME_TERMS`. Store the contact in `dashboards/email`
-   and a dedicated Cloudflare DNS edit token limited to the lab zone in
+3. Setup saves the approved Let's Encrypt agreement URL in `ACME_TERMS`,
+   the contact in `dashboards/email` and a dedicated Cloudflare DNS edit
+   token limited to the lab zone in
    `dashboards/dns-token`. This token remains on both appliances for renewal.
    It can edit all DNS records in the zone, including enrollment and host
    names. Only proceed if both VMs can be trusted with this permission.
@@ -86,10 +86,10 @@ renewal settings on both VMs. Check the certificate and renewal logs too.
 ## Owner sign-in
 
 Enable `LAB_SSO=true` only after private HTTPS works. Keep the owner on
-an untagged Tailscale device. Add the issuer grant from the
-[network policy](../docs/operations.md), and verify the owner's complete
-Tailscale email claim before saving it as `dashboards/owner` in the lab
-vault. This identity receives administrator access in PDM and read-only
+an untagged Tailscale device. Before the next deployment, run
+`homelab init --review-policy` to approve the issuer grant, MagicDNS
+and HTTPS settings. Verify the owner’s Tailscale email claim matches
+`dashboards/owner` in the lab vault. This identity receives administrator access in PDM and read-only
 `Audit` access in PBS. Management controls the issuer and can impersonate
 its users. Use the separate `Proxmox backup console` login (`root@pam`)
 for changes to backups, retention and permissions. Keep API tokens off

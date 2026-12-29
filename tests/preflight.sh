@@ -27,13 +27,21 @@ gh() {
     */runs/123/jobs*)
       jq -n --arg job "$job" 'if $job=="empty" then {total_count:0,jobs:[]}
         else {total_count:1,jobs:[{conclusion:$job}]} end' ;;
-    */workflows/enrollment.yml/dispatches) touch "$work/iso" ;;
+    */workflows/enrollment.yml/dispatches)
+      if [[ -n ${RECEIPT:-} ]]; then
+        [[ $* == *"inputs[receipt]=$RECEIPT"* ]] || exit 1
+      else
+        [[ $* != *'inputs[receipt]'* ]] || exit 1
+      fi
+      touch "$work/iso"
+      echo 456 ;;
     *) exit 1 ;;
   esac
 }
 sleep() { [[ $1 == 5 ]]; }
 export -f gh sleep
 export title='Enrollment dispatch check'
+unset RECEIPT
 for job in skipped success empty bad-title; do
   rm -f "$work/queued" "$work/iso"
   if [[ $job == bad-title ]]; then title=Deploy; job=skipped; fi
@@ -43,3 +51,10 @@ for job in skipped success empty bad-title; do
     [[ -f $work/queued && ! -f $work/iso && ( $job != skipped || $title == Deploy ) ]]
   fi
 done
+export title='Enrollment dispatch check' job=skipped
+rm -f "$work/queued" "$work/iso"
+if RECEIPT=invalid bash -eo pipefail "$work/run"; then exit 1; fi
+[[ ! -e $work/queued && ! -e $work/iso ]]
+RECEIPT=1234567890abcdef12345678 bash -eo pipefail "$work/run" > "$work/output"
+[[ -e $work/iso ]]
+grep -Fq '/actions/runs/456' "$work/output"

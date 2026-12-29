@@ -1,4 +1,5 @@
 name: Backup rehearsal
+run-name: ${{ inputs.receipt && format('Backup rehearsal {0}', inputs.receipt) || '' }}
 
 on:
   pull_request:
@@ -27,6 +28,9 @@ on:
       - proxmox/ansible.cfg
   workflow_dispatch:
     inputs:
+      receipt:
+        description: Public attempt ID from homelab preflight
+        type: string
       drive:
         description: Repeat against a disposable Google Drive directory on main
         type: boolean

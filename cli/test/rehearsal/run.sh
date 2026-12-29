@@ -9,7 +9,7 @@ echo "b6be8819e3c19ce4eaa9abb0e65a7bf4bd795087232f03499fb1320b09492603  $bin/tai
 dpkg-deb -x "$bin/tailscale.deb" "$bin/package"
 cp "$bin/package/usr/bin/tailscale" "$bin/"
 chmod 755 "$bin"
-hosts=(api.github.com api.tailscale.com acme-v02.api.letsencrypt.org oauth2.googleapis.com www.googleapis.com)
+hosts=(api.github.com api.tailscale.com acme-v02.api.letsencrypt.org oauth2.googleapis.com www.googleapis.com enroll.example.test)
 args=()
 for host in "${hosts[@]}"; do args+=(--add-host "$host:127.0.0.1"); done
 # No checkout credentials, user profiles, host sockets, or routes off loopback.

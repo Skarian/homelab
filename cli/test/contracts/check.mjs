@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import Ajv from 'ajv'
 import { parse } from 'yaml'
+import { parse as hujson } from 'jsonc-parser'
 import snapshot from './requests.json' with { type: 'json' }
 
 const bodies = new Ajv({ strict: true, strictTypes: false })
@@ -30,10 +31,12 @@ function valid(validator, value, context) {
 export function checkRequest(provider, method, path, data) {
   const { pathname, searchParams, hash, origin } = new URL(path, 'https://offline.test')
   assert.ok(!hash && origin === 'https://offline.test', 'Expected a relative API route')
-  const route = providers[provider].find(entry => entry.pattern.test(method + ' ' + pathname))
+  // A Git reference can contain slashes (heads/<branch>).
+  const matched = pathname.replace(/(\/git\/matching-refs\/)(.+)$/, (_, prefix, ref) => prefix + encodeURIComponent(ref))
+  const route = providers[provider].find(entry => entry.pattern.test(method + ' ' + matched))
   assert.ok(route, 'Undeclared ' + provider + ' operation ' + method + ' ' + pathname)
   if (route.path) {
-    const values = route.pattern.exec(method + ' ' + pathname).groups
+    const values = route.pattern.exec(method + ' ' + matched).groups
     for (const [name, value] of Object.entries(values)) values[name] = decodeURIComponent(value)
     valid(route.path, values, route.route + ' path')
   }
@@ -44,7 +47,7 @@ export function checkRequest(provider, method, path, data) {
   else assert.ok(data === undefined, route.route + ' has no request body')
 
   // Some constraints are only in the provider's prose or specific to this lab.
-  if (provider === 'tailscale' && method === 'POST') {
+  if (provider === 'tailscale' && method === 'POST' && pathname.endsWith('/keys')) {
     if (data.capabilities) {
       assert.deepEqual(data, { expirySeconds: 90 * 86400, capabilities: {
         devices: { create: { reusable: false, preauthorized: true, ephemeral: false, tags: ['tag:homelab'] } },
@@ -68,7 +71,7 @@ export function checkRequest(provider, method, path, data) {
 }
 
 function dispatch(name, inputs) {
-  assert.ok(['credentials.yml', 'deploy.yml'].includes(name), 'Unexpected setup workflow')
+  assert.ok(['credentials.yml', 'deploy.yml', 'preflight.yml', 'backup-test.yml'].includes(name), 'Unexpected setup workflow')
   if (!workflows.has(name)) {
     const file = new URL('../../../.github/workflows/' + name, import.meta.url)
     workflows.set(name, parse(readFileSync(file, 'utf8')).on.workflow_dispatch.inputs)
@@ -86,7 +89,16 @@ function dispatch(name, inputs) {
     if (spec.type === 'boolean') assert.match(value, /^(true|false)$/)
     if (spec.type === 'choice') assert.ok(spec.options.includes(value), 'Invalid choice for ' + field)
   }
-  if (name === 'deploy.yml' && !inputs.credential_rotation)
+  if (name === 'preflight.yml' || name === 'backup-test.yml' || inputs.live_test) {
+    const { receipt, ...flags } = inputs
+    assert.match(receipt, /^[a-f0-9]{24}$/)
+    assert.deepEqual(flags, name === 'preflight.yml' ? { check_recovery: 'true' } :
+      name === 'backup-test.yml' ? { native: 'true', drive: 'true' } : { live_test: 'true' })
+  } else if (name === 'deploy.yml' && inputs.activate_revision) {
+    assert.deepEqual(Object.keys(inputs).sort(), ['activate_revision', 'reason'])
+    assert.match(inputs.activate_revision, /^[a-f0-9]{40}$/)
+    assert.match(inputs.reason, /^[a-f0-9]{24}$/)
+  } else if (name === 'deploy.yml' && !inputs.credential_rotation)
     assert.ok(inputs.check_dispatch === 'true' && inputs.trial === '', 'A test dispatch must skip every job')
 }
 
@@ -136,9 +148,27 @@ export function checkHttp(host, path, options) {
   if (host === 'oauth2.googleapis.com' || (host === 'api.tailscale.com' && path === '/api/v2/oauth/token'))
     return oauth(host, path, options)
   if (host === 'acme-v02.api.letsencrypt.org') return assert.equal(method + ' ' + path, 'GET /directory')
+  if (host.startsWith('enroll.') && path === '/status') {
+    assert.equal(method, 'GET')
+    assert.equal(headers.Accept, 'application/json')
+    assert.match(headers.Authorization, /^Basic /)
+    return
+  }
   assert.ok(bearer, 'Missing provider authorization')
   if (host === 'api.tailscale.com') {
     assert.ok(path.startsWith('/api/v2/'))
+    if (path.includes('/acl')) {
+      assert.equal(headers.Accept, path.endsWith('/validate') ? 'application/json' : 'application/hujson')
+      if (method === 'POST') {
+        const errors = []
+        hujson(data, errors, { allowTrailingComma: true })
+        assert.deepEqual(errors, [])
+        assert.equal(headers['Content-Type'], 'application/hujson')
+        if (path.endsWith('/acl')) assert.match(headers['If-Match'], /^"[^"\s,]+"$/)
+      }
+    }
+    if (method === 'PATCH' && path.endsWith('/settings')) assert.deepEqual(data, { httpsEnabled: true })
+    if (method === 'POST' && path.endsWith('/preferences')) assert.deepEqual(data, { magicDNS: true })
     return checkRequest('tailscale', method, path.slice('/api/v2'.length), data)
   }
   if (host === 'api.github.com') {

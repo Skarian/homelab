@@ -19,13 +19,16 @@ const account = '/accounts/{account_id}'
 const net = '/tailnet/{tailnet}'
 const routes = {
   github: {
-    '/user': 'get', [repo]: 'get', [repo + '/contents/{path}']: 'get',
-    [repo + '/actions/variables']: 'get post', [repo + '/actions/variables/{name}']: 'get',
+    '/user': 'get', [repo]: 'get', [repo + '/contents/{path}']: 'get', [repo + '/commits/{ref}']: 'get',
+    [repo + '/actions/variables']: 'get post', [repo + '/actions/variables/{name}']: 'get patch',
+    [repo + '/git/matching-refs/{ref}']: 'get', [repo + '/git/trees']: 'post',
+    [repo + '/git/commits']: 'post', [repo + '/git/refs']: 'post', [repo + '/pulls']: 'get post',
     [repo + '/actions/secrets']: 'get', [repo + '/environments']: 'get',
     [env]: 'get put', [env + '/deployment-branch-policies']: 'get post',
     [env + '/variables']: 'get post', [env + '/variables/{name}']: 'get patch',
     [env + '/secrets']: 'get', [env + '/secrets/public-key']: 'get', [env + '/secrets/{secret_name}']: 'get put',
     [repo + '/actions/workflows/{workflow_id}']: 'get',
+    [repo + '/actions/workflows/{workflow_id}/enable']: 'put',
     [repo + '/actions/workflows/{workflow_id}/dispatches']: 'post',
     [repo + '/actions/workflows/{workflow_id}/runs']: 'get',
     [repo + '/actions/runs/{run_id}']: 'get', [repo + '/actions/runs/{run_id}/jobs']: 'get',
@@ -37,10 +40,12 @@ const routes = {
     [account + '/tokens']: 'get post', [account + '/tokens/permission_groups']: 'get',
     [account + '/tokens/{token_id}']: 'get delete', [account + '/r2/buckets']: 'get post',
     [account + '/r2/buckets/{bucket_name}']: 'get', [account + '/cfd_tunnel']: 'get',
+    [account + '/cfd_tunnel/{tunnel_id}/configurations']: 'get',
     [account + '/workers/scripts-search']: 'get', [account + '/workers/scripts']: 'get',
   },
   tailscale: {
-    '/device/{deviceId}': 'get', [net + '/acl']: 'get', [net + '/keys']: 'get post',
+    '/device/{deviceId}': 'get', [net + '/acl']: 'get post', [net + '/acl/validate']: 'post',
+    [net + '/settings']: 'get patch', [net + '/dns/preferences']: 'get post', [net + '/keys']: 'get post',
     [net + '/keys/{keyId}']: 'get delete', [net + '/services']: 'get',
     [net + '/services/{serviceName}']: 'get put',
   },
@@ -103,7 +108,12 @@ function openapi(doc, selection) {
         if (p.in === 'query' && p.required) (rule.required ??= []).push(p.name)
       }
       if (method === 'get' || !op.requestBody) continue
-      let body = deref(doc, op.requestBody).content['application/json'].schema
+      const format = path.startsWith(net + '/acl') ? 'application/hujson' : 'application/json'
+      let body = deref(doc, op.requestBody).content[format].schema
+      if (path === net + '/settings') {
+        const { httpsEnabled } = deref(doc, body).properties
+        body = { type: 'object', properties: { httpsEnabled }, required: ['httpsEnabled'] }
+      }
       if (key === 'POST /zones/{zone_id}/dns_records') {
         // Staging creates only A records. Select that variant from the union.
         const variants = deref(doc, body).anyOf.flatMap(x => deref(doc, x).oneOf)
@@ -132,8 +142,11 @@ function drive(doc) {
   return result
 }
 
-const snapshot = {}
+const only = process.argv[3]
+if (only) assert.ok(Object.hasOwn(sources, only), 'Unknown provider')
+const snapshot = only ? JSON.parse(readFileSync(new URL('requests.json', import.meta.url), 'utf8')) : {}
 for (const [name, source] of Object.entries(sources)) {
+  if (only && only !== name) continue
   let bytes
   if (process.argv[2]) bytes = readFileSync(join(process.argv[2], name))
   else {

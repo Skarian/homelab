@@ -6,58 +6,64 @@ doesn't have to take a running VM or its backups down with it.
 
 ## Before using the USB
 
-1. Start with local `homelab doctor` in your own fork. Use
-   `homelab doctor --providers` if you need to check sign-ins. Review
-   the access and change prompts in [`homelab init`](credentials.md) and the
-   [provider setup](operations.md#one-time-setup) together. Check the
-   repository, the protected main-only environment, job permissions, vault
-   access, tailnet policy and ownership of the DNS names. Verify that
-   `config/domain` matches the domain shown by setup before enrollment.
-   Keep `LAB_ENABLED`
-   off while testing. A successful pull request or a manual rehearsal
-   doesn't authorize a production install.
-2. Verify you can open the installer Login on your phone and the recovery
-   vault from a second device. Check that you hold the private key matching
-   the **LAN recovery** public key in the vault. In a private terminal,
-   compare the two SHA256 fingerprints below. Use a trusted public-key
-   copy. Neither file belongs in Git or Actions. Use these commands in
-   PowerShell or a macOS terminal. Stop if either command fails.
+Run these commands in the same trusted checkout on your Mac or Windows PC.
+Use `--dry-run` with any of the four setup commands to review the plan
+first. Keep `LAB_ENABLED` off until activation.
 
-   ```bash
-   ssh-keygen -y -f ./recovery-key | ssh-keygen -lf -
-   ssh-keygen -lf ./trusted-recovery-key.pub
-   ```
+1. **Check the computer.** Run `homelab doctor`. If you need to check
+   sign-ins, use `homelab doctor --providers`. Review any proposed sign-in
+   or tool installation first.
+2. **Set up the lab.** Run [`homelab init`](credentials.md). Confirm the
+   GitHub fork, domain, owner and vaults. Review the [Tailscale changes](operations.md#one-time-setup)
+   and follow the provider consent prompts. You can rerun the same command
+   after an interruption. Keep the private LAN recovery key outside Git.
+3. **Choose the first host.** If the inventory is empty, run
+   `homelab host add node01` with your preferred permanent name. This opens
+   a public pull request for one host at generation 1 with no VMs. It uses
+   GitHub's `main` and leaves local changes, including `config/domain`,
+   out of the PR. Review the diff and checks and merge it. Rerunning finds
+   a matching proposal or an already declared name. For a first VM at
+   enrollment, add [a VM declaration](operations.md#first-vm-on-enrollment)
+   to the branch before merging. An OS drive on `local-lvm` and an enabled
+   guest agent are sufficient. Keep the same generation for VM changes.
+4. **Rehearse on that commit.** Run `homelab preflight`. Confirm that
+   you can open the installer Login on your phone and reach the recovery
+   vault on a second device. Choose your recovery key. Local OpenSSH
+   checks it against the saved public key. Enter the passphrase directly
+   into OpenSSH. The private key stays on this computer.
 
-3. Run **Enrollment preflight** on main. After approving the recovery vault,
-   select [the optional recovery check](operations.md#emergency-login)
-   and confirm the **recovery** job passed. Check the resulting ISO run and
-   the skipped **Enrollment dispatch check** jobs. Rehearse **Deploy**
-   with `live_test` selected. Confirm both generations, the restored VM,
-   the callbacks and the [cleanup results](operations.md#live-test).
-   For [managed tunnels](operations.md#cloudflare-tunnels), include the
-   existing trial tunnel ID, check a `tunnels_only` plan, and after approved
-   reconciliation repeat the run to confirm it proposes zero writes.
-   Run **Backup rehearsal** with `native` and `drive` to test a different
-   disk layout. These use disposable machines. Real providers are involved.
-4. Stop if any required check failed, the wrong account is selected or the
-   recovery material is missing.
-   Get approval before provisioning real credentials, changing access,
-   enabling production or writing [the USB](operations.md#usb-image). Confirm the exact
-   physical machine, intended erase target and connected drives separately.
+   The CLI verifies the saved credentials, creates or reuses two
+   [recovery test logins](operations.md#emergency-login) and checks that
+   the enrollment token can dispatch the installer test. It follows that
+   virtual install, the [two-generation live trial](operations.md#live-test)
+   and a native encrypted Google Drive backup and restore on a different
+   disk layout. It also prepares the [dedicated trial tunnel](operations.md#cloudflare-tunnels).
+   The machines and backup data are disposable. The recovery test items,
+   managed trial tunnel and DNS record persist. Allow several hours and
+   real provider usage. Inspect any failed cleanup in the linked run.
+
+   Run `homelab preflight` again after an interruption. The CLI looks up
+   matching runs by their saved IDs in the private setup record. It can
+   follow an in-progress run and repeat a failed check. A new commit or
+   changed settings require a new rehearsal.
+5. **Publish enrollment.** Run `homelab activate`. Check the domain, host
+   and commit and approve the first deployment. It needs exactly one
+   first-generation host. The CLI checks the required jobs on the same
+   revision and the workflow checks your saved approval. The runner
+   verifies the emergency Login and publishes the Worker. The CLI checks
+   the live revision, empty ledger, pending host and closed enrollment
+   gate before setting the repository variable `LAB_ENABLED=true`.
+   This turns on future deployments from `main`. An interrupted run can
+   be checked again with `homelab activate`. Stop if a check reports
+   a different deployment or an unexpected enrollment record.
 
 ## First enrollment, after approval
 
-- In a short branch add one permanent name with `generation` 1 to
-  [the enrollment inventory](../hosts.json). For the quickest path, declare
-  [one disposable VM](operations.md#first-vm-on-enrollment) in the same PR.
-  Use the OS drive's `local-lvm` and enable the guest agent. The enrollment
-  callback will measure the host and deploy the VM without another PR.
-  You can also start empty. Review the diff and checks before merging.
-  Ordinary VM changes keep the same generation.
-- Once the real provider setup is complete, enable `LAB_ENABLED` and run
-  **Deploy** on main. Check that the correct recovery Login exists in
-  1Password, the right Worker is published and its ledger matches the
-  inventory using `homelab enrollment status`. Only then review and run
+- Run `homelab usb download` and write the verified
+  [installer](operations.md#usb-image) to the intended USB. Check
+  `homelab enrollment status` and verify the emergency Login is
+  available in your recovery vault. Review the exact physical machine
+  and connected drives before using
   [`homelab enrollment open`](operations.md#enrollment-controls).
 - Use the [current installer](operations.md#usb-image) on the approved
   machine. Record the USB insertion time. Type the lab domain and compare

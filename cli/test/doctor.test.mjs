@@ -436,6 +436,37 @@ test('a Cloudflare token permission refusal explains the consent checkbox before
   assert.deepEqual(p.writes, [])
 })
 
+test('interactive init offers Cloudflare login only on a known failure and checks again before reading vaults', async t => {
+  for (const reason of ['expired', 'permission', 'declined', 'outage', 'still missing']) {
+    const p = new Checks(t)
+    const run = p.run.bind(p)
+    const calls = []
+    if (reason === 'expired' || reason === 'declined') p.session.tokenValid = false
+    if (reason === 'outage') p.session = null
+    if (reason === 'declined') p.decline = 'Sign in to Cloudflare'
+    p.terminal = async (tool, args) => {
+      assert.equal(p.reads.some(cmd => cmd.startsWith('op ')), false)
+      calls.push([tool, ...args])
+      p.session.tokenValid = true
+      return ''
+    }
+    p.run = (tool, args, opts) => {
+      if (tool === 'cf' && args.includes('permission-groups') &&
+          ((reason === 'permission' && !calls.length) || reason === 'still missing')) throw opts.failure('403 Forbidden')
+      return run(tool, args, opts)
+    }
+    if (reason === 'expired' || reason === 'permission') {
+      await p.execute()
+      assert.deepEqual(calls, [['cf', 'auth', 'login', ...(reason === 'permission' ? ['--force'] : [])]])
+    } else {
+      await assert.rejects(p.execute(), /Cancelled|verify Cloudflare|API Token Provisioning/)
+      assert.equal(calls.length, reason === 'still missing' ? 1 : 0)
+      assert.equal(p.reads.some(cmd => cmd.startsWith('op ')), false)
+      assert.deepEqual(p.writes, [])
+    }
+  }
+})
+
 test('one read reports all duplicate credential matches without private field data or extra calls', async t => {
   const p = new Checks(t)
   p.partialLab()
@@ -478,4 +509,70 @@ test('approval switches cannot be applied to unrelated commands or override tool
   for (const args of [['doctor', '--tools-only', '--providers'], ['doctor', '--allow-providers'],
     ['doctor', '--providers', '--allow-vaults'], ['init', '--yes'], ['health', '--allow-providers']])
     assert.throws(() => parse(args), { exit: 2 })
+})
+
+test('init previews and enables only the named disabled workflows with approval and verifies the results', async t => {
+  const p = new Checks(t)
+  const request = p.github.bind(p)
+  const disabled = new Map([['preflight', 'disabled_fork'], ['deploy', 'disabled_manually'], ['power', 'disabled_manually']])
+  const enabled = []
+  let blocked = true
+  p.github = (path, method, data) => {
+    const hit = /^actions\/workflows\/([\w-]+)\.yml(\/enable)?$/.exec(path)
+    if (!hit || !disabled.has(hit[1])) return request(path, method, data)
+    if (hit[2]) {
+      assert.equal(method, 'PUT')
+      enabled.push(hit[1])
+      if (!blocked || hit[1] !== 'preflight') disabled.delete(hit[1])
+      return {}
+    }
+    return { path: '.github/workflows/' + hit[1] + '.yml', state: disabled.get(hit[1]) }
+  }
+  const plan = await p.execute('init', preview)
+  assert.match(plan.text, /deploy\.yml, preflight\.yml/)
+  assert.doesNotMatch(plan.text, /power\.yml/)
+  p.decline = 'Apply these changes'
+  await assert.rejects(p.execute(), { exit: 130 })
+  assert.deepEqual(enabled, [])
+  p.decline = undefined
+  await assert.rejects(p.execute(), /preflight\.yml/)
+  assert.deepEqual(enabled, ['deploy', 'preflight'])
+  assert.equal(p.vaults.length, 0)
+  assert.equal(p.jobs.length, 0)
+  blocked = false
+  await p.execute()
+  assert.deepEqual(enabled, ['deploy', 'preflight', 'preflight'])
+  assert.deepEqual(Array.from(disabled.keys()), ['power'])
+  assert.equal(p.repoVars.LAB_ENABLED, undefined)
+})
+
+test('init offers one GitHub browser sign-in only after a confirmed sign-in error and rechecks ownership', async t => {
+  for (const scenario of ['missing', 'expired', 'declined', 'outage', 'unresolved', 'preview']) {
+    const p = new Checks(t)
+    const calls = []
+    const run = p.run.bind(p)
+    if (scenario === 'declined') p.decline = 'Sign in to GitHub'
+    p.run = (tool, args, options) => {
+      if (tool === 'gh' && args.at(-1) === '/user' && (!calls.length || scenario === 'unresolved')) {
+        const message = scenario === 'outage' ? 'Connection refused' : scenario === 'expired' ?
+          'gh: Bad credentials (HTTP 401)' : 'To get started with GitHub CLI, please run: gh auth login'
+        throw options.failure(message) ?? new Error(message)
+      }
+      return run(tool, args, options)
+    }
+    p.terminal = async (tool, args) => {
+      assert.ok(!p.reads.some(cmd => cmd.startsWith('op ')))
+      calls.push([tool, ...args])
+    }
+    if (['missing', 'expired'].includes(scenario)) {
+      await p.execute()
+      assert.deepEqual(calls, [['gh', 'auth', 'login', '--hostname', 'github.com', '--web', '--skip-ssh-key']])
+      assert.ok(p.reads.some(cmd => cmd.endsWith('GET /user')))
+    } else {
+      await assert.rejects(p.execute('init', scenario === 'preview' ? preview : {}), /Cancelled|GitHub/)
+      assert.equal(calls.length, scenario === 'unresolved' ? 1 : 0)
+      assert.deepEqual(p.writes, [])
+      assert.ok(!p.reads.some(cmd => cmd.startsWith('op ')))
+    }
+  }
 })

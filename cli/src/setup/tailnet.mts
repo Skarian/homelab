@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { check, IO, sha256, type Data, type HttpOptions } from '../io.mts'
+import { ensurePolicy } from './policy.mts'
+import { ownerCopy, policyCopy } from './setup-copy.mts'
 import { signIns } from '../sessions.mts'
 import { Environment } from '../github.mts'
 import { Journal, stable } from '../vault.mts'
@@ -59,63 +59,26 @@ export class Tailnet implements Issuer {
     })
   }
 
-  // Never send the policy back. Only the expected tag names can appear in
-  // the diagnostics, even if the policy includes unrelated personal devices.
-  private async checkTags(staging: boolean) {
-    const io = this.io
-    const tags = [federation.production[2], ...slots.enrollment[2], ...slots.appliances[2]]
-    if (staging) tags.push(federation.staging[2])
-    for (;;) {
-      const policy = await this.api('read tag owners', 'tailnet/-/acl')
-      const owners = policy?.tagOwners ?? {}
-      check(owners && typeof owners === 'object' && !Array.isArray(owners), 'Tailscale returned an invalid tagOwners section.')
-      const missing = tags.filter(tag => !Object.hasOwn(owners, tag))
-      const issuer = slots.appliances[2][0]
-      const appliances = ['tag:homelab-pdm', 'tag:homelab-pbs', ...(this.sso ? ['tag:homelab-idp'] : [])]
-        .filter(tag => !Array.isArray(owners[tag]) || !owners[tag].includes(issuer))
-      // The enrollment client carries both tags, but requests just one per host.
-      // Tailscale requires explicit ownership when requesting a subset.
-      const enrollment = slots.enrollment[2].filter(tag => !Array.isArray(owners[tag]) ||
-        !slots.enrollment[2].some(owner => owners[tag].includes(owner)))
-      if (!missing.length && !appliances.length && !enrollment.length) return
-      const message = [
-        ...(missing.length ? ['Missing in tagOwners   ' + missing.join(', ')] : []),
-        ...(appliances.length ? ['Add ' + issuer + ' as owner of   ' + appliances.join(', ')] : []),
-        ...enrollment.map(tag => 'Add "' + tag + '" to the owners of "' + tag + '" so enrollment can request that tag alone.'),
-      ].join('\n')
-      io.diagnostics.failure('Check Tailscale tag owners', message)
-      io.guide('https://login.tailscale.com/admin/acls',
-        message + '\n\nMerge the missing entries into the existing tagOwners object and save. Keep your other rules.',
-        'Tailscale policy needs attention')
-      await io.confirm('Check the saved tags again with the same key?', {
-        active: 'Check again', inactive: 'Stop setup', cancelMessage: message + '\n' + (io.cancelHint ?? 'Setup stopped.'),
-      })
-    }
+  private policyBinding(owner: string) {
+    return sha256(stable([1, this.suffix, owner, this.sso]))
   }
 
-  async authorize(staging = false) {
-    if (this.token) return
+  needsKey(journal: Journal, env: Environment, staging?: Environment) {
+    const complete = Object.values(slots).every(([title]) => clientFields.every(k => journal.vault.get(title, k)))
+    const binding = this.policyBinding(journal.vault.get('dashboards', 'owner'))
+    const targets = staging ? [env, staging] : [env]
+    return !complete || !!(staging && !staging.get('STAGING_VIP')) || targets.some(target => {
+      const pair = federation[target.name].slice(0, 2).map(k => target.get(k))
+      return !pair.every(Boolean) || stable(journal.state.trust?.[target.name]) !== stable(pair) ||
+        journal.state.policy?.[target.name] !== binding
+    })
+  }
+
+  private async authorize(owner: string, staging: boolean) {
     const io = this.io
-    const policies: string[] = []
-    for (const doc of staging ? ['operations.md', 'staging.md'] : ['operations.md']) {
-      const raw = readFileSync(join(io.cwd, 'docs', doc), 'utf8').replaceAll('\r\n', '\n')
-      for (const [, policy] of raw.matchAll(/```jsonc?\n(.*?)\n```/gs)) {
-        if (policy.includes('tagOwners')) policies.push(policy.replaceAll('owner@example.com', this.login || '<owner login>'))
-      }
-    }
-    io.note([
-      '1. Open https://login.tailscale.com/admin/acls and merge any missing homelab rules below',
-      '   Keep your existing rules. Review any broad grants before enabling the lab.',
-      '2. Confirm MagicDNS, HTTPS certificates and Serve are enabled',
-      ...(staging ? ['3. Replace tester@example.org with your authorized tester login'] : []),
-    ].join('\n'), 'Tailscale policy')
-    for (const policy of policies) io.log(policy)
-    io.guide('https://login.tailscale.com/admin/settings/keys', [
-      'Create a 1-day Tailscale API key for setup.',
-      'Setup checks your device and reads tag owners before creating any Tailscale credentials.',
-      'It stays in memory during this run and is never saved. Revoke it when finished.',
-    ].join('\n'), 'Temporary Tailscale API key')
-    this.token = await io.ask('Paste the temporary Tailscale API key', { hidden: true })
+    io.guide('https://login.tailscale.com/admin/settings/keys', policyCopy.keyInstructions + '\n\n' +
+      ownerCopy.temporary, policyCopy.keyTitle)
+    this.token = await io.ask(policyCopy.keyPrompt, { hidden: true })
     check(/^tskey-api-[A-Za-z0-9_-]+$/.test(this.token), 'Expected a Tailscale API key starting with tskey-api-.')
     const spin = io.spin('Verifying Tailscale API key...')
     try {
@@ -128,7 +91,25 @@ export class Tailnet implements Issuer {
       spin.fail('Tailscale API key check failed')
       throw err
     }
-    await this.checkTags(staging)
+    await ensurePolicy(this, owner, staging)
+  }
+
+  // Tailscale embeds the public key ID in a personal API key. Never infer
+  // an ID from a label or from the most recent entry in the key list.
+  async cleanupKey() {
+    const id = /^tskey-api-([a-zA-Z0-9]+CNTRL)-[A-Za-z0-9_-]+$/.exec(this.token ?? '')?.[1]
+    if (!id) return
+    try {
+      const key = await this.details(id, 'the temporary setup key')
+      const now = Date.now(), created = Date.parse(key?.created), expires = Date.parse(key?.expires)
+      if (key?.id !== id || key.keyType !== 'api' || key.invalid ||
+        !(created <= now && created >= now - 3_600_000 && expires > now && expires - created <= 86_460_000)) return
+      await this.io.working(ownerCopy.removeKey, () => this.api('revoke the temporary setup key', 'tailnet/-/keys/' + id, 'DELETE'))
+      this.token = undefined
+      this.io.success(ownerCopy.revoked)
+    } catch (error) {
+      this.io.warn(this.io.diagnostics.capture('Revoke temporary Tailscale key', error))
+    }
   }
 
   async lookup(name: string) {
@@ -203,16 +184,16 @@ export class Tailnet implements Issuer {
     await env.setVariable(audience, actual.audience)
   }
 
-  async apply(journal: Journal, env: Environment, staging?: Environment, rotate = false) {
-    const complete = Object.values(slots).every(([title]) => clientFields.every(k => journal.vault.get(title, k)))
-    const targets = staging ? [env, staging] : [env]
-    const saved = journal.state.trust ??= {}
-    const binding = (e: Environment) => federation[e.name].slice(0, 2).map(k => e.get(k))
-    if (rotate || !complete || targets.some(e => !binding(e).every(Boolean) || stable(saved[e.name]) !== stable(binding(e)))) {
-      await this.authorize(!!staging)
-      for (const target of targets) {
+  async apply(journal: Journal, env: Environment, staging?: Environment, rotate = false, review = false) {
+    if (rotate || review || this.needsKey(journal, env, staging)) {
+      const owner = journal.vault.get('dashboards', 'owner')
+      await this.authorize(owner, !!staging)
+      const saved = journal.state.trust ??= {}
+      const policy = journal.state.policy ??= {}
+      for (const target of staging ? [env, staging] : [env]) {
         await this.io.stage('Checking GitHub Actions trust for ' + target.name + '...', () => this.federation(target))
-        saved[target.name] = binding(target)
+        saved[target.name] = federation[target.name].slice(0, 2).map(k => target.get(k))
+        policy[target.name] = this.policyBinding(owner)
       }
     }
     await this.io.working('Checking Tailscale clients and saving credentials...', () =>

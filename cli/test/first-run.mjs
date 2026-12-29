@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { PassThrough, Writable } from 'node:stream'
 import { Worker } from 'node:worker_threads'
 import { doctor } from '../dist/doctor.mjs'
-import { executable, IO } from '../dist/io.mjs'
+import { childEnv, executable, IO } from '../dist/io.mjs'
 import { verifyKey } from '../dist/setup/access.mjs'
 import { readField } from '../dist/vault.mjs'
 import { production } from '../dist/setup/proof.mjs'
@@ -196,5 +196,20 @@ test('the terminal hides credentials, accepts quoted paths and stops on Ctrl+C',
     Object.defineProperty(process, 'stderr', stderr)
     input.destroy()
     output.destroy()
+  }
+})
+
+test('real OpenSSH distinguishes a protected recovery key from an interrupted unprotected pair', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'homelab recovery '))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const io = new IO()
+  io.cwd = dir
+  const [command, ...prefix] = executable('ssh-keygen')
+  for (const passphrase of ['', 'only-for-this-test']) {
+    const path = join(dir, passphrase ? 'protected' : 'empty')
+    const result = spawnSync(command, [...prefix, '-q', '-t', 'ed25519', '-N', passphrase, '-f', path],
+      { env: { ...childEnv('ssh-keygen'), HOME: dir, USERPROFILE: dir }, stdio: 'pipe', encoding: 'utf8', timeout: 15000 })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(await io.unlocksWithoutPassphrase(path), !passphrase)
   }
 })

@@ -23,8 +23,8 @@ test('plan makes no writes, setup checks both environments, repeated setup makes
   assert.equal(plan.data.domain, domain)
   assert.equal(plan.data.vaults.length, 3)
   assert.ok(plan.data.gaps.length)
-  assert.match(plan.text, /personal Google account for VM backups, disposable tests, and interactive staging.*3 separate connections/)
-  assert.match(plan.text, /fine-grained GitHub token/)
+  assert.match(plan.text, /3 Google Personal desktop apps for VM backups, disposable tests, and interactive staging/)
+  assert.match(plan.text, /repository-scoped GitHub dispatch token/)
   await p.execute('init', { ...staging, ...dry })
   assert.deepEqual(p.snapshot(), before)
   await p.execute('init', staging)
@@ -124,8 +124,8 @@ test('first-run owner decisions and recovery key validation precede every write'
   const before = p.snapshot()
   const plan = await p.execute('init', dry)
   assert.match(plan.text, /recovery SSH public key/)
-  assert.match(plan.text, /personal Google account for VM backups and disposable tests.*2 separate connections/)
-  for (const step of ['management admin', 'Let’s Encrypt agreement']) {
+  assert.match(plan.text, /2 Google Personal desktop apps for VM backups and disposable tests/)
+  for (const step of ['both contact email addresses', 'Let’s Encrypt agreement']) {
     p.decline = step
     await assert.rejects(p.execute(), { exit: 130 })
     assert.deepEqual(p.snapshot(), before)
@@ -277,7 +277,7 @@ test('a later saved Drive grant reserves its project before the first consent an
   await assert.rejects(p.execute(), /separate Google Cloud project/)
   assert.equal(p.item(0, 'vm-backup'), undefined)
   assert.ok(!p.writes.includes('consent'))
-  assert.match((await p.execute('init', dry)).text, /personal Google account for VM backups\..*one new connection/)
+  assert.match((await p.execute('init', dry)).text, /a Google Personal desktop app for VM backups/)
   await p.execute()
   assert.equal(readField(p.item(0, 'backup'), 'rclone-config'), config)
   assert.equal(p.writes.filter(w => w === 'consent').length, 1)

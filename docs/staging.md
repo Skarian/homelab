@@ -46,8 +46,7 @@ Use [guided setup](credentials.md) with `--staging` to provision the
 separate vault, GitHub environment, grants, marker, service and certificate.
 Review the tailnet policy and perform the live checks below.
 
-- Create an Actions environment named `staging` that permits deployments
-  from `main` only. Keep all production secrets out of this environment
+- Setup creates an Actions environment named `staging` restricted to `main`. Keep all production secrets out of this environment
   and repository-wide secrets. Only the staging jobs use its credentials.
   Confirm production federation requires the exact production environment
   subject and has no wildcard trust.
@@ -70,44 +69,28 @@ Review the tailnet policy and perform the live checks below.
 - Run [`homelab init --staging`](credentials.md) to create the separate
   `<domain>-staging` 1Password vault. The wizard records its name in
   `STAGING_VAULT` and preserves existing `homelab-staging` links.
-  The staging and cleanup jobs share this setting. Store the remote
-  in `backup/rclone-config`, a random password of at least 32 characters
-  without line breaks in `backup/password` and a dedicated trusted TLS
-  certificate for just `backup.staging.<domain>` in `tls/chain-base64`
-  with its matching unencrypted key in `tls/key-base64`. Encode each PEM
-  value as single-line base64, leaf first in the chain. Renew that
-  certificate outside the runner before it expires. No wildcard, zone
-  edit key or production certificate belongs here. Use a read-only service
-  account scoped to this vault for `STAGING_VAULT_TOKEN`.
-- Create a [Tailscale Service](https://tailscale.com/docs/features/tailscale-services)
-  named `svc:backup-staging` on TCP 443. Put its stable IPv4 address in
+  The staging and cleanup jobs share this setting. Setup stores the
+  separate rclone configuration and generated password in `backup`. It
+  stores the trusted certificate chain and private key for
+  `backup.staging.<domain>` in `tls`, encoded as single-line base64.
+  Use `homelab credentials rotate certificate --staging` before expiry.
+  No wildcard, zone edit key or production certificate belongs here.
+- Setup provisions a [Tailscale Service](https://tailscale.com/docs/features/tailscale-services)
+  named `svc:backup-staging` on TCP 443 and checks its address against
   `STAGING_VIP` and a DNS-only A record at `backup.staging.<domain>`.
-  The record can remain in place between runs. No public proxy or Funnel.
-- Bind the staging [federated credential](https://tailscale.com/docs/features/workload-identity-federation)
-  to the exact subject `repo:<owner>/<repo>:environment:staging`, restricted
-  to `tag:backup-staging` only. Set `STAGING_CLIENT_ID` and `STAGING_AUDIENCE`.
-  Approve advertisements solely from that tag. Grant testers access to
-  the service alone. Give the staging tag no outbound grants to any
-  tailnet devices, subnets or home networks. Remove broader grants that
-  would override isolation. Use tailnet policy tests to assert these
-  denials for host, CI, management, backup and home subnet addresses.
-  The runner declines subnet routes and tailnet DNS.
+  This private record can remain between runs.
+- Setup binds the [federated credential](https://tailscale.com/docs/features/workload-identity-federation)
+  to `repo:<owner>/<repo>:environment:staging` with only `tag:backup-staging`.
+  It saves `STAGING_CLIENT_ID` and `STAGING_AUDIENCE`. Review the
+  proposed service auto-approver and tester access before accepting.
+  For existing clients, `homelab init --staging --review-policy` checks again.
+  Setup refuses conflicting service approvers and broad source rules that
+  let staging initiate connections. Check tailnet policy tests for host,
+  CI, management, backup and home subnet isolation.
 
-Merge the following entries into the existing tailnet policy after
-substituting the actual test identity.
-
-```json
-{
-  "tagOwners": {"tag:backup-staging": ["autogroup:admin"]},
-  "autoApprovers": {"services": {"svc:backup-staging": ["tag:backup-staging"]}},
-  "grants": [
-    {"src": ["tester@example.org"], "dst": ["svc:backup-staging"], "ip": ["tcp:443"]}
-  ]
-}
-```
-
-Set the two secrets `STAGING_DENIED_FILE` and `STAGING_VAULT_TOKEN` in the
-staging environment. Set the six `STAGING_` variables above there too.
+Setup writes `STAGING_DENIED_FILE` and `STAGING_VAULT_TOKEN` in the staging
+environment, along with its six variables. Only the staging vault is
+visible to that read-only account.
 Enable the repository variable `LAB_STAGING=true` last. The owner can
 dispatch from `main`. Use a new run for each session. A rerun of the
 original staging job skips provisioning.

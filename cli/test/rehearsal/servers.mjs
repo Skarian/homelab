@@ -73,10 +73,10 @@ export async function services(t, lab, hosts) {
     assert.equal(req.socket.servername, host)
     const raw = await text(req)
     const type = headers['content-type']
-    const data = type?.startsWith('application/x-www-form-urlencoded') ? raw : raw ? JSON.parse(raw) : undefined
+    const data = type?.startsWith('application/x-www-form-urlencoded') || type === 'application/hujson' ? raw : raw ? JSON.parse(raw) : undefined
     const bearer = headers.authorization?.replace(/^(?:Bearer|token) /i, '')
-    const opts = { method, data, bearer, headers: { 'Content-Type': type, Accept: headers.accept,
-      'X-GitHub-Api-Version': headers['x-github-api-version'] } }
+    const opts = { method, data, bearer, headers: { 'Content-Type': type, Accept: headers.accept, Authorization: headers.authorization,
+      'X-GitHub-Api-Version': headers['x-github-api-version'], 'If-Match': headers['if-match'] } }
     res.setHeader('Content-Type', 'application/json')
     if (host === 'api.github.com' && bearer === 'fixture-gh' && denySecrets && url.includes('/actions/secrets?')) {
       checkRequest('github', method, url, data)
@@ -94,7 +94,13 @@ export async function services(t, lab, hosts) {
       return res.end(JSON.stringify({ message: 'Invalid issuer tag in fixture policy', token: bearer }))
     }
     seen.add(host)
-    res.end(JSON.stringify(await lab.request(host, url, opts)))
+    const reply = await lab.request(host, url, opts)
+    if (host === 'api.tailscale.com' && url.includes('/acl')) {
+      if (reply.etag) res.setHeader('ETag', reply.etag)
+      res.writeHead(reply.status, { 'Content-Type': headers.accept })
+      return res.end(reply.text)
+    }
+    res.end(JSON.stringify(reply))
   }), 443, '127.0.0.1')
   return { chain, connect: connect.port, seen }
 }

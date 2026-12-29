@@ -1,4 +1,4 @@
-import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { check, decode, IO, localFile, outsideCheckout, Stop, type Strings } from '../io.mts'
@@ -6,6 +6,7 @@ import { Environment } from '../github.mts'
 import { bytes, fields } from '../output.mts'
 import { Journal, Vault } from '../vault.mts'
 import { email } from './access.mts'
+import { ownerCopy } from './setup-copy.mts'
 
 const clientId = /^([0-9]+)-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/
 const field = 'rclone-config'
@@ -71,11 +72,12 @@ function checkStaging(env: Environment, client: string, owner?: string) {
     (!owner || ['', owner].includes(env.get('STAGING_DRIVE_ACCOUNT'))), 'Unexpected staging Google Drive grant.')
 }
 
-// Only look after the owner selects Downloads. Don't guess between files,
-// read an old client, follow a link or import an unrelated JSON document.
+// Inspect names and file metadata only while the approved Google step is
+// open. Never choose between multiple new files or follow a symlink.
 function downloadedClient(io: IO, since: number) {
   const folder = join(io.home, 'Downloads')
   try {
+    if (!existsSync(folder) || !lstatSync(folder).isDirectory()) return null
     const matches = []
     for (const name of readdirSync(folder)) {
       const match = /^client_secret_(.+?)(?: ?\(\d+\))?\.json$/.exec(name)
@@ -83,10 +85,11 @@ function downloadedClient(io: IO, since: number) {
       const path = join(folder, name)
       const stat = lstatSync(path)
       if (stat.isFile() && stat.birthtimeMs >= since && stat.size > 0 && stat.size < 131072)
-        matches.push({ path: localFile(path), client: match[1] })
+        matches.push({ path: localFile(path), client: match[1], size: stat.size, modified: stat.mtimeMs })
     }
     if (matches.length === 1) return matches[0]
-  } catch (error) { io.diagnostics.capture('Look for the Google client in Downloads', error) }
+    if (matches.length > 1) return null
+  } catch (error) { io.diagnostics.capture('Look for the Google client in Downloads', error); return null }
 }
 
 async function desktopClient(io: IO, label: string, step: string) {
@@ -97,17 +100,28 @@ async function desktopClient(io: IO, label: string, step: string) {
     '3. Choose Desktop app. If asked for a name, use “Homelab ' + label + '”.',
     '4. Review the terms, click Continue, then Download JSON.',
     '',
-    'Already have a client for ' + label + '? Use its file below.',
+    ownerCopy.googleWait,
+    'Press Enter to choose an existing file or a different folder.',
   ].join('\n'), 'Google Drive · ' + label + ' (' + step + ')')
-  const mode = await io.choose('How should Homelab import the Google client?', [
-    { value: 'download', label: 'Use the new Google file in Downloads' },
-    { value: 'path', label: 'Enter the path to a Desktop client JSON file' },
-  ])
-  const download = mode === 'download' ? downloadedClient(io, since) : undefined
-  if (mode === 'download' && !download)
+  let previous = downloadedClient(io, since)
+  let download: ReturnType<typeof downloadedClient>
+  if (previous !== null) await io.waitForDownload('Waiting for the Google download. Press Enter to choose a file.', () => {
+    const candidate = downloadedClient(io, since)
+    if (candidate === null) { previous = null; return true }
+    if (candidate && previous?.path === candidate.path && previous.size === candidate.size &&
+        previous.modified === candidate.modified) { download = candidate; return true }
+    previous = candidate
+    return false
+  })
+  if (!download && previous === null)
     io.step('Couldn’t identify a single new Google file in Downloads. Choose the file you just saved.')
   const path = download?.path ?? await io.file('Path to the Desktop client JSON for ' + label, /.+\.json$/i, true)
-  if (download) outsideCheckout(io.cwd, path)
+  if (download) {
+    outsideCheckout(io.cwd, path)
+    const current = downloadedClient(io, since)
+    check(current?.path === path && current.size === download.size && current.modified === download.modified,
+      'The Google download changed. Run setup again and choose the file.')
+  }
   const app = decode(readFileSync(path, 'utf8'), 'Choose a Google Desktop client JSON file.')?.installed
   io.diagnostics.protectFields(app)
   check(typeof app?.client_id === 'string' && clientId.test(app.client_id) &&

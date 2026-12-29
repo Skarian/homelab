@@ -18,13 +18,18 @@ these jobs.
 | `first-run.mjs` | 1Password CLI and OpenSSH on Ubuntu and Windows. Batch reads of an existing vault and a new one, plus deployment references. | A loopback Connect server supplies items. Account and vault administration, writes and desktop unlocks are simulated. |
 | `provider-tools.mjs` | Cloudflare CLI parses arguments and builds HTTP requests. rclone completes an OAuth redirect and exchanges a code. | Node denies network access to the Cloudflare CLI and replaces fetch. Local handlers act as the browser and Google. |
 | `worker.mjs` | The enrollment Worker, SQLite Durable Object and R2 in Cloudflare Miniflare. AWS CLI lists a seeded state object and fails with a bad key. | Setup produces synthetic vault items. The test reads the deployment workflow's field references. Worker requests go to local GitHub and Tailscale handlers. |
-| `rehearsal/run.sh` | The installed release runs doctor, preview, interactive setup, resume and status. Real Git, gh, Tailscale CLI, op item reads, ssh-keygen and rclone run in a Linux container with only loopback networking. | Local HTTPS endpoints, Tailscale daemon socket and Connect reads. Simulated Cloudflare commands, vault writes, browser actions and workflow results. |
+| `rehearsal/run.sh` | The installed release runs doctor, preview, interactive setup, resume, status, preflight and activation. Real Git, gh, Tailscale CLI, op item reads, ssh-keygen and rclone run in a Linux container with only loopback networking. | Local HTTPS endpoints, Tailscale daemon socket and Connect reads. Simulated Cloudflare commands, vault writes, browser actions and workflow results. |
 
 The terminal rehearsal injects a dashboard credential rejection after earlier
 writes, checks the reason and request ID on screen and in the private log,
 then resumes in another process. It checks for leaked fixture secrets,
 duplicate grants and unexpected writes. The rejection is synthetic.
-It cannot identify the cause of an earlier error whose response was lost.
+The rehearsal also tests saving and rereading a commented Tailscale policy,
+local OpenSSH key generation and unlock, Google download detection and
+repeat activation with no duplicate dispatch. Separate tests exercise
+a concurrent policy change, validation failures returned with HTTP 200,
+lost GitHub responses and the public host proposal against simulated
+provider APIs. The tests never start real deployments or open enrollment.
 
 A green run still leaves live account permissions, real OAuth consent,
 desktop unlock frequency, provider-side policy and quota enforcement,

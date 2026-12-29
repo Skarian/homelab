@@ -1,0 +1,28 @@
+export const launchCopy = {
+  addSummary: 'Open a PR to add a new host (generation 1, no VMs)',
+  addPlan: (repo: string, host: string) => [
+    `Propose adding host ${host} (generation 1, no VMs) to ${repo}.`,
+    '',
+    '  - Open a public branch and pull request targeting main with changes only to hosts.json',
+    '  - Leave your local files untouched',
+    '  - Wait for your review before merging',
+  ].join('\n'),
+  addConfirm: 'Open this pull request on GitHub?',
+  proposed: (url: string) => `Pull request opened at ${url}. Review and merge it on GitHub, then run homelab preflight.`,
+  existing: (host: string) => `Host ${host} is already declared in hosts.json.`,
+  activateSummary: 'Deploy the live enrollment system after preflight rehearsal',
+  activatePlan: (repo: string, domain: string, host: string, sha: string) => [
+    `Deploy the enrollment service for ${domain} from ${repo} on main (${sha}).`,
+    '',
+    `  - Provision the emergency Login for ${host} in your recovery vault`,
+    `  - Publish the Cloudflare Worker at enroll.${domain} through protected Deploy on main`,
+    `  - Confirm ${host} is pending enrollment and the gate is closed`,
+    '  - Once those checks pass, turn on future main deployments by setting LAB_ENABLED',
+  ].join('\n'),
+  activateConfirm: 'Publish the service and enable deployments once verified?',
+  activated: (domain: string, host: string) => [
+    `Enrollment service ready at enroll.${domain} with ${host} pending and the gate closed.`,
+    'Run homelab usb download. After checking the target machine, run homelab enrollment open. Confirm the exact disk at the installer before erasing anything.',
+  ].join('\n'),
+  beforeActivation: 'Run homelab activate to deploy enrollment for the first host on this commit.',
+}

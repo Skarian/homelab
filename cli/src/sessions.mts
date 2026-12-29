@@ -1,4 +1,5 @@
 import { decode, IO, Stop, type Data, type Guidance } from './io.mts'
+import { ownerCopy } from './setup/setup-copy.mts'
 
 export const githubVersion = '2026-03-10'
 export const githubApi = ['api', '--hostname', 'github.com', '-H', 'X-GitHub-Api-Version: ' + githubVersion]
@@ -11,7 +12,7 @@ const sessions: Record<string, Guidance> = {
     retry,
   },
   cf: {
-    resolution: 'Run cf auth login and approve the requested permissions in your browser.',
+    resolution: 'Run cf auth login. ' + ownerCopy.cloudflare,
     effect: 'Opens your browser and saves a local Cloudflare session.',
     retry,
   },
@@ -52,6 +53,14 @@ export function opAccessError(stderr: string, code?: string, platform = process.
       'Keep the 1Password desktop app open and unlocked with CLI integration enabled.')
 }
 
+export class CloudflareLogin extends Stop {}
+export class GitHubLogin extends Stop {}
+
+function githubAccessError(stderr: string) {
+  if (/To get started with GitHub CLI, please run:\s*gh auth login|Bad credentials \(HTTP 401\)/i.test(stderr))
+    return new GitHubLogin('GitHub CLI needs a fresh sign-in.', 'provider', 1, sessions.gh)
+}
+
 async function cloudflareSession(io: IO) {
   const uncertain = new Stop('Could not verify Cloudflare sign-in.', 'provider', 1, {
     resolution: 'Check network connectivity and confirm cf is the Cloudflare CLI.',
@@ -62,7 +71,7 @@ async function cloudflareSession(io: IO) {
   try { status = decode(await io.run('cf', ['auth', 'whoami'], { timeout: 30 })) }
   catch (error) { io.diagnostics.capture('Read the Cloudflare sign-in', error); throw uncertain }
   if (status?.authenticated === false || status?.tokenValid === false)
-    throw new Stop('Cloudflare is signed out or the session expired.', 'provider', 1, sessions.cf)
+    throw new CloudflareLogin('Cloudflare is signed out or the session expired.', 'provider', 1, sessions.cf)
   if (status?.authenticated !== true || status.tokenValid !== true) {
     uncertain.message += ' The response did not confirm ' +
       ['authenticated', 'tokenValid'].filter(k => status?.[k] !== true).join(' or ') + '.'
@@ -72,7 +81,8 @@ async function cloudflareSession(io: IO) {
 
 async function account(io: IO, tool: string, args: string[], valid: (result: Data) => boolean): Promise<Data> {
   try {
-    const result = decode(await io.run(tool, args, { timeout: 45, failure: tool === 'op' ? opAccessError : undefined }))
+    const failure = tool === 'op' ? opAccessError : tool === 'gh' ? githubAccessError : undefined
+    const result = decode(await io.run(tool, args, { timeout: 45, failure }))
     if (result && valid(result)) return result
   } catch (err) {
     io.diagnostics.capture('Check ' + tool + ' sign-in', err)

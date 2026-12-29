@@ -2,9 +2,11 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { check, decode, hex, IO, isId, repoPattern, Stop, type Data, type Strings } from './io.mts'
 import { githubApi, githubVersion, signIns } from './sessions.mts'
 import { Journal, op, stable, Vault } from './vault.mts'
+import { ownerCopy } from './setup/setup-copy.mts'
 
 const tokensPage = 'https://my.1password.com/developer-tools/infrastructure-secrets'
 export class Failed extends Stop {}
+export type ExpectedRun = { label: string, revision: string, jobs: string[], completedOnly?: boolean }
 
 // Use the owner's authenticated gh session. Never copy its token to a provider.
 export class GitHub {
@@ -71,22 +73,33 @@ export class GitHub {
     check(this.variables.LAB_DOMAIN === domain, 'GitHub LAB_DOMAIN changed. Run homelab credentials status.')
   }
 
-  async checkWorkflow(name: string) {
-    const help = `Enable ${name}.yml on main at https://github.com/${this.repo}/actions.`
+  async checkWorkflow(name: string, allowDisabled = false) {
+    const help = `Check ${name}.yml on main and Actions access at https://github.com/${this.repo}/actions.`
     let info
     try { info = await this.api(`actions/workflows/${name}.yml`) } catch (error) {
-      this.io.diagnostics.capture('Check ' + name + ' workflow', error)
-      throw new Stop(help)
+      const detail = this.io.diagnostics.capture('Check ' + name + ' workflow', error)
+      throw new Stop(help + '\n' + detail, 'provider')
     }
-    check(info.path === `.github/workflows/${name}.yml` && info.state === 'active', help)
+    check(info.path === `.github/workflows/${name}.yml`, help)
+    if (allowDisabled && ['disabled_manually', 'disabled_inactivity', 'disabled_fork'].includes(info.state)) return false
+    check(info.state === 'active', 'Enable ' + name + '.yml with homelab init or check GitHub Actions. ' + help)
+    return true
+  }
+
+  async enableWorkflows(names: string[]) {
+    for (const name of names) {
+      if (await this.checkWorkflow(name, true)) continue
+      await this.api(`actions/workflows/${name}.yml/enable`, 'PUT')
+      await this.checkWorkflow(name)
+    }
   }
 
   async dispatch(workflow: string, inputs: Data): Promise<number> {
     let result
     try { result = await this.api(`actions/workflows/${workflow}.yml/dispatches`, 'POST', { ref: 'main', inputs }) }
     catch (error) {
-      this.io.diagnostics.capture('Dispatch ' + workflow, error)
-      throw new Stop('Dispatch unconfirmed. Check GitHub Actions before retrying.', 'unconfirmed')
+      const detail = this.io.diagnostics.capture('Dispatch ' + workflow, error)
+      throw new Stop('Dispatch unconfirmed. Check GitHub Actions before retrying ' + workflow + '.yml.\n' + detail, 'unconfirmed')
     }
     check(isId(result.workflow_run_id), 'Check GitHub Actions before retrying. The run ID was not returned.')
     return result.workflow_run_id
@@ -113,11 +126,11 @@ export class GitHub {
     return this.io.diagnostics.clean(log)
   }
 
-  async wait(id: number, workflow: string, title?: string) {
+  async wait(id: number, workflow: string, title?: string, expected?: ExpectedRun) {
     const runUrl = this.url(id)
     this.io.diagnostics.event('workflow', { workflow, run: id, runUrl })
     this.io.log(runUrl)
-    const label = title ? (workflow === 'credentials' ? 'Credential check' : 'Credential rollout') : 'Enrollment dispatch test'
+    const label = expected?.label ?? (title ? (workflow === 'credentials' ? 'Credential check' : 'Credential rollout') : 'Enrollment dispatch test')
     const spin = this.io.spin(`Waiting for ${label} on main...`, true)
     let run
     try {
@@ -125,7 +138,10 @@ export class GitHub {
         run = await this.api('actions/runs/' + id)
         check(run.id === id && run.event === 'workflow_dispatch' && run.head_branch === 'main' &&
           run.path === `.github/workflows/${workflow}.yml`, 'Unexpected GitHub Actions run. Inspect Actions before resuming.')
+        if (expected) check(run.head_sha === expected.revision,
+          'GitHub started a different revision. Inspect ' + runUrl + ' and rerun preflight on the current main branch.')
         if (run.status === 'completed') break
+        check(!expected?.completedOnly, 'This rehearsal is still in progress. Run homelab preflight to follow it.')
         await delay(10_000)
       }
       const jobs = await this.list(`actions/runs/${id}/jobs`, 'jobs')
@@ -136,10 +152,13 @@ export class GitHub {
         check(run.display_title === title && run.actor.login === this.login && run.run_attempt === 1,
           'Unexpected verification run. Check Actions before continuing.')
         const primary = workflow === 'credentials' ? 'verify' : 'deploy'
-        if (run.conclusion !== 'success' || !jobs.some(j => j.name.startsWith(primary) && j.conclusion === 'success')) {
+        const missing = expected?.jobs.filter(name => !jobs.some(j => j.name === name && j.conclusion === 'success'))
+        const complete = missing ? !missing.length : jobs.some(j => j.name.startsWith(primary) && j.conclusion === 'success')
+        if (run.conclusion !== 'success' || !complete) {
           const issues = jobs.filter(job => job.conclusion !== 'success' && job.conclusion !== 'skipped')
             .map(job => [job.name, job.conclusion, ...(job.steps ?? [])
               .filter((step: Data) => !['success', 'skipped'].includes(step.conclusion)).map((step: Data) => step.name)].join(' · '))
+          if (missing?.length) issues.unshift('Required jobs did not pass: ' + missing.join(', '))
           let detail = ''
           try { detail = await this.failedLog(id, run.run_attempt) }
           catch (error) { detail = this.io.diagnostics.capture('Read failed workflow steps', error) }
@@ -159,10 +178,8 @@ export class GitHub {
   async dispatchToken() {
     this.io.guide('https://github.com/settings/personal-access-tokens/new?name=Homelab+enrollment&target_name=' +
       this.login + '&actions=write', [
-      'Create a fine-grained GitHub token for enrollment workflows',
-      '1. Select only repository ' + this.repo,
-      '2. Grant Actions read and write permission',
-      '3. Generate the token and paste it below (setup tests it with a skipped run on main)',
+      ownerCopy.github(this.repo),
+      'Setup tests it with a skipped run on main.',
     ].join('\n'), 'GitHub enrollment token')
     const token = await this.io.ask('Paste the new fine-grained GitHub token', { hidden: true })
     check(/^github_pat_[A-Za-z0-9_]{30,}$/.test(token), 'Expected a fine-grained GitHub token starting with github_pat_.')

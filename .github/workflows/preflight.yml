@@ -1,7 +1,11 @@
 name: Enrollment preflight
+run-name: ${{ inputs.receipt && format('Enrollment preflight {0}', inputs.receipt) || '' }}
 on:
   workflow_dispatch:
     inputs:
+      receipt:
+        description: Public attempt ID from homelab preflight
+        type: string
       check_recovery:
         description: Also create or reuse two test Logins in the approved recovery vault
         type: boolean
@@ -90,6 +94,8 @@ jobs:
           DISPATCH_TOKEN: op://${{ env.VAULT }}/github/actions-token
       - name: Check installer credentials and dispatch the disposable ISO test
         shell: bash
+        env:
+          RECEIPT: ${{ inputs.receipt }}
         run: |
           [[ $INSTALLER_OTP =~ ^(otpauth://totp/[^?]*[?]secret=)?([A-Za-z2-7]{32})$ ]] || {
             echo 'Expected a 32-character Base32 installer seed or its default TOTP URI' >&2
@@ -97,6 +103,11 @@ jobs:
           }
           ssh-keygen -lf - <<< "$RECOVERY_SSH_KEY" >/dev/null
           unset INSTALLER_OTP RECOVERY_SSH_KEY
+          args=()
+          if [[ -n "${RECEIPT:-}" ]]; then
+            [[ $RECEIPT =~ ^[0-9a-f]{24}$ ]] || { echo 'Invalid preflight attempt ID.' >&2; exit 1; }
+            args+=(-f "inputs[receipt]=$RECEIPT")
+          fi
           export GH_TOKEN="${DISPATCH_TOKEN:?}"
           api() { gh api -H 'X-GitHub-Api-Version: 2026-03-10' "repos/$GITHUB_REPOSITORY/actions/$1" "${@:2}"; }
           check=$(api workflows/deploy.yml/dispatches -f ref=main -f 'inputs[check_dispatch]=true' \
@@ -117,4 +128,6 @@ jobs:
           api "runs/$check/jobs?per_page=100" |
             jq -e '.total_count > 0 and .total_count == (.jobs | length) and all(.jobs[]; .conclusion == "skipped")' ||
             { echo 'Expected at least one job and every job skipped' >&2; exit 1; }
-          api workflows/enrollment.yml/dispatches -f ref=main --jq '.html_url'
+          iso=$(api workflows/enrollment.yml/dispatches -f ref=main "${args[@]}" --jq '.workflow_run_id')
+          [[ $iso =~ ^[1-9][0-9]*$ ]] || { echo 'GitHub did not confirm the enrollment ISO run.' >&2; exit 1; }
+          echo "Checking https://github.com/$GITHUB_REPOSITORY/actions/runs/$iso"

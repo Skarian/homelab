@@ -412,7 +412,8 @@ test('dry-run and prepare follow-up commands preserve exact groups, flags and --
 
   const completed = await p.execute('init', { staging: true })
   assert.doesNotMatch(completed.text, /no hosts are enrolled yet/i)
-  assert.match(completed.text, /Deployments remain off until you enable LAB_ENABLED/)
+  assert.match(completed.text, /Deployments stay off until you approve homelab activate/)
+  assert.match(completed.text, /homelab host add NAME[\s\S]*homelab preflight/)
   assert.equal(p.output.filter(line => line.includes('Revoke your temporary Tailscale API key')).length, 0)
   assert.match(completed.text, /Revoke your temporary Tailscale API key/)
 

@@ -8,19 +8,24 @@ import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { promisify, stripVTControlCharacters } from 'node:util'
-import { Providers } from '../providers.mjs'
+import { Providers, withPreflight } from '../providers.mjs'
 import { services } from './servers.mjs'
 
 const cli = '/installed/bin/homelab'
 const approvals = [['Inspect GitHub, Cloudflare and Tailscale?', 'y'], ['Inspect 1Password for example.test?', 'y'],
   ['Apply these changes and verify access in GitHub?', 'y']]
 const key = ['Paste the temporary Tailscale API key', 'tskey-api-' + 'a'.repeat(40) + '\r']
-const google = id => [['How should Homelab import the Google client?', '\x1b[B\r'],
-  ['Path to the Desktop client JSON', '"/tmp/client ' + id + '.json"\r']]
+const home = '/tmp/owner'
+const dummy = 'disposable-test-passphrase\r'
+const google = id => [['Waiting for the Google download', () => {
+  const client_id = id + '-abc.apps.googleusercontent.com'
+  writeFileSync(join(home, 'Downloads', 'client_secret_' + client_id + '.json'),
+    JSON.stringify({ installed: { client_id, client_secret: 'NEVER_ECHO' } }))
+}]]
 
-async function interactive(lab, env, prompts, expected) {
+async function interactive(lab, env, prompts, expected, command = 'init') {
   // Real terminal modes, prompt rendering, keyboard input, signal and exit status.
-  const child = spawn('script', ['-qefc', 'stty cols 180 rows 50; exec ' + cli + ' init', '/dev/null'],
+  const child = spawn('script', ['-qefc', 'stty cols 180 rows 50; exec ' + cli + ' ' + command, '/dev/null'],
     { cwd: lab.cwd, env, timeout: 90000 })
   let screen = '', pending = '', sent = 0
   child.stdout.setEncoding('utf8')
@@ -34,6 +39,7 @@ async function interactive(lab, env, prompts, expected) {
     // Let the prompt enter raw mode before answering. The next prompt must
     // be visible before another answer is sent.
     setTimeout(() => {
+      if (typeof answer === 'function') return answer()
       if (!answer.endsWith('\r') || answer.length === 1) return child.stdin.write(answer)
       child.stdin.write(answer.slice(0, -1))
       setTimeout(() => child.stdin.write('\r'), 20)
@@ -41,7 +47,7 @@ async function interactive(lab, env, prompts, expected) {
   })
   const [code] = await once(child, 'close')
   const output = stripVTControlCharacters(screen)
-  assert.doesNotMatch(output, /NEVER_ECHO|otpauth:|ops_|tskey-api-|github_pat_/)
+  assert.doesNotMatch(output, /disposable-test-passphrase|NEVER_ECHO|otpauth:|ops_|tskey-api-|github_pat_/)
   assert.equal(code, expected, 'Waiting for ' + (prompts[sent]?.[0] ?? 'exit') + '\n' + output.slice(-1600))
   assert.equal(sent, prompts.length)
   lab.output.push(output)
@@ -70,15 +76,14 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
     '  *) exec node /src/cli/test/rehearsal/provider.mjs op "$@" ;;',
     'esac',
   ].join('\n'))
-  const env = { PATH: bin + ':' + process.env.PATH, HOME: lab.cwd, OP_CONFIG_DIR: join(lab.cwd, '.op'),
+  mkdirSync(home)
+  mkdirSync(join(home, 'Downloads'))
+  const env = { PATH: bin + ':' + process.env.PATH, HOME: home, OP_CONFIG_DIR: join(lab.cwd, '.op'),
     OP_BIOMETRIC_UNLOCK_ENABLED: 'false', OP_CACHE: 'false', TERM: 'xterm', LANG: 'C.UTF-8',
     NODE_EXTRA_CA_CERTS: chain, SSL_CERT_FILE: chain, NO_COLOR: '1' }
   const options = { cwd: lab.cwd, env, encoding: 'utf8' }
   execFileSync('git', ['init', '-q', '-b', 'main'], options)
   execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/homelab.git'], options)
-  writeFileSync(join(lab.cwd, '.ssh/key.pub'), 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB\n')
-  for (const id of [111, 222]) writeFileSync('/tmp/client ' + id + '.json',
-    JSON.stringify({ installed: { client_id: id + '-abc.apps.googleusercontent.com', client_secret: 'NEVER_ECHO' } }))
 
   const empty = lab.snapshot()
   async function command(...args) {
@@ -104,11 +109,13 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
   const preview = await plan()
   assert.ok(preview.gaps.length)
   assert.deepEqual(lab.snapshot(), empty)
-  const failure = await interactive(lab, env, [...approvals, ['Use owner@lab.test for management', 'y'],
-    ['Email for certificate renewal notices', '\r'], ['Email for monitoring alerts', '\r'],
-    ['Choose a public SSH key', '\r'], ['Encrypt agreement for your lab dashboards?', 'y'],
-    ['Paste the new fine-grained GitHub token', 'github_pat_' + 'b'.repeat(40) + '\r'], key], 1)
-  const logs = join(lab.cwd, '.local/state/homelab/logs')
+  const failure = await interactive(lab, env, [...approvals, ['Use owner@lab.test for the lab owner', '\r'],
+    ['Choose a public SSH key', '\r'],
+    ['Enter passphrase', dummy], ['Enter same passphrase again', dummy], ['Enter passphrase for', dummy],
+    ['Encrypt agreement for your lab dashboards?', 'y'],
+    ['Paste the new fine-grained GitHub token', 'github_pat_' + 'b'.repeat(40) + '\r'], key,
+    ['Apply these Tailscale changes?', 'y']], 1)
+  const logs = join(home, '.local/state/homelab/logs')
   const history = () => readdirSync(logs).map(f => readFileSync(join(logs, f), 'utf8')).join('\n')
   for (const where of [failure, history()]) {
     assert.match(where, /Invalid issuer tag in fixture policy/)
@@ -120,15 +127,34 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
   const resumed = await interactive(lab, env, [...approvals, key, ...google(111),
     ['Use this Google account for VM backups?', '\x1b[A\r'], ...google(222)], 0)
   assert.match(resumed, /Setup complete for example\.test/)
+  assert.equal(lab.writes.filter(w => w === 'policy').length, 1)
+  assert.match(lab.policy, /Keep this private note/)
+  assert.doesNotMatch(failure + resumed, /Keep this private note/)
   assert.deepEqual(Object.keys(lab.tokens), issued)
   assert.equal(Object.keys(lab.keys).length, 3)
   assert.deepEqual(lab.jobs.map(j => j.conclusion), ['skipped', 'success'])
-  assert.deepEqual(seen, new Set([...hosts, 'gh api', 'gh secret set', 'op item get', 'tailscale status']))
+  assert.deepEqual(seen, new Set([...hosts.filter(h => h !== 'enroll.example.test'), 'gh api', 'gh secret set', 'op item get', 'tailscale status']))
   await lab.proof()
   const before = lab.snapshot()
   await interactive(lab, env, approvals, 0)
   const status = await command('credentials', 'status', '--allow-providers', '--allow-vaults')
   assert.deepEqual(status.gaps, [])
   assert.deepEqual(lab.snapshot(), before)
+  withPreflight(lab)
+  const confirmed = await interactive(lab, env, [...approvals.slice(0, 2),
+    ['Do you have access on both devices', 'y'], ['Recovery key', '\r'], ['Enter passphrase for', dummy]], 0, 'preflight')
+  assert.match(confirmed, /All preflight checks passed/)
+  assert.equal(lab.jobs.filter(j => j.head_sha).length, 5)
+  assert.equal(lab.repoVars.LAB_ENABLED, undefined)
+  const activated = await interactive(lab, env, [...approvals.slice(0, 2),
+    ['Publish the service and enable deployments once verified?', 'y']], 0, 'activate')
+  assert.match(activated, /first pending and the gate closed/)
+  assert.equal(lab.repoVars.LAB_ENABLED, 'true')
+  assert.equal(lab.jobs.filter(j => j.inputs.activate_revision).length, 1)
+  assert.ok(seen.has('enroll.example.test'))
+  const ready = lab.snapshot()
+  await interactive(lab, env, approvals.slice(0, 2), 0, 'activate')
+  assert.deepEqual(lab.snapshot(), ready)
+  assert.doesNotMatch(history(), /disposable-test-passphrase|BEGIN OPENSSH PRIVATE KEY/)
   lab.output.push(history())
 })
