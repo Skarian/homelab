@@ -353,7 +353,7 @@ export class IO {
     const service: Strings = { gh: 'GitHub', cf: 'Cloudflare', op: '1Password', tailscale: 'Tailscale', rclone: 'Google Drive' }
     const action = options.activity ?? (service[tool] ? 'Waiting for ' + service[tool] + '...' : 'Running ' + name + '...')
     const trace = this.diagnostics
-    trace.protectFields(options.env)
+    trace.protectEnvironment(options.env)
     trace.protectFields(options.data)
     if (typeof options.data === 'string') trace.protect(options.data)
     trace.event('process', { name, action })

@@ -10,6 +10,7 @@ import { allReads, IO, Stop, childEnv } from '../dist/io.mjs'
 import { GitHub } from '../dist/github.mjs'
 import { cf } from '../dist/setup/cloudflare.mjs'
 import { Diagnostics, latestLog } from '../dist/diagnostics.mjs'
+import { opAccessError } from '../dist/sessions.mjs'
 import { Providers, pair, secret } from './providers.mjs'
 import { logs } from '../dist/logs.mjs'
 
@@ -213,6 +214,33 @@ test('full child stderr, exit, cause and timeout survive. Command data, stdout a
   const raw = readFileSync(io.diagnostics.path, 'utf8')
   assert.match(raw, /line one\\nline two/)
   assert.doesNotMatch(raw, /NEVER_ECHO|should-stay-private|private stdout|sensitive stdout|tskey-api|process.stdin/)
+})
+
+test('1Password profile errors keep the cause and hide profile paths in terminal and local diagnostics', async t => {
+  const { io, dir } = setup(t)
+  const reason = 'No accounts configured for use with 1Password CLI.'
+  for (const env of [
+    { OP_CONFIG_DIR: '/tmp/PRIVATE_PROFILE/empty profile' },
+    { HOME: '/Users/PRIVATE_PROFILE' },
+    { USERPROFILE: 'C:\\Users\\PRIVATE_PROFILE' },
+  ]) {
+    const folder = Object.values(env)[0]
+    io.runChild = async () => {
+      throw Object.assign(new Error('hidden command'), { code: 1,
+        stderr: reason + '\n' + folder + '/config\n' + folder.replaceAll('\\', '/') + '/config\n' + JSON.stringify(folder) })
+    }
+    await assert.rejects(io.run('op', ['user', 'get', '--me', '--format=json'], { env, failure: opAccessError }), error => {
+      assert.match(error.message, /cannot see an account from this terminal/)
+      assert.ok(error.message.includes(reason))
+      assert.match(error.message, /\[redacted\]\/config/)
+      assert.doesNotMatch(error.message, /PRIVATE_PROFILE/)
+      return true
+    })
+  }
+  assert.doesNotMatch(JSON.stringify(io.diagnostics.failures), /PRIVATE_PROFILE/)
+  const log = latestLog(join(dir, 'logs'))
+  assert.doesNotMatch(JSON.stringify(log), /PRIVATE_PROFILE/)
+  assert.equal(log.events.filter(e => e.event === 'failure' && e.message.includes(reason)).length, 3)
 })
 
 test('a broken input pipe keeps the provider rejection as well as the underlying OS error', async t => {

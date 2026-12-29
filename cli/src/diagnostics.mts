@@ -107,7 +107,8 @@ export class Diagnostics {
 
   start(command: string, version: string, dir = logDirectory()) {
     this.dir = dir
-    this.protectFields(process.env)
+    this.protectEnvironment(process.env)
+    this.protectProfile(homedir())
     this.event('start', { command, version, node: process.version, platform: process.platform, arch: process.arch, pid: process.pid })
   }
 
@@ -122,6 +123,24 @@ export class Diagnostics {
       this.secrets.add(JSON.stringify(value).slice(1, -1))
     }
     for (const part of value.split(/\r?\n/)) if (part.length >= 8) this.secrets.add(part)
+  }
+
+  private protectProfile(path: string) {
+    const folder = path.replace(/[\\/]+$/, '')
+    const normalized = folder.replaceAll('\\', '/')
+    this.protect(folder)
+    this.protect(normalized)
+    this.protect(encodeURI(normalized.replace(/[\uD800-\uDFFF]/gu, '�')))
+  }
+
+  protectEnvironment(env?: NodeJS.ProcessEnv) {
+    this.protectFields(env)
+    // op includes its profile folder in startup errors. Child processes
+    // can use a different account or config directory from this terminal.
+    for (const [key, value] of Object.entries(env ?? {})) {
+      if (value && /^(HOME|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_CONFIG_HOME|OP_CONFIG_DIR|GH_CONFIG_DIR)$/i.test(key))
+        this.protectProfile(value)
+    }
   }
 
   protectFields(input: unknown, depth = 0) {
