@@ -25,6 +25,19 @@ function driveReply(p, reply) {
   }
 }
 
+function rejectRefresh(p, config, reason = 'invalid_grant') {
+  const original = p.request.bind(p)
+  const { refresh } = parseDrive(config)
+  p.request = async (host, path, opts) => {
+    if (host === 'oauth2.googleapis.com' && path === '/token' &&
+      new URLSearchParams(opts.data).get('refresh_token') === refresh) {
+      assert.ok(opts.accept?.includes(400))
+      return { error: reason, error_description: secret }
+    }
+    return original(host, path, opts)
+  }
+}
+
 function downloads(t, p, inside = false) {
   if (!inside) {
     const home = p.home = mkdtempSync(join(tmpdir(), 'homelab download test '))
@@ -222,6 +235,125 @@ test('legacy clients keep access, unknown quota stays unknown and renewal cannot
   assert.equal(grant(p, 'vm-backup'), current)
   assert.equal(grant(p, 'backup'), legacy)
   assert.equal(count(p, accountPrompt), 1)
+})
+
+test('a rejected legacy login can be reconnected during init without creating a second app or repeating earlier work', async t => {
+  const p = new Providers(t)
+  p.partialLab()
+  const old = grant(p, 'backup')
+  rejectRefresh(p, old)
+  await p.execute('init', { 'dry-run': true })
+  assert.equal(consents(p), 0)
+  p.yes = true
+  p.decline = 'Reconnect disposable tests'
+  await assert.rejects(p.execute(), { exit: 130 })
+  const vm = grant(p, 'vm-backup')
+  assert.ok(vm)
+  assert.equal(consents(p), 1)
+  assert.equal(grant(p, 'backup'), old)
+  p.decline = 'original Google account for disposable tests'
+  await assert.rejects(p.execute(), { exit: 130 })
+  assert.equal(grant(p, 'backup'), old)
+  p.decline = undefined
+  await p.execute()
+  const current = parseDrive(grant(p, 'backup'))
+  assert.equal(current.client, parseDrive(old).client)
+  assert.equal(current.secret, parseDrive(old).secret)
+  assert.notEqual(current.refresh, parseDrive(old).refresh)
+  assert.equal(grant(p, 'vm-backup'), vm)
+  assert.equal(readField(p.item(0, 'backup'), 'homelab-account'), 'same-google-owner')
+  assert.equal(count(p, 'import the Google client'), 1)
+  assert.equal(count(p, 'temporary Tailscale API key'), 1)
+  await p.proof()
+  const before = p.snapshot()
+  await p.execute()
+  assert.deepEqual(p.snapshot(), before)
+})
+
+test('reconnecting a saved app still checks the original account, scope and offline access before writing', async t => {
+  const p = new Providers(t)
+  await p.execute()
+  const vm = grant(p, 'vm-backup'), tests = grant(p, 'backup')
+  rejectRefresh(p, vm)
+  let wrong = true
+  driveReply(p, data => wrong ? { ...data, user: { ...data.user, permissionId: 'other-owner' } } : data)
+  await assert.rejects(p.execute(), /original Google Drive account/)
+  wrong = false
+  p.wrongScope = true
+  await assert.rejects(p.execute(), /extra scopes/)
+  p.wrongScope = false
+  p.forcedRefresh = parseDrive(vm).refresh
+  await assert.rejects(p.execute(), /offline grant/)
+  assert.equal(grant(p, 'vm-backup'), vm)
+  p.forcedRefresh = undefined
+  await p.execute()
+  assert.notEqual(grant(p, 'vm-backup'), vm)
+  assert.equal(grant(p, 'backup'), tests)
+  await p.proof()
+})
+
+test('a broken client or a rejected new token cannot trigger repeated sign-ins', async t => {
+  const p = new Providers(t)
+  await p.execute()
+  const vm = grant(p, 'vm-backup')
+  rejectRefresh(p, vm, 'invalid_client')
+  await assert.rejects(p.execute(), /original Google app/)
+  assert.equal(consents(p), 2)
+  assert.equal(count(p, 'Reconnect'), 0)
+  const request = p.request.bind(p)
+  p.request = async (host, path, opts) => {
+    if (host === 'oauth2.googleapis.com' && path === '/token') return { error: 'invalid_grant' }
+    return request(host, path, opts)
+  }
+  await assert.rejects(p.execute(), /new sign-in/)
+  assert.equal(consents(p), 3)
+  assert.equal(count(p, 'Reconnect'), 1)
+  assert.equal(grant(p, 'vm-backup'), vm)
+})
+
+test('an active backup VM needs a coordinated rotation to replace expired Drive access', async t => {
+  const p = new Providers(t)
+  await p.execute()
+  p.active()
+  const vm = grant(p, 'vm-backup')
+  rejectRefresh(p, vm)
+  await assert.rejects(p.execute(), /homelab credentials rotate drive/)
+  assert.equal(grant(p, 'vm-backup'), vm)
+  assert.equal(consents(p), 2)
+  await p.rotate(['drive'])
+  assert.notEqual(grant(p, 'vm-backup'), vm)
+  assert.equal(p.state().rotation, undefined)
+})
+
+test('a backup with no saved account ID stays protected when deployments are paused', async t => {
+  const p = new Providers(t)
+  await p.execute()
+  p.repoVars.LAB_VM_BACKUP = 'true'
+  const vm = grant(p, 'vm-backup')
+  const item = p.item(0, 'vm-backup')
+  item.fields = item.fields.filter(f => f.label !== 'homelab-account')
+  rejectRefresh(p, vm)
+  const plan = await p.execute('init', { 'dry-run': true })
+  assert.doesNotMatch(plan.text, /ask before reconnecting/)
+  await assert.rejects(p.execute(), /saved account ID is missing/)
+  assert.equal(grant(p, 'vm-backup'), vm)
+  assert.equal(consents(p), 2)
+})
+
+test('reconnecting staging cannot skip the production isolation check or replace other grants', async t => {
+  const p = new Providers(t)
+  await p.execute('init', { staging: true })
+  const vm = grant(p, 'vm-backup'), tests = grant(p, 'backup'), stage = grant(p, 'backup', 2)
+  rejectRefresh(p, stage)
+  p.readable = true
+  await assert.rejects(p.execute('init', { staging: true }), /isolation could not be confirmed/)
+  assert.equal(grant(p, 'backup', 2), stage)
+  p.readable = false
+  await p.execute('init', { staging: true })
+  assert.notEqual(grant(p, 'backup', 2), stage)
+  assert.equal(grant(p, 'vm-backup'), vm)
+  assert.equal(grant(p, 'backup'), tests)
+  await p.proof('staging')
 })
 
 test('available space counts Gmail and Photos, clamps over-quota accounts and leaves missing values unknown', async t => {

@@ -395,7 +395,7 @@ export class Providers extends IO {
       installer: { otp: 'otpauth://totp/Homelab?secret=' + 'A'.repeat(32) },
       'deploy-token': { password: secret },
       backup: { 'rclone-config': '[gdrive]\ntype = drive\nscope = drive.file\nclient_id = 444-old.apps.googleusercontent.com\n' +
-        'client_secret = synthetic\ntoken = {"refresh_token":"synthetic"}\n' },
+        'client_secret = ' + secret + '\ntoken = {"refresh_token":"synthetic"}\n' },
     }
     for (const [title, values] of Object.entries(entries)) {
       this.op(['item', 'create', '-', '--vault', id], { title, category: 'LOGIN',

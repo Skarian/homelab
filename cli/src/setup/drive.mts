@@ -160,12 +160,16 @@ async function authorize(io: IO, label: string, step: string, projects: Set<stri
 async function grant(io: IO, config: string) {
   const { client, secret, refresh, project } = parseDrive(config)
   const result = await io.request('oauth2.googleapis.com', '/token', {
-    method: 'POST', headers: form, data: new URLSearchParams({ client_id: client, client_secret: secret,
+    method: 'POST', headers: form, accept: [200, 400], data: new URLSearchParams({ client_id: client, client_secret: secret,
       grant_type: 'refresh_token', refresh_token: refresh }).toString(),
-    reason: 'Google could not renew Drive access. Reauthorize the original Drive app.',
+    reason: 'Google could not renew Drive access. Check the original Google app and try again.',
   })
-  const bearer = result.access_token
-  check(bearer, 'Google did not return an access token.')
+  // Only a rejected refresh token warrants new consent. Don't turn network
+  // or client errors into repeated browser prompts or expose Google's reply.
+  if (result?.error === 'invalid_grant' && !result.access_token) return null
+  const bearer = result?.access_token
+  check(!result?.error && typeof bearer === 'string' && bearer,
+    'Google could not renew Drive access. Check the original Google app and its saved credentials.')
   const info = await io.request('oauth2.googleapis.com', '/tokeninfo', {
     method: 'POST', headers: form, bearer, data: '', reason: 'Could not verify the Google OAuth grant.',
   })
@@ -203,33 +207,41 @@ function storage(quota?: Strings) {
   return size(limit > used ? limit - used : 0n) + ' free of ' + size(limit)
 }
 
-async function reviewAccount(io: IO, label: string, access: Awaited<ReturnType<typeof grant>>,
-  previous: string, fresh: boolean, approved: Set<string>) {
+type DriveAccess = NonNullable<Awaited<ReturnType<typeof grant>>>
+
+async function reviewAccount(io: IO, label: string, access: DriveAccess,
+  previous: string, mode: 'new' | 'reconnect' | 'saved', approved: Set<string>) {
   check(!previous || previous === access.owner, 'Sign in with the original Google Drive account for ' + label + '.')
-  if (approved.has(access.owner)) return true
+  // A fresh login can't prove which account an older unpinned grant used.
+  const confirmOriginal = mode === 'reconnect' && !previous
+  if (approved.has(access.owner) && !confirmOriginal) return true
   const identified = typeof access.address === 'string' && email.test(access.address)
   check(previous || identified, 'Google did not share an email address. Confirm your account in Google Drive and retry before saving this connection.')
-  if (approved.size) io.warn('Google returned a different account for ' + label + '.')
+  if (approved.size && !approved.has(access.owner)) io.warn('Google returned a different account for ' + label + '.')
   if (io.interactive) io.note(fields({
     Account: identified ? access.address : 'Previously verified Google account',
     Destination: 'My Drive',
     Storage: storage(access.quota),
     Access: 'Files this app creates or you share with it',
   }), 'Google Drive · ' + label)
-  if (!previous) {
+  if (confirmOriginal) {
+    await io.confirm('Is this the original Google account for ' + label + '?', {
+      active: 'Yes, save this sign-in', inactive: 'Stop setup',
+    })
+  } else if (!previous) {
     const choice = await io.choose('Use this Google account for ' + label + '?', [
       { value: 'save', label: 'Yes, use My Drive' },
       { value: 'stop', label: 'Stop setup' },
-      ...(fresh ? [{ value: 'retry', label: 'Choose another account', hint: 'opens Google to create a new Personal project' }] : []),
+      ...(mode === 'new' ? [{ value: 'retry', label: 'Choose another account', hint: 'opens Google to create a new Personal project' }] : []),
     ], 'stop')
-    if (fresh && choice === 'retry') return false
+    if (mode === 'new' && choice === 'retry') return false
     if (choice !== 'save') throw new Stop(io.cancelHint ?? 'Stopped before saving this account.', 'cancelled', 130)
   }
   approved.add(access.owner)
   return true
 }
 
-async function sentinel(api: Awaited<ReturnType<typeof grant>>['api'], name: string, create: boolean): Promise<string> {
+async function sentinel(api: DriveAccess['api'], name: string, create: boolean): Promise<string> {
   check(/^homelab-sentinel-[a-z0-9]{26}$/.test(name), 'Invalid ownership marker.')
   const q = `name = '${name}' and trashed = false and appProperties has { key='lab' and value='${name}' }`
   const found = await api('files?' + new URLSearchParams({ q, fields: 'nextPageToken,files(id,ownedByMe)' }))
@@ -243,7 +255,7 @@ async function sentinel(api: Awaited<ReturnType<typeof grant>>['api'], name: str
   return files[0].id
 }
 
-export async function drive(journal: Journal, staging?: Vault, env?: Environment, operation?: string) {
+export async function drive(journal: Journal, live: boolean, staging?: Vault, env?: Environment, operation?: string) {
   // Reserve all saved projects up front. A partial setup may already have a
   // grant for a later step, even if the very first client is missing.
   const projects = savedDriveProjects(journal.vault, staging, env)
@@ -254,19 +266,34 @@ export async function drive(journal: Journal, staging?: Vault, env?: Environment
   async function connect({ label, vault, title }: typeof connections[number]) {
     const saved = vault.get(title, field)
     const stage = vault === staging ? env : undefined
-    const changed = !saved || (operation && vault.get(title, 'homelab-consent') !== operation)
+    const rotate = operation && vault.get(title, 'homelab-consent') !== operation
     const io = vault.io
     const previous = vault.get(title, 'homelab-account')
     const progress = saved ? '' : ++step + ' of ' + needed
-    let config: string, access: Awaited<ReturnType<typeof grant>>
+    const current = saved && !rotate ? await grant(io, saved) : undefined
+    const mode = !saved ? 'new' : current === null ? 'reconnect' : 'saved'
+    if (mode === 'reconnect') {
+      // A commissioned PBS writer must switch credentials through Deploy.
+      if (live && title === 'vm-backup' && !operation) {
+        check(previous, 'Google rejected the backup sign-in and the saved account ID is missing. Check the original vm-backup item in 1Password history before reconnecting a live backup VM.')
+        throw new Stop('Google rejected the backup sign-in. With backup deployments enabled, run homelab credentials rotate drive to update 1Password and the backup VM together.')
+      }
+      io.warn('Google rejected the saved sign-in for ' + label + '. Use the original account when your browser opens.')
+      await io.confirm('Reconnect ' + label + ' with the same Google app and save verified access in 1Password?', {
+        active: 'Yes, sign in', inactive: 'Stop setup',
+      })
+    }
+    let config = saved, access: DriveAccess
     do {
-      config = changed ? await authorize(io, label, progress, projects, stage, saved ? parseDrive(saved) : undefined) : saved
-      access = await grant(io, config)
+      if (!current) config = await authorize(io, label, progress, projects, stage, saved ? parseDrive(saved) : undefined)
+      const verified = current ?? await grant(io, config)
+      check(verified, 'Google rejected the new sign-in for ' + label + '. Check access to the original app before retrying.')
+      access = verified
       if (stage) checkStaging(stage, access.client, access.owner)
-    } while (!await reviewAccount(io, label, access, previous, !saved, approved))
+    } while (!await reviewAccount(io, label, access, previous, mode, approved))
     projects.add(access.project)
     const save = () => {
-      if (changed || !previous) vault.put(title, { [field]: config, 'homelab-account': access.owner,
+      if (config !== saved || !previous) vault.put(title, { [field]: config, 'homelab-account': access.owner,
         ...(operation && { 'homelab-consent': operation }) })
       if (!saved) io.success('Saved the ' + label + ' connection in 1Password. You can remove its downloaded JSON file.')
     }

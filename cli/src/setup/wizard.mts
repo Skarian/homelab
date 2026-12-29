@@ -220,6 +220,7 @@ async function inspect(io: IO, opts: Options) {
   for (const [key, value] of Object.entries(identity()))
     check(!Object.hasOwn(binding, key) || binding[key] === value, 'Restore the original ' + key + ' for this lab.')
   const active = github.variables.LAB_ENABLED === 'true'
+  const protectBackup = active || env.get('LAB_VM_BACKUP') === 'true'
   const targets: [Environment, Vault, Schema][] = [[env, vault, production]]
   if (stage && test) targets.push([stage, test, trial])
   const conflicts = targets.flatMap(([target, v, schema]) =>
@@ -237,7 +238,7 @@ async function inspect(io: IO, opts: Options) {
   const groups = opts.resume && !journal.state.rotation ? new Set<string>() : selectGroups(opts, active, journal.state.rotation)
   const fleet = [...groups].some(g => !['staging', 'certificate'].includes(g))
   return { io, github, env, stage, previous, sync, domain, cf, tenant, vault, recovery, test, vaults,
-    journal, identity, active, targets, groups, fleet }
+    journal, identity, active, protectBackup, targets, groups, fleet }
 }
 
 type Setup = Awaited<ReturnType<typeof inspect>>
@@ -298,7 +299,8 @@ function plan(lab: Setup, available: typeof executable) {
     else if (!vault.get(title, 'homelab-account') && (!groups.size || groups.has('drive'))) {
       const line = 'Verify the saved Google account for ' + label + ' and save its ID in 1Password'
       gaps.push(line)
-      displayGaps.push(line)
+      displayGaps.push(title === 'vm-backup' && lab.protectBackup ? line :
+        line + '. If Google rejects the saved sign-in, setup will ask before reconnecting.')
     }
   }
   if (groups.has('drive') || newClients.length) needed.push('rclone')
@@ -553,7 +555,7 @@ async function reconcile(lab: Setup) {
     io.success('Tailscale trust and join-key clients ready')
   }
   if (init || groups.has('drive')) {
-    await drive(journal, test, stage, rotation?.id)
+    await drive(journal, lab.protectBackup, test, stage, rotation?.id)
     io.success('Google Drive backup connections verified')
   }
   if (stage && test && (init || groups.has('staging') || groups.has('certificate'))) {

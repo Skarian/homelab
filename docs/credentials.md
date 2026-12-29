@@ -247,6 +247,16 @@ and clients, including older External apps. Switching clients can hide
 [files created by the original app](https://rclone.org/drive/#drive-file).
 Rotation renews access with the original client and checks the account ID.
 
+If Google rejects an old sign-in during setup, Homelab asks before opening
+the original app for sign-in again. Use the account that owns the files.
+An older connection may have no saved account ID. In that case, confirm
+the email explicitly before Homelab saves the replacement in 1Password.
+If you stop here, rerun the same setup command to resume.
+
+For a running backup VM, use `homelab credentials rotate drive` with backup
+deployments enabled. The VM has its own copy of the credential. The rotation
+checks access to the existing backup store before switching the VM over.
+
 ### Permissions to review
 
 * GitHub's `production` and `staging` environments allow only the `main`

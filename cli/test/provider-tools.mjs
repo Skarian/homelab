@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { readField } from '../dist/vault.mjs'
 import { Providers, account, domain, zone } from './providers.mjs'
 
@@ -58,8 +59,18 @@ if (TEST_RCLONE) test('real rclone accepts the setup arguments and stops at brow
   assert.equal(questions, 2)
 })
 
-if (TEST_RCLONE) test('rclone and the PBS gateway accept setup and rotated Drive grants', async t => {
+if (TEST_RCLONE) test('real rclone completes local OAuth callbacks during setup and rotation', async t => {
   const lab = new Providers(t)
+  const fixture = fileURLToPath(new URL('./drive-consent.mjs', import.meta.url))
+  const fake = lab.run.bind(lab)
+  lab.run = (tool, args, opts) => {
+    if (tool !== 'rclone') return fake(tool, args, opts)
+    const result = spawnSync(process.execPath, [fixture, TEST_RCLONE, ...args], {
+      env: { ...profile(lab.cwd), ...opts.env }, cwd: lab.cwd, encoding: 'utf8', timeout: 15000,
+    })
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr)
+    return ''
+  }
   const config = join(lab.cwd, 'synthetic.conf')
   function inspect(item) {
     const value = readField(item, 'rclone-config')
@@ -74,7 +85,8 @@ if (TEST_RCLONE) test('rclone and the PBS gateway accept setup and rotated Drive
     assert.equal(type, 'drive')
     assert.equal(scope, 'drive.file')
     assert.deepEqual(other, {})
-    const refresh = JSON.parse(token).refresh_token
+    const { refresh_token: refresh, access_token } = JSON.parse(token)
+    assert.equal(access_token, 'fixture')
     assert.ok(refresh)
     // PBS runs on Linux. Check its real reader against both versions of the
     // generated config in CI, using only the synthetic vault.
