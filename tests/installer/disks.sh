@@ -78,6 +78,7 @@ echo 'PASS: bounded reads of a 2 TiB suggested OS target, nonzero tail refused'
 # disappear from the list even when its kernel name stays the same.
 for disk in sda sdb sdc sdf sdg sdh; do echo ID_SERIAL="$disk" >> "pci/$disk/properties"; done
 printf 'disk 0\npart 0\npart 0\n' > pci/sdh/TYPE,RO
+printf 'disk\npart 1\npart 2\n' > pci/sdh/layout
 printf '\nvfat\nntfs\n' > pci/sdh/FSTYPE
 offer=$(sh select '' '' '' list)
 [[ $offer == 'sdh 256 reuse '* && $offer != *$'\n'* ]]
@@ -92,6 +93,56 @@ for spec in MOUNTPOINTS:/boot LABEL:homelab-data FSTYPE:LVM2_member FSTYPE:crypt
   refuse '' "$offer" '' sdh
   sed -i '$d' "pci/sdh/${spec%%:*}"
 done
+
+# An install that stopped before repartitioning leaves this disk as it was.
+# Its recorded fingerprint offers it again, as reuse only.
+fingerprint=${offer##* }
+retry=$(sh select '' '' "$fingerprint")
+[[ $retry == "$offer" ]]
+[[ $(sh select '' "$retry" "$fingerprint") == "$retry" ]]
+refuse '' "${retry/ reuse / candidate }" "$fingerprint"
+refuse '' '' "$(printf '%064d' 0)"
+for spec in MOUNTPOINTS:/boot LABEL:homelab-data FSTYPE:LVM2_member FSTYPE:crypto_LUKS; do
+  echo "${spec#*:}" >> "pci/sdh/${spec%%:*}"
+  refuse '' '' "$fingerprint"
+  refuse '' "$retry" "$fingerprint"
+  sed -i '$d' "pci/sdh/${spec%%:*}"
+done
+echo 17 > pci/sdh/diskseq
+refuse '' "$retry" "$fingerprint"
+echo 15 > pci/sdh/diskseq
+echo 'PASS: an interrupted reuse can be retried on the same unchanged disk'
+
+# Each refusal names its reason and agrees with the reuse policy.
+why() {
+  local reasons offered=0
+  reasons=$(sh select '' '' '' explain)
+  grep -F "$1 (" <<< "$reasons" | grep -qF "$2" || { echo "$reasons"; exit 1; }
+  if sh select '' '' '' "$1" > /dev/null; then offered=1; fi
+  [[ $offered == $([[ $2 == 'available with reuse' ]] && echo 1 || echo 0) ]]
+}
+why sda USB
+why sdb LVM
+why sdc homelab-data
+why sdf removable
+why sdg read-only
+why sdi USB
+why sdh 'available with reuse'
+why nvme9n1 'no serial number'
+for spec in MOUNTPOINTS:/boot=mounted FSTYPE:LVM2_member=LVM FSTYPE:crypto_LUKS=LUKS FSTYPE:BitLocker=BitLocker \
+  FSTYPE:zfs_member=ZFS FSTYPE:btrfs=btrfs FSTYPE:isw_raid_member=RAID FSTYPE:unknown_fs=unrecognized; do
+  file=pci/sdh/${spec%%:*} value=${spec#*:}
+  echo "${value%=*}" >> "$file"
+  why sdh "${value#*=}"
+  sed -i '$d' "$file"
+done
+mv block all
+mkdir block
+ln -s ../pci/sda block/sda
+[[ $(sh select '' '' '' explain) == *'No internal disk is visible'*AHCI* ]]
+rm -r block
+mv all block
+echo 'PASS: every refused disk has a reason, and hidden disks point to the firmware setting'
 echo 'lvm 0' >> pci/sdh/TYPE,RO
 refuse '' "$offer" '' sdh
 sed -i '$d' pci/sdh/TYPE,RO
@@ -110,7 +161,8 @@ fingerprint=${initial##* }
 [[ $(sh select '' '' "$fingerprint") == "$initial" ]]
 printf '%s\n' '#!/bin/sh' 'exit 1' > ./cmp
 chmod +x cmp
-refuse '' '' "$fingerprint"
+# Unexpected contents need the device name again, never a plain retry.
+[[ $(sh select '' '' "$fingerprint") == "${initial/ candidate / reuse }" ]]
 [[ $(sh select '' "$initial" "$fingerprint") == "$initial" ]]
 rm cmp
 refuse '' '' unknown

@@ -1,4 +1,4 @@
-import { hostFailure, record, rejected, requestObject } from './diagnostics.js'
+import { hostFailure, record, rejected, requestObject, validAttempt } from './diagnostics.js'
 
 const minute = 60_000, day = 1440 * minute
 const key = 'monitor'
@@ -87,6 +87,8 @@ function refresh(store, state, now) {
       if (overdue(host.backup, now)) active.push(name + '/backup-overdue')
     }
     if (now - (report.at ?? report.waiting) >= 15 * minute) active.push(name + '/offline')
+    // The host answers but cannot measure itself. Its last sample is not current.
+    if (report.collectionFailures >= 2) active.push(name + '/collection')
     if (!report.at) continue
     delete report.waiting
     if (report.storage >= 90) active.push(name + '/storage')
@@ -148,8 +150,13 @@ export async function report(request, name) {
   const failure = () => hostFailure(this, 'Host health', name, generation, body.diagnostic,
     request.headers.get('Authorization').slice(7))
   if (body.collectionFailed === true && typeof body.diagnostic?.message === 'string') {
-    failure()
-    return new Response('failure recorded')
+    if (!body.diagnostic.message.trim()) return invalid('Expected a collection error')
+    const saved = failure()
+    const state = read(this), at = Date.now()
+    const last = state.reports[name]?.generation === generation ? state.reports[name] : { generation, waiting: at }
+    state.reports[name] = { ...last, collectionFailures: (last.collectionFailures ?? 0) + 1, failedAt: at }
+    refresh(this, state, at)
+    return saved ? new Response('failure recorded') : new Response('failure could not be saved', { status: 503 })
   }
   const { storage, metadata, diskErrors, diskUnknown, updates, security, spareScan } = body
   if (spareScan !== undefined && !['ok', 'pending', 'failed', 'unknown'].includes(spareScan))
@@ -200,11 +207,14 @@ export async function event(request, name) {
   if (typeof body?.ok !== 'boolean') return rejected(this, 'Accept workflow event', 'Expected a boolean ok field')
   if (typeof body.run !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.run))
     return rejected(this, 'Accept workflow event', 'Expected a numeric workflow run ID')
-  const state = read(this), at = Date.now()
-  if (state.jobs[name] && BigInt(body.run) < BigInt(state.jobs[name].run)) return new Response('superseded')
+  if (!validAttempt(body.attempt)) return rejected(this, 'Accept workflow event', 'Expected a positive run attempt')
+  const attempt = body.attempt == null ? {} : { attempt: String(body.attempt) }
+  const state = read(this), at = Date.now(), previous = state.jobs[name]
+  if (previous && (BigInt(body.run) < BigInt(previous.run) ||
+      (body.run === previous.run && Number(attempt.attempt) < Number(previous.attempt)))) return new Response('superseded')
   const lastSuccess = body.ok ? at : state.jobs[name]?.lastSuccess
-  state.jobs[name] = { at, ok: body.ok, run: body.run, lastSuccess }
-  if (!body.ok) record(this, name, 'The workflow reported a failure. See the failed job and step for this run.', { run: body.run })
+  state.jobs[name] = { at, ok: body.ok, run: body.run, ...attempt, lastSuccess }
+  if (!body.ok) record(this, name, 'The workflow reported a failure. See the failed job and step for this run.', { run: body.run, ...attempt })
   refresh(this, state, at)
   return new Response('ok')
 }

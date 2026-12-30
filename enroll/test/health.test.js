@@ -50,7 +50,7 @@ test('host error reports are scoped, private and do not refresh a failed heartbe
   const last = (await status()).reports.first.at
   expect((await report({ collectionFailed: true, diagnostic }, 2)).status).toBe(401)
   for (let i = 0; i < 2; i++) expect((await report({ collectionFailed: true, diagnostic })).status).toBe(200)
-  expect((await status()).reports.first.at).toBe(last)
+  expect((await status()).reports.first).toMatchObject({ at: last, collectionFailures: 2 })
   expect(JSON.stringify(await status())).not.toContain(diagnostic.message)
   await session(store => {
     const host = store.kv.get('host:first')
@@ -452,4 +452,46 @@ test('unknown update data cannot clear security issues, opt-out blocks old secre
   expect((await report(normal)).status).toBe(401)
   expect((await call('GET', 'alerts', ops)).status).toBe(409)
   expect(await deliver()).toEqual([])
+})
+
+test('repeated collection failures raise an incident until the next complete report', async () => {
+  const failed = { collectionFailed: true, diagnostic: { message: 'pvesh timed out' } }
+  const active = async () => (await status()).active.includes('first/collection')
+  await report(normal)
+  await report(failed)
+  expect(await active()).toBe(false)
+  await report(failed)
+  expect(await active()).toBe(true)
+  await report(normal)
+  expect(await active()).toBe(false)
+  // A host that never managed a report is not healthy either.
+  await session(store => store.kv.delete('monitor'))
+  for (let i = 0; i < 2; i++) await report(failed)
+  expect(await active()).toBe(true)
+  expect((await report({ ...failed, diagnostic: { message: ' ' } })).status).toBe(400)
+})
+
+test('a collection error that could not be saved is not confirmed', async () => {
+  await session(store => {
+    store.savedKv = store.kv
+    store.kv = new Proxy(store.kv, { get: (kv, name) => (...args) => {
+      if (name === 'put' && args[0].startsWith('diag:')) throw new Error('storage full')
+      return kv[name](...args)
+    } })
+  })
+  try {
+    const response = await report({ collectionFailed: true, diagnostic: { message: 'unsaved ' + crypto.randomUUID() } })
+    expect(response.status).toBe(503)
+    expect((await status()).reports.first.collectionFailures).toBe(1)
+  } finally { await session(store => { store.kv = store.savedKv; delete store.savedKv }) }
+})
+
+test('workflow events keep an optional attempt and ignore an older one of the same run', async () => {
+  const send = body => call('POST', 'event/deployment', admin, { run: '70', ...body })
+  expect((await send({ ok: false })).status).toBe(200)
+  expect((await status()).jobs.deployment).not.toHaveProperty('attempt')
+  expect((await send({ ok: true, attempt: 2 })).status).toBe(200)
+  expect(await (await send({ ok: false, attempt: '1' })).text()).toBe('superseded')
+  expect((await status()).jobs.deployment).toMatchObject({ ok: true, run: '70', attempt: '2' })
+  expect((await send({ ok: false, attempt: 'x' })).status).toBe(400)
 })

@@ -18,15 +18,18 @@ worker() {
   jq -r '.["enroll-test"].hash' <<<"$roots" | sha256sum > "$work/verifier-$generation"
   echo "::add-mask::$(jq -r '.["enroll-test"].hash' <<<"$roots")"
   port=$((8785 + 2 * generation))
+  local public=${2:-http://10.0.2.2:$port}
   npx wrangler dev --ip 127.0.0.1 --port "$port" --inspector-port "$((9229 + generation))" \
     --persist-to "$work/state-$generation" --var "HOSTS:$(jq -c --argjson g "$generation" '.["enroll-test"].generation=$g' test/hosts.json)" \
     --var "INSTALL_TOTP:$seed" --var DOMAIN:lab.test --var "ROOT_HASHES:$roots" \
     --var DEPLOY_TOKEN:deploy-test-token --var "RECOVERY_SSH_KEY:$(cat "$work/recovery.pub")" \
-    --var "PUBLIC_URL:http://10.0.2.2:$port" --var FAKE_TAILSCALE:1 --var FAKE_GITHUB:1 >> "$work/worker.log" 2>&1 &
+    --var "PUBLIC_URL:$public" --var FAKE_TAILSCALE:1 --var FAKE_GITHUB:1 >> "$work/worker.log" 2>&1 &
   local pid=$!
   until api hosts >/dev/null; do kill -0 "$pid" || { tail "$work/worker.log"; exit 1; }; sleep 1; done
 }
-worker 1
+# The first install cannot download its first-boot script, so Proxmox stops
+# after the generation is used and before it replaces the disk.
+worker 1 http://10.0.2.2:9
 api import -d '{}'
 tail -f "$work/worker.log" | grep --line-buffered -v '^\s*$' &
 
@@ -131,6 +134,32 @@ grep -F 'Host enroll-test, generation 1' "$work/enroll-test/serial"
 grep -F '16384 MiB' "$work/enroll-test/serial"
 api hosts | jq -e '.hosts == {}'
 send_keys enroll-test erase Authorized
+until api hosts | jq -e '.hosts["enroll-test"] | .phase == "installer" and .retry.phase == "installer"' >/dev/null; do
+  kill -0 "$(cat "$work/enroll-test/pid")"
+  sleep 5
+done
+api diagnostics | jq -e '.events[] | select(.action == "Proxmox installer") | .message | contains("first-boot")'
+echo 'PASS: a failed Proxmox install reached the private lab history'
+kill "$(cat "$work/enroll-test/pid")"
+wait "$(cat "$work/enroll-test/pid")" || true
+test "$(blkid -p -s LABEL -o value "$work/enroll-test/tie-nvme.raw")" = exported-old
+boot enroll-test 2221 52:54:00:00:00:11
+enter_address enroll-test lab.test enroll.lab.test 'This install generation was already used'
+api diagnostics | jq -e '[.events[] | select(.action == "Start another install" and .host == "enroll-test")] | length == 1'
+api export > "$work/previous.json"
+worker 2
+api import --data-binary "@$work/previous.json"
+api open -X POST
+route
+console_wait "$work/enroll-test" 'Installer code'
+enter_code enroll-test 'Type the device name'
+grep -F 'Host enroll-test, generation 2' "$work/enroll-test/serial"
+grep -F 'TIE-NVME' "$work/enroll-test/serial"
+old_disk=$(grep -ao '/dev/nvme[0-9]*n1 (16384 MiB)' "$work/enroll-test/serial" | tail -1 | sed 's|/dev/||; s| .*||')
+send_keys enroll-test "$old_disk" 'Type erase'
+send_keys enroll-test erase Authorized
+until api hosts | jq -e '.hosts["enroll-test"] | .state == "answered" and .phase == "installer"' >/dev/null; do kill -0 "$(cat "$work/enroll-test/pid")"; sleep 2; done
+echo 'PASS: an interrupted reuse was explained, retried on the same disk and reported its progress'
 echo '::group::Discover a machine with no predeclared hardware identifiers'
 api hosts | jq -e '.hosts["enroll-test"].macs == ["52:54:00:00:00:11"]'
 echo 'PASS: enroll-test claimed using automatically reported NIC identity'
@@ -202,14 +231,14 @@ grep 'Permission denied' "$vm/ssh.err"
 on 2221 "$vm/known_hosts" 'set -e
   systemctl stop homelab-enroll
   rm /var/lib/homelab-enroll/authkey
-  iptables -I OUTPUT -p tcp --dport 8787 -j REJECT
+  iptables -I OUTPUT -p tcp --dport '"$port"' -j REJECT
   systemctl start --no-block homelab-enroll
   until [ "$(systemctl show -p SubState --value homelab-enroll)" = auto-restart ]; do sleep 1; done
   test "$(systemctl show -p ExecMainStatus --value homelab-enroll)" = 7
-  iptables -D OUTPUT -p tcp --dport 8787 -j REJECT'
+  iptables -D OUTPUT -p tcp --dport '"$port"' -j REJECT'
 check_key
 echo 'PASS: systemd recovered the same key when the Worker became reachable'
-check_recovery 1
+check_recovery 2
 on 2221 "$vm/known_hosts" 'set -eu
   cat > /run/trial-storage
   bash /run/trial-storage --existing
@@ -282,7 +311,7 @@ if on 2221 "$vm/known_hosts" sh -s -- 00000000-0000-0000-0000-000000000000 < ../
 echo 'PASS: reinstall requires the enrolled OS partition and excludes the smaller thin pool'
 on 2221 "$vm/known_hosts" poweroff || true
 wait "$(cat "$vm/pid")"
-for generation in 2 3; do
+for generation in 3 4; do
   api export > "$work/previous.json"
   worker "$generation"
   api import --data-binary "@$work/previous.json"
@@ -308,7 +337,7 @@ until api hosts | jq -e --arg id "$partition" '.hosts["enroll-test"].os_partitio
 done
 api export > "$work/records.json"
 known_hosts enroll-test 2221 > "$vm/known_hosts"
-check_recovery 3
+check_recovery 4
 on 2221 "$vm/known_hosts" lvs trial-pool/guests
 storage
 on 2221 "$vm/known_hosts" 'set -e
@@ -323,5 +352,5 @@ for disk in large tie-sata usb-data; do
   test "$(head -c ${#marker} "$vm/$disk.raw")" = "$marker"
 done
 echo 'PASS: same-machine reinstall and interrupted first boot recovered without losing data'
-if grep 'refused enroll-test' "$work/worker.log"; then exit 1; fi
+if grep 'refused enroll-test: generation [2-4]' "$work/worker.log"; then exit 1; fi
 echo '::endgroup::'

@@ -32,6 +32,8 @@ does not grant membership of a lab.
 4. **iso** boots a different image in QEMU with Secure Boot. That image
    has a test certificate and extra serial output. It types addresses,
    cancels, retries and exercises installation and reinstallation.
+   Its first install fails before the disk is replaced. The test reads the
+   error from the lab history, then retries the same disk as generation 2.
    The **worker** tests check authentication and one-use grants.
 5. When all three jobs pass, **publish** verifies the distribution
    artifact and creates `homelab-usb-<commit>` with `homelab-installer.iso`

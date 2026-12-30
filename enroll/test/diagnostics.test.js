@@ -13,6 +13,7 @@ const read = async () => (await (await call('diagnostics')).json()).events
 beforeEach(async () => {
   await session(store => {
     store.env.OPERATIONS_TOKEN = 'test-operations'
+    store.memory.faults.clear()
     for (const [key] of store.kv.list({ prefix: 'diag:' })) store.kv.delete(key)
   })
 })
@@ -107,17 +108,20 @@ test('registration refusals retain the precise reason only for the authenticated
     store.kv.put('host:first', { name: 'first', state: 'registered', generation: 4, host_keys: 'saved-key' })
   })
   const body = { host_keys: 'another-key' }
-  expect((await call('enroll/keys', 'unknown', body)).status).toBe(401)
-  expect(await read()).toHaveLength(0)
+  for (let i = 0; i < 3; i++) expect((await call('enroll/keys', 'unknown-' + i, body)).status).toBe(401)
+  expect(await read()).toEqual([expect.objectContaining({ action: 'First boot keys',
+    message: 'A machine used an unknown or retired enrollment credential' })])
   const refusal = await call('enroll/keys', nonce, body)
   expect(refusal.status).toBe(409)
   for (const detail of ['connection lost', 'ACL missing', 'ACL missing'])
     expect((await call('enroll/retry', nonce, { phase: 'connect', code: 1, detail })).status).toBe(200)
   const events = await read()
-  expect(events).toHaveLength(3)
+  expect(events).toHaveLength(4)
+  expect(events.shift()).not.toHaveProperty('host')
   expect(events[0]).toMatchObject({ status: 409, host: 'first', generation: 4, action: 'First boot keys',
     id: refusal.headers.get('X-Homelab-Error'), message: 'host keys differ from the registered keys' })
   expect(events.slice(1).map(e => e.message)).toEqual(['connection lost', 'ACL missing'])
+  expect(events[2].count).toBe(2)
   expect(JSON.stringify(events)).not.toMatch(/credential-for-refusal|saved-key|another-key/)
 })
 
@@ -166,4 +170,43 @@ test('private history keeps full large errors, orders simultaneous entries and e
   const response = await call('diagnostics', admin, { run: '44', action: 'Large job', message: 'First' + 'x'.repeat(2100000) + 'Last' })
   expect(await response.json()).toMatchObject({ truncated: true })
   expect((await read()).at(-1)).toMatchObject({ truncated: true, message: expect.stringMatching(/^First[\s\S]*Last$/) })
+})
+
+test('a retry loop keeps the original error, counts repeats and leaves room for others', async () => {
+  const nonce = 'looping-install'
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(nonce))).toHex()
+  await session(store => {
+    store.kv.put('nonce:' + hash, 'first')
+    store.kv.put('host:first', { name: 'first', state: 'registered', generation: 5 })
+    record(store, 'Commission dashboards', 'the original error')
+  })
+  const retry = detail => call('enroll/retry', nonce, { phase: 'connect', code: 22, detail })
+  for (let i = 0; i < 60; i++) await retry(`Enrollment HTTP 502 reference ${crypto.randomUUID()} after ${i} ms`)
+  let events = await read()
+  expect(events.map(e => e.count)).toEqual([undefined, 60])
+  expect(events[1].last >= events[1].at).toBe(true)
+  // Output that differs every time stays bounded, keeping early causes and the latest.
+  for (let i = 0; i < 120; i++) await retry('download speed ' + i)
+  events = await read()
+  expect(events).toHaveLength(11)
+  expect(events[0].message).toBe('the original error')
+  expect(events[2].message).toBe('download speed 0')
+  expect(events.at(-1).message).toBe('download speed 119')
+})
+
+test('a CLI command ID reaches its private errors and request log, and public installer routes cannot set one', async () => {
+  const send = (path, id, token = admin) => exports.default.fetch('https://lab.test/' + path, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token, 'X-Homelab-Command': id }, body: '{"hosts":"wrong"}',
+  })
+  const log = vi.spyOn(console, 'log')
+  try {
+    await send('progress', '0123456789ab')
+    for (const id of ['0123456789AB', '0123456789abc', 'short', '<script>'])
+      await send('progress', id)
+    await send('enroll/keys', '0123456789ab', 'unknown')
+    expect(log).toHaveBeenCalledWith('POST', 'progress', 400, 'command', '0123456789ab')
+    expect(log).toHaveBeenCalledWith('POST', 'progress', 400)
+  } finally { log.mockRestore() }
+  const events = await read()
+  expect(events.map(e => [e.command, e.count])).toEqual([['0123456789ab', undefined], [undefined, 4], [undefined, undefined]])
 })

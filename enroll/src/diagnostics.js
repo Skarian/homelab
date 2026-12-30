@@ -57,13 +57,20 @@ function describe(error) {
   return parts.join('\nCaused by  ')
 }
 
+// References and timings change on every retry of the same failure.
+const identity = row => JSON.stringify(['action', 'host', 'generation', 'run', 'attempt', 'job', 'commit', 'status', 'code', 'command']
+  .map(field => row[field] ?? null).concat(row.message.replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b\d+ (?=ms\b|milliseconds\b)/g, '#')))
+
+// Optional, for callers that predate it.
+export const validAttempt = value => value == null || /^[1-9]\d{0,7}$/.test(String(value))
+
 // Avoid a broken diagnostics store hiding the original failure or changing a
 // successful write into a retry. The caller can offer a local journal fallback.
 export function record(store, action, error, metadata = {}, secrets = [], result = {}) {
   try {
     const at = new Date().toISOString(), id = crypto.randomUUID()
     const entry = { at, id, event: 'failure', worker: store.env.WORKER_COMMIT, action,
-      ...metadata, message: clean(store, typeof error === 'string' ? error : describe(error), secrets) }
+      ...(store.command && { command: store.command }), ...metadata, message: clean(store, typeof error === 'string' ? error : describe(error), secrets) }
     const bytes = encode.encode(JSON.stringify(entry)).byteLength
     // This Durable Object uses SQLite. Keep a full multi-line stack or job
     // transcript together and reserve headroom for the other recent events.
@@ -73,10 +80,21 @@ export function record(store, action, error, metadata = {}, secrets = [], result
       result.truncated = true
       entry.message = entry.message.slice(0, 120000) + '\n[private history limit]\n' + entry.message.slice(-120000)
     }
-    store.logSequence = (store.logSequence ?? 0) + 1
-    const key = prefix + at + ':' + String(store.logSequence).padStart(10, '0') + ':' + id
+    // Keep the first occurrence and count its repeats. A retry loop must not
+    // push the original error out of the history.
+    const recent = rows(store).filter(([, row]) => Date.now() - Date.parse(row.last ?? row.at) < 86_400_000)
+    const repeat = recent.find(([, row]) => identity(row) === identity(entry))
+    if (repeat) {
+      store.kv.put(repeat[0], { ...repeat[1], count: (repeat[1].count ?? 1) + 1, last: at })
+      return repeat[1].id
+    }
+    // Variable output can defeat that comparison. Keep nine causes and the latest.
+    const related = entry.host && !entry.run ? recent.filter(([, row]) => !row.run &&
+      ['action', 'host', 'generation'].every(field => row[field] === entry[field])) : []
+    if (related.length >= 10) store.kv.delete(related.at(-1)[0])
+    const key = prefix + at + ':' + String(++store.memory.sequence).padStart(10, '0') + ':' + id
     store.kv.put(key, entry)
-    const history = rows(store)
+    const history = rows(store).sort(([, a], [, b]) => Date.parse(a.last ?? a.at) - Date.parse(b.last ?? b.at))
     let total = 0
     for (const [index, [name, value]] of history.reverse().entries()) {
       total += encode.encode(JSON.stringify(value)).byteLength
@@ -129,21 +147,13 @@ function storageFailure(description, error) {
 
 // Called only after matching the existing per-host, per-generation credential.
 // Never let a broken diagnostic invalidate a backup or mark a host healthy.
+// Returns the reference, or nothing when the error could not be saved.
 export function hostFailure(store, action, host, generation, input, token) {
   if (!input || typeof input.message !== 'string' || !input.message.trim()) return
   const message = clean(store, input.message, [token])
   const metadata = { host, generation }
   if (typeof input.invocation === 'string' && /^[a-f0-9]{32}$/.test(input.invocation)) metadata.invocation = input.invocation
-  try {
-    if (action === 'Host health') {
-      const previous = rows(store).reverse().find(([, item]) =>
-        item.host === host && item.generation === generation && item.action === action)?.[1]
-      if (previous?.message === message && Date.now() - Date.parse(previous.at) < 3600000) return
-    }
-    record(store, action, message, metadata)
-  } catch (error) {
-    storageFailure('Could not save host diagnostic', error)
-  }
+  return record(store, action, message, metadata)
 }
 
 export async function providerFailure(store, action, response, secrets = [], context = {}) {

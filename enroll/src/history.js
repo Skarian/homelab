@@ -17,7 +17,12 @@ const verified = (store, name, generation) => {
     JSON.parse(store.env.HOSTS ?? '{}')[name]?.generation === generation
 }
 const read = store => store.kv.get('history') ?? []
-const save = (store, rows) => store.kv.put('history', rows.slice(-512))
+// Backups report often and in bulk. They must not push out restore requests
+// or the record of a retired VM's last backup.
+const save = (store, rows) => {
+  const keep = new Set([true, false].flatMap(backup => rows.filter(row => (row.kind === 'backup') === backup).slice(-512)))
+  store.kv.put('history', rows.filter(row => keep.has(row)))
+}
 const add = (store, event) => save(store, [...read(store), { ...event, at: Date.now() }])
 
 export function recordBackup(store, source, generation, body, token) {
