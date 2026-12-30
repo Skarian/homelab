@@ -24,7 +24,7 @@ export async function firstHost(gh: GitHub, revision: string) {
   const { hosts } = await inventory(gh, revision)
   const names = Object.keys(hosts)
   const host = names[0]
-  check(names.length > 0, 'First deployment needs exactly one new host. Run homelab host add NAME, merge the proposal and rerun homelab preflight.')
+  check(names.length > 0, `First deployment needs exactly one new host. Run homelab host add NAME --repo ${gh.repo}, merge the proposal and rerun homelab preflight --repo ${gh.repo}.`)
   check(names.length === 1 && hosts[host].generation === 1 && hosts[host].replace_generation == null,
     'First deployment needs exactly one new host at generation 1. Check hosts.json on main before running homelab preflight.')
   return host
@@ -55,7 +55,7 @@ export async function addHost(io: IO, name: string, args: Data): Promise<Result>
     check(isId(pr.number) && pr.base?.ref === 'main' && pr.head?.repo?.full_name === gh.repo && pr.head.ref === branch,
       'Could not verify the host proposal. Check the pull requests on GitHub.')
     const url = `https://github.com/${gh.repo}/pull/${pr.number}`
-    return { data: { ...data, url }, text: copy.proposed(url, gh.variables.LAB_ENABLED === 'true') }
+    return { data: { ...data, url }, text: copy.proposed(url, gh.repo, gh.variables.LAB_ENABLED === 'true') }
   }
   const refs = await gh.api('git/matching-refs/heads/' + branch)
   check(Array.isArray(refs), 'Could not check the host proposal branch.')

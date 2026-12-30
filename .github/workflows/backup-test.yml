@@ -78,7 +78,7 @@ jobs:
       - name: Back up and recover with networking disabled
         run: bash tests/backup/run.sh
       - if: env.NATIVE == 'true'
-        uses: ./tests/backup/pve
+        uses: $/tests/backup/pve
       - name: Boot the selected encrypted restore on another isolated node
         if: env.NATIVE == 'true'
         timeout-minutes: 105
@@ -134,7 +134,7 @@ jobs:
             { echo 'Expected one test directory for this run and attempt' >&2; exit 1; }
           echo "PBS_PREVIOUS=$prefix" >> "$GITHUB_ENV"
       - if: env.NATIVE == 'true'
-        uses: ./tests/backup/pve
+        uses: $/tests/backup/pve
       - name: Resolve the lab domain and production vault
         env:
           LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}

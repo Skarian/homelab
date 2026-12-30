@@ -89,7 +89,7 @@ export async function activate(journal: Journal, env: Environment, domain: strin
     }
     run = await gh.dispatch('deploy', { activate_revision: revision, reason: attempt })
   }
-  io.cancelHint = 'Run homelab activate to resume checking the enrollment service.'
+  io.cancelHint = `Run homelab activate --repo ${gh.repo} to resume checking the enrollment service.`
   try {
     await gh.wait(run, 'deploy', title, { revision, label, jobs: ['deploy (deploy)'] })
   } catch (error) {
@@ -115,5 +115,5 @@ export async function activate(journal: Journal, env: Environment, domain: strin
     state.activation.completed = true
     await journal.save()
   }
-  return { data: { ...data, enabled: true, run: gh.url(run), open: false, verified: true }, text: copy.activated(domain, host) }
+  return { data: { ...data, enabled: true, run: gh.url(run), open: false, verified: true }, text: copy.activated(domain, host, gh.repo) }
 }

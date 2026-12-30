@@ -122,14 +122,41 @@ async function seed(gh: GitHub, login: string, plan: Starter) {
   check(head.sha === commit.sha && head.commit?.tree?.sha === created.sha, error)
 }
 
+async function createRepository(io: IO, repo: string) {
+  const github = new GitHub(io, repo)
+  const started = Math.floor(Date.now() / 1000) * 1000
+  try {
+    return await io.stage(copy.newRepoCreating(repo), () => github.api('/user/repos', 'POST', {
+      name: repo.split('/')[1], private: false, auto_init: true,
+    }))
+  } catch (error) {
+    // Never retry the POST. Only offer to recover a newly visible repository
+    // created during this request, and require a second owner decision. seed()
+    // still verifies its ID, history and exact contents before any Git write.
+    if (!(error instanceof Stop) || error.code === 'cancelled' || /\bHTTP 4\d\d\b/.test(error.message)) throw error
+    const detail = io.diagnostics.capture('Create ' + repo, error)
+    let found
+    try { found = await io.stage(copy.existingChecking(repo), () => github.api('')) }
+    catch (lookup) {
+      const check = io.diagnostics.capture('Look up ' + repo, lookup)
+      throw new Stop(detail + '\n' + check, 'unconfirmed')
+    }
+    const created = Date.parse(found.created_at)
+    if (!(created >= started && created <= Date.now() && isId(found.id) && found.permissions?.admin === true &&
+      found.private === false && found.fork === false && found.owner?.login === repo.split('/')[0])) throw error
+    io.warn(detail)
+    io.note(`https://github.com/${repo}\nGitHub ID ${found.id} · ${found.created_at}`, copy.resumeTitle(repo))
+    await io.confirm(copy.resumeConfirm(repo), { active: copy.resumeAccept, inactive: copy.newRepoDecline })
+    return found
+  }
+}
+
 export async function createConfig(io: IO, login: string, repo: string, plan: Starter, pending?: Target) {
   await workflowAccess(io, login)
   let id = pending?.id
   if (!id) {
     io.cancelHint = copy.newRepoInterrupted(repo)
-    const response = await io.stage(copy.newRepoCreating(repo), () => new GitHub(io, repo).api('/user/repos', 'POST', {
-      name: repo.split('/')[1], private: false, auto_init: true,
-    }))
+    const response = await createRepository(io, repo)
     check(isId(response?.id) && response.full_name === repo && response.fork === false &&
       response.private === false && response.owner?.login === login, copy.repoSetupFailedError(repo))
     id = response.id

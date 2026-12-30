@@ -20,7 +20,9 @@ function caller(name) {
   }
   if (name === 'enrollment') delete on.workflow_dispatch.inputs.publish
   const job = { name: 'homelab', uses: 'Skarian/homelab/' + path + '@' + revision }
-  if (name === 'deploy') job.if = expr("!inputs.check_dispatch && (github.event_name != 'push' || vars.LAB_ENABLED == 'true' || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan')")
+  // Let the reusable workflow expand a dispatch check. Each of its jobs
+  // must leave a skipped receipt for the CLI and the enrollment Worker.
+  if (name === 'deploy') job.if = expr("github.event_name != 'push' || vars.LAB_ENABLED == 'true' || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan'")
   if (name === 'maintenance') job.if = expr("github.event_name != 'schedule' || vars.LAB_ENABLED == 'true'")
   const fields = on.workflow_dispatch?.inputs ?? {}
   if (Object.keys(fields).length !== Object.keys(contract.inputs ?? {}).length) throw Error('Check inputs for ' + path)

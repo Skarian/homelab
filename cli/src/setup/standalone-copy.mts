@@ -45,12 +45,12 @@ export const standaloneCopy = {
   newRepoPrompt: (owner: string) => `Repository name under ${owner} (default homelab-config)`,
   newRepoTitle: (repo: string) => `Create public repository ${repo}`,
   newRepoPlan: (repo: string, source: string) => [
-    `Create a public GitHub repository at ${repo} on main for your homelab configuration, with 13 thin caller workflows pinned to ${source}.`,
+    `Create a public GitHub repository at ${repo} on main for your homelab configuration.`,
     '',
-    '  - Starts with an empty host inventory, platform placement file, trial tunnel config, README and pinned GitHub Actions workflows',
-    '  - Because this repository is public, anyone on GitHub can read future host names and Terraform files you add later',
+    `  - Adds starter config files, a README and 13 GitHub Actions workflows that run one specific version of ${source}`,
+    '  - Enables GitHub Actions for this repository while keeping deployments off until you activate the lab',
+    '  - Because this repository is public, anyone on GitHub can read future host names and VM configuration files you add later',
     '  - Passwords and keys stay in your 1Password vaults and GitHub environment secrets, outside this repository',
-    '  - Deployments stay off until you finish setup and activate the lab',
   ].join('\n'),
   newRepoConfirm: (repo: string) => `Create public GitHub repository ${repo}?`,
   newRepoAccept: 'Yes, create repository',
@@ -61,18 +61,19 @@ export const standaloneCopy = {
   newRepoCreated: (repo: string) => `Created public repository ${repo} on GitHub`,
   newRepoDelayedRetry: (repo: string) => {
     const name = repo.includes('/') ? repo.split('/')[1] : repo
-    return `GitHub has not finished preparing ${repo} yet. Check ${repo} on GitHub, then run homelab init --new ${name} once it appears with its initial seed untouched.`
+    return `GitHub is still preparing ${repo}. Wait a moment, then run homelab init --new ${name} to check the saved repository and finish adding the starter files.`
   },
   newRepoConflict: (repo: string) => `${repo} already exists on your GitHub account. Choose a different name, or connect ${repo} as an existing homelab.`,
   resumeTitle: (repo: string) => `Finish setting up ${repo}`,
-  resumeRepo: (repo: string) => `Setup already created ${repo} on GitHub before stopping. Continuing verifies the matching repository while its initial seed is still untouched, then finishes adding the starter files and 13 caller workflows.`,
+  resumeRepo: (repo: string) => {
+    const name = repo.includes('/') ? repo.split('/')[1] : repo
+    return `Setup already saved the GitHub repository ID for ${repo} before stopping. Continuing with homelab init --new ${name} checks that ${repo} still has only the original README or unmodified starter files, then finishes adding your starter files and 13 GitHub Actions workflows.`
+  },
   resumeConfirm: (repo: string) => `Finish preparing the public repository ${repo}?`,
   resumeAccept: 'Yes, resume',
   newRepoCancelled: 'Cancelled before creating a GitHub repository. Nothing changed.',
-  newRepoInterrupted: (repo: string) => {
-    const name = repo.includes('/') ? repo.split('/')[1] : repo
-    return `Setup stopped while initializing ${repo}. Check ${repo} on GitHub first. If it was created with its initial seed untouched, run homelab init --new ${name} to finish adding the starter files.`
-  },
+  newRepoInterrupted: (repo: string) =>
+    `Setup stopped while creating ${repo} before its GitHub ID could be saved. Check ${repo} on GitHub before trying again. If it exists with only the automatically created README, that name is taken, so pick a different name with homelab init --new NAME. If it already has Homelab workflows, run homelab connect ${repo}.`,
   interruptedAfterCreation: (repo: string) => `${repo} is ready on GitHub. Run homelab init --repo ${repo} to continue setup.`,
   interruptedAfterRemember: (repo: string) => `${repo} is saved on this computer. Run homelab init from any folder to finish setting up your providers and vaults.`,
 

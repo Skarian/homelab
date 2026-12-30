@@ -26,6 +26,10 @@ permissions:
 
 jobs:
   config:
+    name: homelab
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/config-check.yml
 
   test:

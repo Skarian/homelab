@@ -54,7 +54,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: /installer/
+          sparse-checkout: |
+            /.github/workflows/
+            /installer/
           sparse-checkout-cone-mode: false
       - uses: $/.github/actions/assemble
         if: job.workflow_repository != github.repository

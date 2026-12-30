@@ -33,6 +33,11 @@ test('caller contracts pin one commit, preserve receipts and forward only declar
     assert.equal(job.uses, 'Skarian/homelab/' + path + '@' + revision)
     assert.equal(wrapper.concurrency, undefined, 'concurrency remains in the called workflow')
     assert.equal(wrapper.on.workflow_call, undefined)
+    if (name === 'deploy') {
+      assert.doesNotMatch(job.if, /check_dispatch/)
+      assert.match(job.with.check_dispatch, /inputs\.check_dispatch/)
+      for (const child of Object.values(called.jobs)) assert.match(child.if, /!inputs\.check_dispatch/)
+    }
     for (const event of ['push', 'schedule', 'workflow_run']) assert.deepEqual(wrapper.on[event], called.on[event])
     const dispatch = structuredClone(called.on.workflow_dispatch)
     if (name === 'enrollment') delete dispatch.inputs.publish
@@ -57,8 +62,12 @@ test('caller contracts pin one commit, preserve receipts and forward only declar
         continue
       }
       const uses = child.steps.map(step => step.uses ?? '')
-      assert.ok(uses.indexOf('$/.github/actions/assemble') > uses.findIndex(u => u.startsWith('actions/checkout@')),
+      assert.equal(uses.some(u => u.startsWith('./')), false, 'local actions must resolve from the pinned automation')
+      const checkout = uses.findIndex(u => u.startsWith('actions/checkout@'))
+      assert.ok(checkout >= 0 && uses.indexOf('$/.github/actions/assemble') > checkout,
         name + ' ' + id + ' must assemble after the caller checkout')
+      const sparse = child.steps[checkout].with?.['sparse-checkout']
+      if (sparse) assert.match(sparse, /^\/?\.github\/workflows\/?$/m, name + ' must fetch the pinned callers during checkout')
       if (/secrets[.[]/.test(JSON.stringify(child))) assert.ok(child.environment, name + ' ' + id)
       for (const [scope, grant] of Object.entries(child.permissions ?? called.permissions)) {
         assert.ok(wrapper.permissions[scope] === grant || wrapper.permissions[scope] === 'write', name + ' ' + scope)

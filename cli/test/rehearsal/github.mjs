@@ -43,7 +43,8 @@ export class Standalone extends Providers {
     return out
   }
   info() {
-    return { ...super.github('', 'GET'), private: false, fork: false, id: this.repoId, default_branch: this.branch }
+    return { ...super.github('', 'GET'), private: false, fork: false, id: this.repoId, default_branch: this.branch,
+      created_at: this.createdAt }
   }
   github(path, method, data) {
     this.calls.push(method + ' ' + path)
@@ -52,6 +53,8 @@ export class Standalone extends Providers {
       assert.deepEqual(data, { name, private: false, auto_init: true })
       assert.equal(this.created, false)
       this.created = true
+      this.createdAt ??= new Date().toISOString()
+      if (this.interrupt === 'create') throw new Stop('Lost creation response', 'provider')
       return this.info()
     }
     if (path === '') {

@@ -55,11 +55,14 @@ export async function power(lab: Lab, kind: string, verb: string, selector: stri
   const generation = String(host.generation)
   const now = Math.floor(Date.now() / 1000)
   const issued = args.confirm ? Number(args.confirm.split('-')[0]) : now
-  const confirm = confirmation([host.name, generation, target, action], observed, issued)
+  // The CLI approval belongs to the selected lab even when two labs have
+  // identical guest inventories. The pinned workflow verifies its own receipt.
+  const request = [host.name, generation, target, action]
+  const confirm = confirmation([lab.repo?.toLowerCase() ?? '', lab.domain, ...request], observed, issued)
   const warning = whole
     ? 'Unresponsive guests can be forced off. Check the backup server for active jobs before continuing.'
     : 'Make sure no backup or restore is running for this VM.'
-  const impact = { node: host.name, generation, target, action, guests: observed, warning }
+  const impact = { repo: lab.repo, domain: lab.domain, node: host.name, generation, target, action, guests: observed, warning }
   const actionTitle = whole
     ? (action === 'shutdown' ? `Shut down host ${host.name}` : `Reboot host ${host.name}`)
     : (action === 'shutdown' ? `Stop VM ${vm!.name}` : action === 'start' ? `Start VM ${vm!.name}` : `Reboot VM ${vm!.name}`)
@@ -70,6 +73,7 @@ export async function power(lab: Lab, kind: string, verb: string, selector: stri
   )
   const preview = [
     heading(actionTitle, `host ${host.name} · generation ${generation}`),
+    fields({ Lab: lab.domain, Repository: lab.repo }),
     section(whole ? 'Affected guests' : 'Target VM', [guestGrid]),
     warning,
   ].join('\n\n')
@@ -85,7 +89,7 @@ export async function power(lab: Lab, kind: string, verb: string, selector: stri
   }
   if (args.confirm) {
     check(isId(issued) && issued <= now && now - issued < 900 && confirm === args.confirm,
-      'The confirmation expired or the host inventory changed. Run --dry-run again to review current state.')
+      'The confirmation expired, the selected lab changed or the host inventory changed. Run --dry-run again to review current state.')
   } else {
     lab.io.note(preview, 'Power change')
     await lab.io.confirm(`Send this ${action} request now?`, { active: `Yes, ${action}`, inactive: 'No, cancel' })
@@ -94,7 +98,9 @@ export async function power(lab: Lab, kind: string, verb: string, selector: stri
   const label = whole
     ? `${action === 'shutdown' ? 'Shutdown' : 'Reboot'} request sent for host ${host.name}.`
     : `${action === 'shutdown' ? 'Stop' : action === 'start' ? 'Start' : 'Reboot'} request sent for VM ${vm!.name} (${vm!.id}).`
-  return dispatched(gh, 'power', { node: host.name, generation, action, target, confirm }, label)
+  return dispatched(gh, 'power', {
+    node: host.name, generation, action, target, confirm: confirmation(request, observed, issued),
+  }, label)
 }
 
 const snapshotPattern = /^vm\/([1-9]\d{2,8})\/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/
@@ -197,6 +203,8 @@ export async function restore(lab: Lab, selector: string, args: Data): Promise<R
   const preview = [
     heading('Restore backup as an isolated VM copy'),
     fields({
+      Lab: lab.domain,
+      Repository: lab.repo,
       'From host': from,
       Snapshot: snapshot,
       'To host': `${host.name} (generation ${host.generation})`,

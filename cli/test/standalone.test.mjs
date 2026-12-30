@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { GitHub } from '../dist/github.mjs'
+import { GitHub, subjectPrefix } from '../dist/github.mjs'
 import { remembered, remember, selection } from '../dist/repository.mjs'
 import { connect } from '../dist/setup/connect.mjs'
 import { starter } from '../dist/setup/create.mjs'
 import { addHost } from '../dist/setup/host.mjs'
+import { withPreflight } from './providers.mjs'
 import { Standalone } from './rehearsal/github.mjs'
 
 const ready = () => ['synthetic']
@@ -23,6 +24,7 @@ test('from home, set up a public standalone lab, recheck it and propose its firs
   const result = await p.execute()
   assert.equal(result.data.repo, repo)
   assert.equal(result.data.verified, true)
+  assert.ok(result.text.includes('homelab host add NAME --repo ' + repo))
   assert.equal(p.branch, 'main')
   assert.ok(p.calls.indexOf('scope') < p.calls.indexOf('POST /user/repos'))
   assert.equal(p.calls.filter(v => v === 'PUT actions/permissions').length, 1)
@@ -37,8 +39,35 @@ test('from home, set up a public standalone lab, recheck it and propose its firs
   assert.equal(p.calls.filter(v => v === 'POST /user/repos').length, 1)
   const host = await addHost(p, 'kitchen', {})
   assert.equal(host.data.url, 'https://github.com/' + repo + '/pull/3')
+  assert.ok(host.text.includes('homelab preflight --repo ' + repo))
   assert.deepEqual(p.inventory, { kitchen: { generation: 1 } })
   assert.equal(p.main, first)
+})
+
+test('one-off setup, host proposal, preflight and activation consistently target the chosen lab', async t => {
+  const p = new Standalone(t)
+  remember(p, 'owner/other-lab', 404)
+  p.created = true
+  p.files = starter().files
+  p.main = first
+  const result = await p.execute('init', { repo })
+  assert.ok(result.text.includes('homelab host add NAME --repo ' + repo))
+  assert.ok(result.text.includes('homelab preflight --repo ' + repo))
+  const host = await addHost(p, 'first', { repo })
+  assert.ok(host.text.includes('homelab preflight --repo ' + repo))
+  writeFileSync(join(p.home, '.ssh/key'), 'fixture')
+  p.openSSH = async () => 'ssh-ed25519 AAAA synthetic'
+  withPreflight(p)
+  const check = await p.execute('preflight', { repo })
+  assert.ok(check.text.includes('homelab activate --repo ' + repo))
+  assert.equal(Object.keys(check.data.runs).length, 5)
+  const active = await p.execute('activate', { repo })
+  assert.ok(active.text.includes('homelab enrollment open --repo ' + repo))
+  assert.equal(active.data.open, false)
+  const unchanged = p.snapshot()
+  await p.execute('activate', { repo })
+  assert.deepEqual(p.snapshot(), unchanged)
+  assert.deepEqual(remembered(p), { repo: 'owner/other-lab', id: 404 })
 })
 
 test('a new-lab preview and a cancelled creation stop before any mutations or vault access', async t => {
@@ -73,6 +102,27 @@ test('missing workflow scope, a name collision and changed Git contents refuse t
   assert.equal(remembered(p), undefined)
 })
 
+test('recover a lost creation reply only with confirmation and evidence that the repo is new', async t => {
+  for (const scenario of ['old', 'decline', 'accept']) {
+    const p = new Standalone(t)
+    p.interrupt = 'create'
+    if (scenario === 'old') p.createdAt = '2000-01-01T00:00:00Z'
+    if (scenario === 'decline') p.decline = 'Finish preparing'
+    const request = p.execute('init', { new: name })
+    if (scenario === 'accept') {
+      await request
+      assert.equal(remembered(p).id, 172)
+      assert.deepEqual(p.files, starter().files)
+    } else {
+      await assert.rejects(request, /before its GitHub ID could be saved/)
+      assert.equal(p.calls.includes('POST git/trees'), false)
+      assert.equal(remembered(p, true), undefined)
+    }
+    assert.equal(p.prompts.some(msg => msg.startsWith('Finish preparing')), scenario !== 'old')
+    assert.equal(p.calls.filter(s => s === 'POST /user/repos').length, 1)
+  }
+})
+
 for (const interrupt of ['seed', 'reply']) test('resume after lost ' + interrupt + ' without repeating a published write', async t => {
   const p = new Standalone(t)
   p.interrupt = interrupt
@@ -98,13 +148,24 @@ test('a second computer connects through GitHub alone, including preview, ID ver
   assert.equal(linked.data.remembered, true)
   assert.deepEqual([...new Set(p.requestLog)], ['gh'])
   assert.deepEqual((await selection(p)), { repo, id: 172 })
+  assert.deepEqual(await selection(p, repo.toUpperCase()), { repo, id: 172 })
   assert.equal((await selection(p, 'other/lab')).repo, 'other/lab')
   assert.equal((await selection(p)).repo, repo)
   assert.equal(p.calls.some(s => !s.startsWith('GET ')), false)
   p.repoId++
   await assert.rejects(addHost(p, 'second', { 'dry-run': true }), /remembers/)
+  await assert.rejects(addHost(p, 'second', { 'dry-run': true, repo }), /remembers/)
   await assert.rejects(new GitHub(p, await selection(p)).api('actions/variables'), /remembers/)
   assert.equal(p.calls.at(-1), 'GET ')
+})
+
+test('GitHub legacy and immutable subjects bind the repo and fail closed on ambiguous policies', () => {
+  const subject = policy => subjectPrefix(repo, 61, 172, policy)
+  assert.equal(subject({ use_default: true, use_immutable_subject: true }), immutable)
+  assert.equal(subject({ use_default: true, use_immutable_subject: false }), 'repo:' + repo)
+  assert.equal(subject({ use_default: false, include_claim_keys: ['repo', 'context'], sub_claim_prefix: immutable }), immutable)
+  assert.throws(() => subject({ use_default: true }), /OIDC subject/)
+  assert.throws(() => subject({ use_default: true, use_immutable_subject: true, sub_claim_prefix: 'repo:' + repo }), /OIDC subject/)
 })
 
 test('unexpected OIDC claims stop setup before Tailscale issuance', async t => {

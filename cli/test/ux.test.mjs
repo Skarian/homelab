@@ -428,7 +428,9 @@ test('dry-run and prepare follow-up commands preserve exact groups, flags and --
   p.failCheck = true
   await assert.rejects(p.rotate(['cloudflare']), /did not pass/)
   const st = await p.execute('credentials status')
-  const resumeId = st.data.resume.split(' ').at(-1)
+  const resumeArgs = parse(st.data.resume.split(' ').slice(1)).args
+  assert.equal(resumeArgs.repo, p.repo)
+  const resumeId = resumeArgs.resume
   const rotResume = await p.rotate([], { resume: resumeId, 'dry-run': true })
   assert.match(rotResume.text, new RegExp(`homelab credentials rotate --resume ${resumeId}\\b`))
   p.failCheck = false

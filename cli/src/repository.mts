@@ -47,6 +47,16 @@ export async function selection(io: IO, explicit?: string): Promise<Target | und
   const override = explicit ?? process.env.HOMELAB_REPO
   if (override !== undefined) {
     usage(repoPattern.test(override), copy.invalidRepoFormatError)
+    // Copying a suggested --repo command must not bypass the saved ID
+    // check for that same lab. A different name is a one-off selection.
+    try {
+      const saved = remembered(io)
+      if (saved?.repo.toLowerCase() === override.toLowerCase()) return saved
+    } catch (error) {
+      // The explicit selector is also the recovery path for a broken profile.
+      if (!(error instanceof Stop)) throw error
+      io.warn(error.message)
+    }
     return { repo: override }
   }
   const saved = remembered(io)

@@ -57,10 +57,32 @@ def verify(head):
         assert os.access("deploy/hosts.sh", os.X_OK)
 
 
+def distribution(module, engine, lab, iso):
+    # Match actions/checkout's blobless sparse clone. Disconnect the remote
+    # after checkout to prove the pin check has every workflow it needs.
+    git("config", "uploadpack.allowFilter", "true", cwd=lab)
+    git("clone", "-q", "--no-checkout", "--filter=blob:none", lab.as_uri(), str(iso))
+    git("sparse-checkout", "set", "--no-cone", "/.github/workflows/", "/installer/", cwd=iso)
+    git("checkout", "-q", "main", cwd=iso)
+    git("remote", "set-url", "origin", (iso / "disconnected").as_uri(), cwd=iso)
+    os.chdir(iso)
+    try:
+        assert not Path("config").exists() and not Path("hosts.json").exists()
+        module["check_pins"](starter["revision"])
+        module["assemble"](engine, iso, True)
+        assert {p.name for p in iso.iterdir()} == {".git", ".github", "installer"}
+    finally:
+        os.chdir(lab)
+
+
 def local():
     # Materialize only tracked automation paths. Local installs, credentials and
     # the maintainer's configuration are outside this test's inputs.
     module = runpy.run_path(str(action))
+    files = git("ls-files", "--", "config", "terraform", cwd=source).splitlines()
+    owner = {"config/domain", "config/tunnels.json", "terraform/placement.tf"}
+    assert set(module["FILES"]) == {p for p in files if p not in owner and not p.startswith("terraform/hosts/")}, (
+        "Classify new config and Terraform files as owner settings or pinned automation")
     with TemporaryDirectory() as folder:
         root = Path(folder)
         engine, lab = root / "upstream", root / "lab"
@@ -98,10 +120,7 @@ def local():
             reserved.unlink()
             module["assemble"](engine, lab, False)
             verify(head)
-            iso = root / "distribution"
-            iso.mkdir()
-            module["assemble"](engine, iso, True)
-            assert list(iso.iterdir()) == [iso / "installer"]
+            distribution(module, engine, lab, root / "distribution")
         finally:
             os.chdir(before)
 

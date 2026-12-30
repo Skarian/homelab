@@ -1,6 +1,6 @@
 export const preflightCopy = {
   summary: 'Verify providers, recovery and enrollment before USB boot',
-  next: 'Run homelab preflight to verify providers, recovery and live enrollment before booting a USB installer.',
+  next: (repo: string) => `Run homelab preflight --repo ${repo} to verify providers, recovery and live enrollment before booting a USB installer.`,
   plan: (repo: string, domain: string, host: string) => [
     `Run preflight checks for ${domain} on ${repo} (main) while live deployments stay off.`,
     `Your first host is ${host} (generation 1). The installer runs on a disposable machine.`,
@@ -19,7 +19,7 @@ export const preflightCopy = {
   confirm: 'Do you have access on both devices and want to start these checks?',
   decline: 'Preflight cancelled before starting any checks.',
   passed: 'All preflight checks passed. The virtual install, live enrollment and backup restore passed. Live deployments are still off.',
-  resume: 'Run homelab preflight again to resume from the last completed check.',
+  resume: (repo: string) => `Run homelab preflight --repo ${repo} again to resume from the last completed check.`,
   signIn: 'Sign in to Cloudflare in your browser now and check API Token Provisioning when asked?',
   contactsNote: 'The lab owner gets root SSH on production hosts and Proxmox web access. With single sign-on, this email has admin access on management and read-only access on backup. Alert and certificate emails default to this address.',
   domain: 'Your lab domain is stored in GitHub, and your local config/domain copy is left uncommitted.',

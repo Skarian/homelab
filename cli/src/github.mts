@@ -10,6 +10,22 @@ const tokensPage = 'https://my.1password.com/developer-tools/infrastructure-secr
 export class Failed extends Stop {}
 export type ExpectedRun = { label: string, revision: string, jobs: string[], completedOnly?: boolean }
 
+// A renamed or transferred repository can share its name with a former lab.
+// Check GitHub's actual subject format before issuing Tailscale credentials.
+export function subjectPrefix(repo: string, ownerId: number | undefined, id: number | undefined, policy: Data) {
+  const [owner, name] = repo.split('/')
+  const legacy = 'repo:' + repo
+  const immutable = 'repo:' + owner + '@' + ownerId + '/' + name + '@' + id
+  const prefix = policy.sub_claim_prefix ?? (policy.use_immutable_subject === true ? immutable :
+    policy.use_immutable_subject === false ? legacy : undefined)
+  check((policy.use_default === true ||
+    (policy.use_default === false && stable(policy.include_claim_keys ?? []) === stable(['repo', 'context']))) &&
+    ((prefix === legacy && policy.use_immutable_subject !== true) ||
+     (prefix === immutable && policy.use_immutable_subject !== false && isId(ownerId) && isId(id))),
+  'Check the GitHub Actions OIDC subject for ' + repo + '. Homelab needs the repository and deployment environment.')
+  return prefix
+}
+
 // Use the owner's authenticated gh session. Never copy its token to a provider.
 export class GitHub {
   io: IO
@@ -77,21 +93,9 @@ export class GitHub {
     return info
   }
 
-  // GitHub issues both name-only and immutable subjects. A new or transferred
-  // repository can share its name with a former lab. Never guess the format.
   async checkSubject() {
     const policy = await this.api('actions/oidc/customization/sub')
-    const [owner, name] = this.repo.split('/')
-    const legacy = 'repo:' + this.repo
-    const immutable = 'repo:' + owner + '@' + this.ownerId + '/' + name + '@' + this.id
-    const prefix = policy.sub_claim_prefix ?? (policy.use_immutable_subject === true ? immutable :
-      policy.use_immutable_subject === false ? legacy : undefined)
-    check((policy.use_default === true ||
-      (policy.use_default === false && stable(policy.include_claim_keys ?? []) === stable(['repo', 'context']))) &&
-      ((prefix === legacy && policy.use_immutable_subject !== true) ||
-       (prefix === immutable && policy.use_immutable_subject !== false && isId(this.ownerId) && isId(this.id))),
-    'Check the GitHub Actions OIDC subject for ' + this.repo + '. Homelab needs the repository and deployment environment.')
-    this.subject = prefix
+    this.subject = subjectPrefix(this.repo, this.ownerId, this.id, policy)
   }
 
   async owner(login?: string) {

@@ -5,7 +5,7 @@ import type { Result } from '../output.mts'
 import { remember, remembered, type Target } from '../repository.mts'
 import { GitHubLogin, signIns } from '../sessions.mts'
 import { source } from '../update.mts'
-import { afterCreation, createConfig, starter } from './create.mts'
+import { actions, afterCreation, createConfig, starter } from './create.mts'
 import { standaloneCopy as copy } from './standalone-copy.mts'
 
 export async function signIn(io: IO, offer: boolean): Promise<string> {
@@ -80,7 +80,7 @@ async function create(io: IO, login: string, names: Map<string, string>, name?: 
     cancelMessage: copy.newRepoCancelled })
   try { return { github: await createConfig(io, login, repo, plan, continuing ? resume : undefined) } }
   catch (error) {
-    if (error instanceof Stop) error.message += '\n' + io.cancelHint
+    if (error instanceof Stop && io.cancelHint && !error.message.includes(io.cancelHint)) error.message += '\n' + io.cancelHint
     throw error
   }
 }
@@ -140,6 +140,7 @@ export async function start(io: IO, opts: StartOptions, available = executable):
   const env = await io.stage(copy.existingChecking(gh.repo), async () => {
     const read = async () => {
       await gh.inspect(login)
+      if (setup && !createLab && !preview) await actions(gh, false)
       for (const workflow of ['deploy', 'credentials']) await gh.checkWorkflow(workflow, true)
       return new Environment(gh, 'production').load()
     }

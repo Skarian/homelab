@@ -362,6 +362,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            /.github/workflows/
             /config/domain
             /config/production.sh
           sparse-checkout-cone-mode: false
@@ -407,6 +408,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /.github/workflows/
             /config/domain
             /config/production.sh
             /config/tunnels.json

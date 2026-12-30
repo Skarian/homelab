@@ -73,7 +73,7 @@ jobs:
           awk '/^MemTotal:/{exit !($2>=12*1024*1024)}' /proc/meminfo
           df -Pk "$RUNNER_TEMP" | awk 'NR==2{exit !($4>=12*1024*1024)}'
       - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
-      - uses: ./tests/backup/pve
+      - uses: $/tests/backup/pve
       - id: join
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         with:

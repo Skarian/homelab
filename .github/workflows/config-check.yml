@@ -3,6 +3,7 @@ on:
   workflow_call: {}
 permissions:
   contents: read
+  actions: read
 jobs:
   assemble:
     runs-on: ubuntu-24.04
@@ -27,6 +28,21 @@ jobs:
           revision=$(python3 -I upstream/tests/config-repository.py --prepare)
           echo "FIXTURE_SHA=$revision" >> "$GITHUB_ENV"
       - uses: $/.github/actions/assemble
+      - name: Check GitHub job receipts and the repository's Actions identity format
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api=(gh api -H 'X-GitHub-Api-Version: 2026-03-10')
+          "${api[@]}" "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[].name' | grep -Fx 'homelab / assemble'
+          "${api[@]}" "repos/$GITHUB_REPOSITORY/actions/oidc/customization/sub" |
+            env -u GH_TOKEN node --input-type=module -e '
+              import { readFileSync } from "node:fs"
+              import { subjectPrefix } from "./upstream/cli/src/github.mts"
+              const { GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER_ID, GITHUB_REPOSITORY_ID } = process.env
+              subjectPrefix(GITHUB_REPOSITORY, Number(GITHUB_REPOSITORY_OWNER_ID),
+                Number(GITHUB_REPOSITORY_ID), JSON.parse(readFileSync(0, "utf8")))
+            '
       - name: Check Git history, VM scoping, tunnels and pinned workflow reads
         run: |
           python3 -I upstream/tests/config-repository.py --verify

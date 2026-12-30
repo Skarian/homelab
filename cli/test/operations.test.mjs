@@ -88,7 +88,7 @@ class Fixture extends IO {
       assert.equal(path, '/api2/json/pve/remotes/first/nodes')
       return { data: this.nodes }
     }
-    const row = this.rows.find(r => host === r.name + '.' + domain)
+    const row = this.rows.find(r => host === r.name + '.' + this.lab.domain)
     assert.equal(opts.address, row.address)
     assert.equal(opts.ca, ca)
     assert.equal(opts.port, 8006)
@@ -246,10 +246,19 @@ test('power matches the trusted Python receipt format and never auto-confirms fr
   const { data: { confirm } } = await request({ 'dry-run': true })
   assert.deepEqual(f.dispatches, [])
   await assert.rejects(request({ confirm: '1700000000-wrong' }), /expired/)
+  f.lab.repo = 'owner/second-lab'
+  await assert.rejects(request({ confirm }), /selected lab changed/)
+  f.lab.repo = repo
+  f.lab.domain = 'second.test'
+  await assert.rejects(request({ confirm }), /selected lab changed/)
+  f.lab.domain = domain
+  assert.deepEqual(f.dispatches, [])
   const result = await request({ confirm })
   assert.equal(result.data.run, 123)
+  const receipt = confirmation(['first', '2', '202', 'shutdown'], ['202:delphi:running'], Number(confirm.split('-')[0]))
+  assert.notEqual(receipt, confirm)
   assert.deepEqual(f.dispatches, [['actions/workflows/power.yml/dispatches', { ref: 'main',
-    inputs: { node: 'first', target: '202', generation: '2', action: 'shutdown', confirm } }]])
+    inputs: { node: 'first', target: '202', generation: '2', action: 'shutdown', confirm: receipt } }]])
 })
 
 test('host impact includes containers and onboot, and a stale, pending or busy request cannot dispatch', async () => {

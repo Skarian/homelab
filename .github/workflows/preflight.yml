@@ -35,6 +35,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /.github/workflows/
             /config/domain
             /config/production.sh
             /deploy/recovery.py
@@ -89,6 +90,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /.github/workflows/
             /config/domain
             /config/production.sh
       - uses: $/.github/actions/assemble

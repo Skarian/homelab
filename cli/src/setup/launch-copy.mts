@@ -8,9 +8,9 @@ export const launchCopy = {
     '  - Wait for your review before merging',
   ].join('\n'),
   addConfirm: 'Open this pull request on GitHub?',
-  proposed: (url: string, active = false) => active
-    ? `Pull request opened at ${url}. Review and merge it on GitHub, wait for Deploy on main to finish, then run homelab enrollment status and homelab enrollment open when you are ready for that machine.`
-    : `Pull request opened at ${url}. Review and merge it on GitHub, then run homelab preflight.`,
+  proposed: (url: string, repo: string, active = false) => active
+    ? `Pull request opened at ${url}. Review and merge it on GitHub, wait for Deploy on main to finish, then run homelab enrollment status --repo ${repo} and homelab enrollment open --repo ${repo} when you are ready for that machine.`
+    : `Pull request opened at ${url}. Review and merge it on GitHub, then run homelab preflight --repo ${repo}.`,
   existing: (host: string) => `Host ${host} is already declared in hosts.json.`,
   activateSummary: 'Deploy the live enrollment system after preflight rehearsal',
   activatePlan: (repo: string, domain: string, host: string, sha: string) => [
@@ -22,9 +22,9 @@ export const launchCopy = {
     '  - Once those checks pass, turn on future main deployments by setting LAB_ENABLED',
   ].join('\n'),
   activateConfirm: 'Publish the service and enable deployments once verified?',
-  activated: (domain: string, host: string) => [
+  activated: (domain: string, host: string, repo: string) => [
     `Enrollment service ready at enroll.${domain} with ${host} pending and the gate closed.`,
-    'Run homelab usb download. After checking the target machine, run homelab enrollment open. Confirm the exact disk at the installer before erasing anything.',
+    `Run homelab usb download. After checking the target machine, run homelab enrollment open --repo ${repo}. Confirm the exact disk at the installer before erasing anything.`,
   ].join('\n'),
-  beforeActivation: 'Run homelab activate to deploy enrollment for the first host on this commit.',
+  beforeActivation: (repo: string) => `Run homelab activate --repo ${repo} to deploy enrollment for the first host on this commit.`,
 }

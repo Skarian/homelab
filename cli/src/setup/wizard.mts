@@ -267,7 +267,7 @@ async function inspect(io: IO, opts: Options, target: Target, started?: Started)
   if (conflicts.length) throw new Stop('Multiple 1Password fields match ' + conflicts.join(', ') + '.', 'ambiguous_field', 1, {
     resolution: 'Open those items in 1Password. Keep one field per label or ID across all sections and rename any duplicates.',
     effect: 'Nothing was changed because setup cannot guess which field to use.',
-    retry: 'homelab credentials status' + (stage ? ' --staging' : ''),
+    retry: 'homelab credentials status --repo ' + github.repo + (stage ? ' --staging' : ''),
   })
   if (opts.resume) {
     const saved = journal.state.rotation ?? journal.state.last
@@ -313,8 +313,8 @@ function resumeId(rotation: Data) {
   return sha256('homelab resume ' + rotation.id).slice(0, 32)
 }
 
-function resumeCommand(rotation: Data) {
-  return 'homelab credentials rotate --resume ' + resumeId(rotation) + (rotation.staging ? ' --staging' : '')
+function resumeCommand(rotation: Data, repo: string) {
+  return 'homelab credentials rotate --resume ' + resumeId(rotation) + ' --repo ' + repo + (rotation.staging ? ' --staging' : '')
 }
 
 function plan(lab: Setup, available: typeof executable) {
@@ -449,7 +449,7 @@ function plan(lab: Setup, available: typeof executable) {
   ]
   const data = { repo: github.repo, domain, tailnet: tenant.suffix, active, gaps, warnings, effects, prerequisites, prepare,
     vaults: lab.vaults.map(v => ({ name: v.name, action: v.id ? 'reuse' : 'create' })),
-    rotate: [...groups].sort(), resume: pending ? resumeCommand(pending) : null }
+    rotate: [...groups].sort(), resume: pending ? resumeCommand(pending, github.repo) : null }
 
   const parts: string[] = [
     heading(groups.size ? copy.planRotateTitle : copy.planTitle),
@@ -555,7 +555,7 @@ async function validate(lab: Setup, gaps: string[]) {
   if (problems.size) throw new Stop([...problems].join('\n'), 'invalid_settings', 1, {
     resolution: 'Fix the items listed above in 1Password. Check item history before replacing any existing credential.',
     effect: 'Nothing was changed. Retrying checks accounts and 1Password again.',
-    retry: 'homelab credentials status' + (lab.stage ? ' --staging' : ''),
+    retry: 'homelab credentials status --repo ' + lab.github.repo + (lab.stage ? ' --staging' : ''),
   })
   if (groups.size || active) check(await cf.published() === active,
     'Production status and the published enrollment Worker disagree. Reconcile them before rotating.')
@@ -568,10 +568,10 @@ async function validate(lab: Setup, gaps: string[]) {
 async function reconcile(lab: Setup) {
   const { io, github, domain, previous, sync, vaults, journal, env, stage, tenant, cf, vault, recovery, test, groups, fleet } = lab
   const init = !groups.size
-  const stageFlag = stage ? ' --staging' : ''
+  const flags = ' --repo ' + github.repo + (stage ? ' --staging' : '')
   const afterWritesHint = init
-    ? `Stopped. Earlier changes are saved in 1Password. Run homelab init${stageFlag} to resume.`
-    : `Stopped. Earlier rotation changes are saved. Run homelab credentials status${stageFlag} for the resume command.`
+    ? `Stopped. Earlier changes are saved in 1Password. Run homelab init${flags} to resume.`
+    : `Stopped. Earlier rotation changes are saved. Run homelab credentials status${flags} for the resume command.`
   const rotation = init ? undefined : await journal.begin([...groups].sort(), !!stage)
   if (rotation) io.cancelHint = afterWritesHint
   if (init) {
@@ -622,7 +622,7 @@ async function reconcile(lab: Setup) {
   const absent = [...missing(vault, production).map(path => 'production/' + path),
     ...(test ? missing(test, trial).map(path => 'staging/' + path) : [])]
   check(!absent.length, 'Missing required entries after setup\n' + absent.join('\n') +
-    '\nRun homelab credentials status' + stageFlag + ' to review remaining changes.')
+    '\nRun homelab credentials status' + flags + ' to review remaining changes.')
   if (init || fleet) await verifyBinding(journal, env, vault, production, recovery)
   if (stage && test) await verifyBinding(journal, stage, test, trial)
   if (rotation && lab.active && fleet) {
@@ -648,7 +648,7 @@ async function reconcile(lab: Setup) {
       throw new Stop('Could not confirm the final rotation record in 1Password. Do not start a new rotation.', 'unconfirmed', 1, {
         resolution: 'Check 1Password access and run the resume command below.',
         effect: 'If the final record already saved, resuming makes no extra changes.',
-        retry: resumeCommand(rotation),
+        retry: resumeCommand(rotation, github.repo),
       })
     }
   }
@@ -669,7 +669,10 @@ export async function credentials(io: IO, opts: Options, available = executable)
     if ('result' in choice) return choice.result
     started = choice
     target = choice.target
-    if (!choice.saved) opts = { ...opts, repo: target.repo, retry: 'homelab init --repo ' + target.repo }
+    if (!choice.saved || process.env.HOMELAB_REPO) {
+      const next = { ...opts, repo: target.repo, name: undefined }
+      opts = { ...next, retry: applyCommand(next) + (opts.preview ? ' --dry-run' : '') }
+    }
   }
   if (!target) throw new Stop(copy.missingRepoError, 'input_required', 3)
   if (!started?.created) await io.working('Checking local setup tools...', () => requireTools(io, available, opts.preview))
@@ -733,7 +736,7 @@ export async function credentials(io: IO, opts: Options, available = executable)
   const steps = [
     ...(lab.tenant.token ? [setupCopy.revoke] : []),
     ...(lab.sync ? [preflightCopy.domain] : []),
-    ...(!lab.active ? ['For an empty inventory, run homelab host add NAME and review the pull request before merging.', preflightCopy.next] : []),
+    ...(!lab.active ? [`For an empty inventory, run homelab host add NAME --repo ${lab.github.repo} and review the pull request before merging.`, preflightCopy.next(lab.github.repo)] : []),
   ]
   const summary = [
     heading('Setup complete for ' + lab.domain, lab.active ? 'Deployments enabled' : 'Deployments stay off until you approve homelab activate.'),
