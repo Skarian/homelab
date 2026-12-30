@@ -35,7 +35,7 @@ function publicFiles(io: IO) {
 
 export async function checkPrivateKey(io: IO, path: string, publicKey: string) {
   const privatePath = localFile(path)
-  outsideCheckout(io.cwd, privatePath)
+  outsideCheckout(privatePath)
   const derived = await io.openSSH(['-y', '-f', privatePath])
   check(derived.split(/\s+/).slice(0, 2).join(' ') === publicKey.split(/\s+/).slice(0, 2).join(' '),
     'This private key does not match the LAN recovery key saved in 1Password. Choose its original private key.')
@@ -56,10 +56,10 @@ export async function verifyLocalRecovery(io: IO, saved: string) {
 
 async function generateKey(io: IO) {
   const ssh = join(io.home, '.ssh')
-  outsideCheckout(io.cwd, join(realpathSync(io.home), '.ssh'))
+  outsideCheckout(join(realpathSync(io.home), '.ssh'))
   mkdirSync(ssh, { mode: 0o700, recursive: true })
   check(lstatSync(ssh).isDirectory(), 'Choose a regular .ssh directory for the new recovery key.')
-  outsideCheckout(io.cwd, realpathSync(ssh))
+  outsideCheckout(join(realpathSync(ssh), 'id_ed25519'))
   const path = join(mkdtempSync(join(ssh, 'homelab-recovery-')), 'id_ed25519')
   io.note(ownerCopy.keyLocation(path), 'LAN recovery key')
   await io.openSSH(['-t', 'ed25519', '-a', '64', '-f', path, '-C', 'homelab-recovery'])
@@ -92,7 +92,7 @@ async function publicKey(io: IO) {
   const resumed = choices.some(name => /^homelab-recovery-[\w-]+[\\/]id_ed25519\.pub$/.test(name) && join(ssh, name) === path)
   if (created || resumed) {
     const privatePath = localFile(created ?? path.slice(0, -4))
-    outsideCheckout(io.cwd, privatePath)
+    outsideCheckout(privatePath)
     if (resumed && await io.unlocksWithoutPassphrase(privatePath)) {
       await checkPrivateKey(io, privatePath, key)
       io.note(privatePath, 'This recovery key has no passphrase')

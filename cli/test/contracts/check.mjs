@@ -31,8 +31,8 @@ function valid(validator, value, context) {
 export function checkRequest(provider, method, path, data) {
   const { pathname, searchParams, hash, origin } = new URL(path, 'https://offline.test')
   assert.ok(!hash && origin === 'https://offline.test', 'Expected a relative API route')
-  // A Git reference can contain slashes (heads/<branch>).
-  const matched = pathname.replace(/(\/git\/matching-refs\/)(.+)$/, (_, prefix, ref) => prefix + encodeURIComponent(ref))
+  // Git references and repository file names can contain slashes.
+  const matched = pathname.replace(/(\/(?:git\/(?:matching-refs|refs)|contents)\/)(.+)$/, (_, prefix, ref) => prefix + encodeURIComponent(ref))
   const route = providers[provider].find(entry => entry.pattern.test(method + ' ' + matched))
   assert.ok(route, 'Undeclared ' + provider + ' operation ' + method + ' ' + pathname)
   if (route.path) {
@@ -109,7 +109,7 @@ function trust(key) {
   assert.ok(key.tags.every(tag => /^tag:[a-z][a-z0-9-]*$/.test(tag)), 'Invalid Tailscale tag')
   if (key.keyType === 'federated') {
     assert.equal(key.issuer, 'https://token.actions.githubusercontent.com')
-    assert.match(key.subject, /^repo:[\w.-]+\/[\w.-]+:environment:(production|staging)$/)
+    assert.match(key.subject, /^repo:(?:[\w.-]+\/[\w.-]+|[\w.-]+@[1-9]\d*\/[\w.-]+@[1-9]\d*):environment:(production|staging)$/)
     assert.deepEqual(key.tags, [key.subject.endsWith(':production') ? 'tag:ci' : 'tag:backup-staging'])
     assert.deepEqual(key.scopes, ['auth_keys'])
   } else {

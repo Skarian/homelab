@@ -18,6 +18,13 @@ export const federation = {
 const host = 'api.tailscale.com'
 const idPattern = /^[A-Za-z0-9_-]+$/
 
+export function trustBinding(env: Environment) {
+  const fields = federation[env.name].slice(0, 2).map(key => env.get(key))
+  // Retain existing name-only receipts. A subject change needs fresh verification.
+  if (env.github.subject !== 'repo:' + env.github.repo) fields.push(env.github.subject)
+  return fields
+}
+
 export async function verifyClient(io: IO, client: string, secret: string) {
   const result = await io.request(host, '/api/v2/oauth/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -68,7 +75,7 @@ export class Tailnet implements Issuer {
     const binding = this.policyBinding(journal.vault.get('dashboards', 'owner'))
     const targets = staging ? [env, staging] : [env]
     return !complete || !!(staging && !staging.get('STAGING_VIP')) || targets.some(target => {
-      const pair = federation[target.name].slice(0, 2).map(k => target.get(k))
+      const pair = trustBinding(target)
       return !pair.every(Boolean) || stable(journal.state.trust?.[target.name]) !== stable(pair) ||
         journal.state.policy?.[target.name] !== binding
     })
@@ -162,8 +169,9 @@ export class Tailnet implements Issuer {
   async federation(env: Environment) {
     const [client, audience, tag] = federation[env.name]
     const target = 'GitHub Actions trust for ' + env.name + ' (' + tag + ')'
+    check(env.github.subject, 'Check the GitHub Actions OIDC subject before creating Tailscale trust.')
     const spec = { keyType: 'federated', issuer: 'https://token.actions.githubusercontent.com',
-      subject: `repo:${env.github.repo}:environment:${env.name}`, scopes: ['auth_keys'], tags: [tag] }
+      subject: env.github.subject + ':environment:' + env.name, scopes: ['auth_keys'], tags: [tag] }
     // GitHub permits longer names, dots and underscores. Preserve existing
     // labels when possible, and always bind the actual, unmodified subject.
     const prefix = `homelab-${env.name}-`
@@ -192,7 +200,7 @@ export class Tailnet implements Issuer {
       const policy = journal.state.policy ??= {}
       for (const target of staging ? [env, staging] : [env]) {
         await this.io.stage('Checking GitHub Actions trust for ' + target.name + '...', () => this.federation(target))
-        saved[target.name] = federation[target.name].slice(0, 2).map(k => target.get(k))
+        saved[target.name] = trustBinding(target)
         policy[target.name] = this.policyBinding(owner)
       }
     }

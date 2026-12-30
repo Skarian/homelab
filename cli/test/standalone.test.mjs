@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { GitHub } from '../dist/github.mjs'
+import { remembered, remember, selection } from '../dist/repository.mjs'
+import { connect } from '../dist/setup/connect.mjs'
+import { starter } from '../dist/setup/create.mjs'
+import { addHost } from '../dist/setup/host.mjs'
+import { Standalone } from './rehearsal/github.mjs'
+
+const ready = () => ['synthetic']
+const name = 'homelab-config'
+const repo = 'owner/' + name
+const first = 'b'.repeat(40)
+const immutable = 'repo:owner@61/homelab-config@172'
+
+test('from home, set up a public standalone lab, recheck it and propose its first host without Git', async t => {
+  const p = new Standalone(t)
+  p.scope = 'repo'
+  p.branch = 'master'
+  p.actions = false
+  const result = await p.execute()
+  assert.equal(result.data.repo, repo)
+  assert.equal(result.data.verified, true)
+  assert.equal(p.branch, 'main')
+  assert.ok(p.calls.indexOf('scope') < p.calls.indexOf('POST /user/repos'))
+  assert.equal(p.calls.filter(v => v === 'PUT actions/permissions').length, 1)
+  assert.deepEqual(p.files, starter().files)
+  assert.deepEqual(remembered(p), { repo, id: 172 })
+  assert.equal(remembered(p, true), undefined)
+  assert.equal(Object.values(p.keys).filter(k => k.subject === immutable + ':environment:production').length, 1)
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(p.home, '.config/homelab/repository.json')))).sort(), ['id', 'repo'])
+  const before = p.snapshot()
+  await p.execute()
+  assert.deepEqual(p.snapshot(), before)
+  assert.equal(p.calls.filter(v => v === 'POST /user/repos').length, 1)
+  const host = await addHost(p, 'kitchen', {})
+  assert.equal(host.data.url, 'https://github.com/' + repo + '/pull/3')
+  assert.deepEqual(p.inventory, { kitchen: { generation: 1 } })
+  assert.equal(p.main, first)
+})
+
+test('a new-lab preview and a cancelled creation stop before any mutations or vault access', async t => {
+  const p = new Standalone(t)
+  const result = await p.execute('init', { new: name, 'dry-run': true })
+  assert.equal(result.data.repo, repo)
+  assert.equal(result.data.revision, starter().revision)
+  p.decline = 'Create public GitHub'
+  await assert.rejects(p.execute('init', { new: name }), /Cancelled/)
+  assert.deepEqual(p.calls.filter(s => !s.startsWith('GET ')), [])
+  assert.ok(!p.requestLog.includes('op'))
+  assert.equal(existsSync(join(p.home, '.config/homelab')), false)
+})
+
+test('missing workflow scope, a name collision and changed Git contents refuse to overwrite', async t => {
+  const p = new Standalone(t)
+  p.denied = true
+  p.scope = 'repo'
+  await assert.rejects(p.execute('init', { new: name }), /workflow permission/)
+  assert.equal(p.created, false)
+  p.created = true
+  await assert.rejects(p.execute('init', { new: name }), /already exists/)
+  p.created = false
+  p.scope = 'workflow'
+  p.readme = 'owner data'
+  await assert.rejects(p.execute('init', { new: name }), /contents .* changed/)
+  assert.equal(p.calls.includes('POST git/trees'), false)
+  p.readme = undefined
+  p.race = true
+  await assert.rejects(p.execute('init', { new: name }), /contents .* changed/)
+  assert.equal(p.calls.includes('PATCH git/refs/heads/main'), false)
+  assert.equal(remembered(p), undefined)
+})
+
+for (const interrupt of ['seed', 'reply']) test('resume after lost ' + interrupt + ' without repeating a published write', async t => {
+  const p = new Standalone(t)
+  p.interrupt = interrupt
+  await assert.rejects(p.execute('init', { new: name }), /Interrupted before seed|Lost reply/)
+  assert.deepEqual(remembered(p, true), { repo, id: 172 })
+  p.repoId = 395
+  await assert.rejects(p.execute('init', { new: name }), /remembers/)
+  p.repoId = 172
+  p.interrupt = undefined
+  await p.execute('init', { new: name })
+  assert.equal(p.calls.filter(s => s === 'POST /user/repos').length, 1)
+  assert.equal(p.calls.filter(s => s === 'PATCH git/refs/heads/main').length, 1)
+  assert.equal(remembered(p).repo, repo)
+})
+
+test('a second computer connects through GitHub alone, including preview, ID verification and explicit overrides', async t => {
+  const p = new Standalone(t)
+  p.created = true
+  const plan = await connect(p, repo, { 'dry-run': true }, ready)
+  assert.equal(plan.data.remembered, false)
+  assert.equal(remembered(p), undefined)
+  const linked = await connect(p, undefined, {}, ready)
+  assert.equal(linked.data.remembered, true)
+  assert.deepEqual([...new Set(p.requestLog)], ['gh'])
+  assert.deepEqual((await selection(p)), { repo, id: 172 })
+  assert.equal((await selection(p, 'other/lab')).repo, 'other/lab')
+  assert.equal((await selection(p)).repo, repo)
+  assert.equal(p.calls.some(s => !s.startsWith('GET ')), false)
+  p.repoId++
+  await assert.rejects(addHost(p, 'second', { 'dry-run': true }), /remembers/)
+  await assert.rejects(new GitHub(p, await selection(p)).api('actions/variables'), /remembers/)
+  assert.equal(p.calls.at(-1), 'GET ')
+})
+
+test('unexpected OIDC claims stop setup before Tailscale issuance', async t => {
+  const p = new Standalone(t)
+  remember(p, repo, 172)
+  p.policyOverride = { use_default: true, use_immutable_subject: true, sub_claim_prefix: immutable + '0' }
+  await assert.rejects(p.execute(), /OIDC subject/)
+  assert.deepEqual(p.writes, [])
+  p.policyOverride = { use_default: false, use_immutable_subject: true, include_claim_keys: ['repo', 'actor'] }
+  await assert.rejects(p.execute(), /OIDC subject/)
+  assert.deepEqual(p.writes, [])
+})

@@ -1,6 +1,7 @@
 import { isIPv4 } from 'node:net'
 import { allReads, check, decode, domainPattern, IO, isId, readDomain, repoPattern, sha256, type Data } from './io.mts'
 import { GitHub } from './github.mts'
+import { requireTarget } from './repository.mts'
 import { dedicated, metadata, op, opId, readField } from './vault.mts'
 
 export const hostName = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
@@ -39,6 +40,7 @@ export class Lab {
   private token?: Promise<string>
   private inventory?: Host[]
   private scoped: boolean
+  private github?: GitHub
   private binding?: Promise<{ vault: string, recovery: string }>
   private readerItems?: Promise<Data[]>
   private readerCache = new Map<string, Promise<string>>()
@@ -50,20 +52,23 @@ export class Lab {
     check(!scoped || domain, 'Set HOMELAB_DOMAIN explicitly when supplying operations or reader credentials.')
     repo ||= process.env.HOMELAB_REPO
     if (repo) check(repoPattern.test(repo), 'Use owner/repository for --repo.')
-    let selected = domain
+    let selected = domain, github: GitHub | undefined
     if (!selected) {
-      const local = !repo
-      repo ||= await io.checkout()
-      try { selected = (await new GitHub(io, repo).api('actions/variables/LAB_DOMAIN')).value }
+      const target = await requireTarget(io, repo)
+      github = new GitHub(io, target)
+      repo = target.repo
+      try { selected = (await github.api('actions/variables/LAB_DOMAIN')).value }
       catch (error) {
-        io.diagnostics.capture('Read LAB_DOMAIN', error)
-        check(false, 'Could not read LAB_DOMAIN from GitHub. Run homelab doctor or homelab init first.')
+        const detail = io.diagnostics.capture('Read LAB_DOMAIN', error)
+        check(false, 'Could not read LAB_DOMAIN from GitHub. Run homelab doctor or homelab init first.\n' + detail)
       }
-      check(!local || readDomain(io.cwd).trim() === selected,
-        'Local config/domain does not match GitHub LAB_DOMAIN. Check your fork and run homelab init.')
+      check(!target.local || readDomain(io.cwd).trim() === selected,
+        'Local config/domain does not match GitHub LAB_DOMAIN. Check your repository and run homelab init.')
     }
     check(typeof selected === 'string' && domainPattern.test(selected), 'Invalid lab domain. Run homelab init to configure it.')
-    return new Lab(io, selected, repo, !!scoped, injected)
+    const lab = new Lab(io, selected, repo, !!scoped, injected)
+    lab.github = github
+    return lab
   }
 
   private constructor(io: IO, domain: string, repo: string | undefined, scoped: boolean, token?: string) {
@@ -74,9 +79,12 @@ export class Lab {
     if (token) this.token = Promise.resolve(token)
   }
 
+  private async repository() {
+    return this.github ??= new GitHub(this.io, await requireTarget(this.io, this.repo))
+  }
+
   async owner(workflow: string, switches: string[]) {
-    this.repo ||= await this.io.checkout()
-    const gh = await new GitHub(this.io, this.repo).owner()
+    const gh = await (await this.repository()).owner()
     check(gh.variables.LAB_DOMAIN === this.domain, 'Refusing to dispatch to a different lab.')
     for (const flag of switches) check(gh.variables[flag] === 'true', flag + ' is disabled in this repository.')
     await gh.checkWorkflow(workflow)
@@ -92,8 +100,7 @@ export class Lab {
 
   private async readBinding() {
     check(!this.scoped, 'Supply the required scoped reader or operations token. Owner vault access is disabled in scoped mode.')
-    this.repo ||= await this.io.checkout()
-    const gh = new GitHub(this.io, this.repo)
+    const gh = await this.repository()
     const variables: Record<string, string> = {}
     for (const path of ['actions', 'environments/production'])
       for (const { name, value } of await gh.list(path + '/variables', 'variables')) variables[name] = value
@@ -104,7 +111,7 @@ export class Lab {
     const item = await op(this.io, ['item', 'get', metadata, '--vault', vault, '--reveal'])
     const receipt = decode(readField(item, 'receipts'), 'Check the private setup receipt in 1Password.')
     check(item.title === metadata && (item.state ?? 'ACTIVE') === 'ACTIVE' &&
-      receipt.target.repo.toLowerCase() === this.repo.toLowerCase() && receipt.target.domain === this.domain &&
+      receipt.target.repo.toLowerCase() === gh.repo.toLowerCase() && receipt.target.domain === this.domain &&
       opId.test(item.vault.id) && receipt.binding.lab === item.vault.id &&
       opId.test(receipt.binding.recovery) && receipt.binding.recovery === variables.RECOVERY_VAULT_ID,
       'The lab domain, repository or vault differs from the private setup receipt.')

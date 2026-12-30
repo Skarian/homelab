@@ -4,6 +4,7 @@ import { CloudflareLogin } from '../sessions.mts'
 import { Environment } from '../github.mts'
 import { Journal, stable } from '../vault.mts'
 import { issue, retire, type Issuer } from './issuance.mts'
+import { standaloneCopy as copy } from './standalone-copy.mts'
 
 export const identifier = /^[0-9a-f]{32}$/
 export const slots: Record<string, [string, string[]]> = {
@@ -70,7 +71,7 @@ export async function chooseDomain(io: IO, requested?: string) {
   let domain = requested ?? choices[0]
   if (!requested && choices.length > 1) {
     domain = await io.choose(
-      'Choose the Cloudflare domain for this lab',
+      copy.domainPrompt,
       choices.map(name => ({ value: name, label: name })),
     )
   }

@@ -2,6 +2,9 @@ name: Enrollment
 run-name: ${{ inputs.receipt && format('Enrollment ISO {0}', inputs.receipt) || '' }}
 
 on:
+  workflow_call:
+    inputs:
+      receipt: { type: string }
   pull_request:
     paths:
       - .github/workflows/enrollment.yml
@@ -36,6 +39,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - run: npm ci
       - run: npx vitest run
       - run: bash test/diagnostics.sh
@@ -51,6 +56,10 @@ jobs:
           persist-credentials: false
           sparse-checkout: /installer/
           sparse-checkout-cone-mode: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
+        with:
+          installer-only: 'true'
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/homelab
@@ -88,6 +97,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
 
       - name: Cache the pinned Proxmox VE ISO
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

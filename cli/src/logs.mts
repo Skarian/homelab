@@ -1,6 +1,7 @@
 import { latestLog } from './diagnostics.mts'
 import { reviewReads } from './doctor.mts'
 import { GitHub } from './github.mts'
+import { requireTarget } from './repository.mts'
 import { check, domainPattern, IO, isId, repoPattern, safe, Stop, usage, type Data } from './io.mts'
 import { Lab } from './lab.mts'
 import { cf, identifier } from './setup/cloudflare.mts'
@@ -72,6 +73,7 @@ export async function logs(io: IO, args: Data): Promise<Result> {
     (args.r2 ? '\nConfirm the owner and zone, then use your signed-in Cloudflare CLI to read this attempt’s private R2 logs.' : ''),
     args['allow-providers'], command)
   const data: Data = {}
+  const gh = args.run ? new GitHub(io, await requireTarget(io, args.repo)) : undefined
   const lines: string[] = []
   const issues: string[] = []
   function unavailable(source: string, error: unknown) {
@@ -80,9 +82,8 @@ export async function logs(io: IO, args: Data): Promise<Result> {
     issues.push(message)
     lines.push(message)
   }
-  if (args.run) {
+  if (gh) {
     try {
-      const gh = new GitHub(io, args.repo || await io.checkout())
       const path = 'actions/runs/' + id
       const run = await gh.api(path + (args.attempt ? '/attempts/' + args.attempt : ''))
       check(run.id === id && isId(run.run_attempt) && (!args.attempt || String(run.run_attempt) === args.attempt),
@@ -105,12 +106,12 @@ export async function logs(io: IO, args: Data): Promise<Result> {
       }
     } catch (error) { unavailable('GitHub Actions', error) }
   }
-  if (args.r2) {
+  if (args.r2 && gh) {
     try {
       const attempt = data.run?.attempt ?? args.attempt
       check(attempt, 'Could not identify the latest attempt. Supply --attempt N with --r2.')
       const files: Data[] = data.files = []
-      await objects(new GitHub(io, args.repo || await io.checkout()), id + '-' + attempt, files, unavailable)
+      await objects(gh, id + '-' + attempt, files, unavailable)
       for (const file of files) lines.push(file.bucket + '/' + file.key, file.content)
       if (!files.length && !issues.length) lines.push('No private R2 files for this workflow attempt.')
     } catch (error) { unavailable('R2 logs', error) }

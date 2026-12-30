@@ -35,54 +35,82 @@ the global npm prefix prevents concurrent replacement.
 
 For a specific version, use that release's `homelab.tgz` link in the install
 command. Each release also includes `SHA256SUMS`. The GitHub release and its
-checksum share one source of trust. Updating this tool does not update
-your fork, lab, hosts or credentials.
+checksum share one source of trust. `homelab update` updates only the CLI
+and leaves your GitHub repository, workflow SHA pins, lab, hosts and
+credentials untouched. To update repository workflows manually, use a trusted
+release commit from `Skarian/homelab` `main`, check all 13 caller files plus
+workflow input and event compatibility, and review inventory, Terraform, host
+files, platform placements, tunnel routes and domain changes before merging.
+A raw SHA from someone else's fork is insufficient.
 
 ## Set up a lab
 
-Follow [guided setup](credentials.md) inside your own trusted checkout.
-Start with `homelab doctor`. It checks the local Git origin, `config/domain`,
-tool availability and the 1Password options used by setup. It leaves
-provider sign-ins unchecked. It never runs a package manager. Optional tools
-can stay absent until the corresponding feature is needed.
+Follow [guided setup](credentials.md) from any folder on your computer. No
+local Git clone is required. Git is optional and needed only for direct local
+edits or legacy checkout fallback.
+
+Start with `homelab doctor`. It works with or without a linked repository,
+checks tool availability and checks the 1Password options used by setup. It
+leaves provider sign-ins unchecked and never runs a package manager. Optional
+tools can stay absent until the corresponding feature is needed.
+
+When a command needs your GitHub repository, the CLI checks sources in order,
+first `--repo owner/name` (one-command override on setup, credentials,
+`preflight`, `activate`, `host add` and normal operations), then
+`HOMELAB_REPO`, then the verified link saved in
+`~/.config/homelab/repository.json` (which stores only the repository name
+and GitHub ID), and finally an optional legacy local checkout fallback.
 
 Choose the next command based on what you want to review.
 
 | Command | What you approve |
 | --- | --- |
 | `homelab doctor --providers` | Check provider access. 1Password may ask you to authorize this terminal to read your own profile. No vault listing or item access. |
-| `homelab init` | Review provider settings, then lab vault reads, then the proposed changes, all in one session. |
-| `homelab init --dry-run` or `homelab credentials status` | The same two read steps. Stop before applying the plan. |
+| `homelab init` | When unlinked, choose a new public `github.com` personal config repository (default `homelab-config`, containing neutral `config/domain`, trial-only `config/tunnels.json`, `terraform/placement.tf`, empty `{}` `hosts.json`, `README.md` and 13 thin caller workflows pinned to one exact upstream Git SHA) or connect an existing owned repository. Approves GitHub CLI OAuth `workflow` scope if needed, repository creation, local remember, provider reads, 1Password vault reads and the setup plan separately. Rerunning resumes or checks a linked lab. |
+| `homelab init --new NAME --dry-run` | Preview only creating a new public config repository under your `github.com` account with no changes. Supports `--allow-providers --json`. |
+| `homelab connect [OWNER/REPO]` | On a second computer, use `gh` alone to verify ownership of an existing lab repository and optionally save `{repo, id}` locally in `~/.config/homelab/repository.json`. Ready for normal commands once their own prerequisites are present. |
+| `homelab init --dry-run` or `homelab credentials status` | Check providers and 1Password vaults, then stop after showing the plan. |
 | `homelab init --review-policy` | Recheck the saved Tailscale setup with a fresh temporary key, even when no credentials are missing. Review the proposed rules before applying them. |
-| `homelab host add node01` | Propose one new host in a public GitHub PR based on `main`. Review and merge separately. |
-| `homelab preflight` | Verify the local recovery key and run the credential, recovery, USB, live provider and backup checks. The live tests use real provider quotas. |
-| `homelab activate` | Publish the first enrollment service from the tested commit, verify the closed gate and turn on future deployments. |
+| `homelab host add node01` | Propose one new host in a public GitHub PR based on `main`. Use this for the first host and for day-two additions after activation. Review and merge separately. |
+| `homelab preflight` | First-time verification. Checks the local recovery key and runs credential, recovery, USB, live provider and encrypted backup rehearsals using real provider quotas. |
+| `homelab activate` | First-time launch after preflight. Publishes the enrollment service from the tested commit, verifies the closed gate and turns on future deployments from `main`. |
 | `homelab credentials rotate --dry-run` | Review the read steps and the selected rotation plan. |
 
 Use `--dry-run` with `host add`, `preflight` or `activate` to stop after the
-read checks and preview. `host add` only needs GitHub. The two later steps
-read the lab vault and require completed setup. None of these commands
-opens enrollment or writes a USB.
+read checks and preview. Pass `--repo owner/name` on any setup, credential,
+`preflight`, `activate` or `host add` command to target a repository for that
+run only. `host add` and `connect` need only GitHub. `preflight` and
+`activate` read the lab vault and require completed setup. None of these
+commands opens enrollment or writes a USB.
 
 If an agent is helping, have it explain the intended batch and its effects
 first. The agent runs the approved commands. You handle the browser consent
 or unlock prompts. It should pause if another permission, installation or
 change becomes necessary.
 
-For a new fork select a listed Cloudflare zone, or pass `--domain example.org`
-to `init`. Add `--staging` to include the optional backup rehearsal. The
-wizard saves its progress in 1Password. Repeat `init` to resume setup.
-For interrupted rotations, use the `--resume` command printed by
-`homelab credentials status` or the final save error. This prevents a
-second rotation after a lost reply. See [credential groups and approvals](credentials.md#rotate)
-before changing live credentials. Continue with the [first-host checks](first-host.md#before-using-the-usb)
-before preparing a USB.
+For a new config repository, select a listed Cloudflare zone or pass
+`--domain example.org` to `init`. You add your own VM Terraform files under
+`terraform/hosts/` later. Protected `production` and `staging` environments
+and credentials stay on your repository. GitHub `LAB_DOMAIN` is authoritative
+and a new repository keeps `config/domain` neutral. If repository creation
+stops after GitHub returns the numeric ID, the CLI saves it in
+`~/.config/homelab/creating.json` so `homelab init --new NAME` can resume
+while the initial seed stays untouched. Failed creation requests are never
+retried automatically. Add `--staging` to include the optional backup
+rehearsal. The wizard saves its progress in 1Password. Repeat `init` from any
+folder to resume setup. For interrupted rotations, use the `--resume` command
+printed by `homelab credentials status` or the final save error. This prevents
+a second rotation after a lost reply. See
+[credential groups and approvals](credentials.md#rotate) before changing live
+credentials. Continue with the
+[first-host checks](first-host.md#before-using-the-usb) before preparing a USB.
 
 ## USB and enrollment
 
-These commands work in PowerShell and the macOS terminal. Downloading
-the generic installer needs only the CLI and public GitHub access. You
-can do this outside a checkout, for example in your Downloads directory.
+These commands work in PowerShell and the macOS terminal. The installer-only
+build stays isolated with no lab configuration inside. Downloading the generic
+installer needs only the CLI and public GitHub access. You can do this from
+any folder, for example your Downloads directory.
 
 | Command | What happens |
 | --- | --- |
@@ -95,8 +123,9 @@ separate releases. A release checksum checks the download against GitHub.
 It cannot establish trust in whoever published it. Follow the
 [media guide](operations.md#usb-image) to flash the selected USB.
 
-From the trusted lab checkout, after the updated Worker is deployed,
-review the following separately from downloading or flashing media.
+Once the Worker is deployed, run the following commands from any folder on a
+linked computer (or pass `--repo owner/name`), separately from downloading or
+flashing media.
 
 | Command | What happens |
 | --- | --- |
@@ -117,11 +146,15 @@ verified console.
 ## Day-to-day use
 
 Run `homelab help`, `homelab vm` or `homelab backup restore --help` to
-see commands, arguments and flags. To work outside the checkout use
-`--repo OWNER/REPO` or `HOMELAB_REPO` for operations. Setup and credential
-management always use the checkout. The owner needs authenticated `gh`
-and `op` sessions for private reads. The CLI checks the repository, domain
-and vault IDs against the private setup receipt before loading credentials.
+see commands, arguments and flags. Once linked with `homelab init` or
+`homelab connect`, every command works from any folder. Use `--repo OWNER/REPO`
+or `HOMELAB_REPO` to target another repository for one command. On day two,
+add another host with `homelab host add NAME`, merge the PR to `main`, wait
+for Deploy to finish, check `homelab enrollment status` and run
+`homelab enrollment open` when ready, then monitor with `homelab status` and
+`homelab health --live`. The owner needs authenticated `gh` and `op` sessions
+for private reads. The CLI checks the repository, domain and vault IDs against
+the private setup receipt before loading credentials.
 
 ```sh
 homelab status
@@ -168,9 +201,9 @@ Cloudflare R2 files, permissions, retention and reading a previous attempt.
 
 ## Controlled operations
 
-Terraform in your fork remains the source of truth for persistent changes.
-Review [power permissions](../platform/README.md) before enabling power
-requests. Use explicit owner instructions for every power action.
+Terraform in your lab repository remains the source of truth for persistent
+changes. Review [power permissions](../platform/README.md) before enabling
+power requests. Use explicit owner instructions for every power action.
 
 ```sh
 homelab vm stop delphi --host first --dry-run
@@ -223,7 +256,7 @@ and disables fallback to owner vault credentials for operational reads.
 | Variable | Purpose |
 | --- | --- |
 | `HOMELAB_DOMAIN` | Explicit trusted domain such as `example.org`. |
-| `HOMELAB_REPO` | GitHub `owner/repository` for dispatch or use outside a checkout. |
+| `HOMELAB_REPO` | GitHub `owner/repository` override when `--repo` is omitted (takes precedence over `~/.config/homelab/repository.json` and any local checkout). |
 | `HOMELAB_OPERATIONS_TOKEN` | Worker operations credential. The older `OPERATIONS_TOKEN` name also works. It reads monitoring, verified connection details and history, can change alert email and can prepare inert restore requests. |
 | `HOMELAB_PVE_READERS` | JSON map from `host:generation` keys such as `first:g2` to the matching `homelab-agent@pve!g2` token value. Supply only necessary hosts and use `--host` to limit reads. |
 | `HOMELAB_PDM_READER` | Token value for `operations@pdm!agent`, used by `--live`. |

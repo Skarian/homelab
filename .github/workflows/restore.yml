@@ -1,6 +1,11 @@
 name: Restore an isolated VM
 
 on:
+  workflow_call:
+    inputs:
+      request: { type: string, required: true }
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   workflow_dispatch:
     inputs:
       request:
@@ -29,6 +34,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - name: Resolve the lab domain and production vault
         env:
           LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}

@@ -29,31 +29,61 @@ and has no runtime package dependencies.
 npm install --global --ignore-scripts https://github.com/Skarian/homelab/releases/latest/download/homelab.tgz
 ```
 
-1. Fork this repository into your personal GitHub account, enable Actions,
-   clone your fork and run `homelab doctor` from its trusted `main` branch.
-2. Review any missing tools first. To [check provider sign-ins](docs/credentials.md#what-you-need-once)
-   without listing vaults, use `homelab doctor --providers`. If already signed
-   in, go straight to `homelab init`. It explains each batch before accessing
-   provider settings, reading lab credentials and applying the plan. Use
-   `homelab init --dry-run` to stop after the preview.
-   Add `--staging` if you want a separate staging environment.
-3. For an empty inventory, run `homelab host add node01`. Review the public
-   change on GitHub and merge it when ready. Use a permanent name you are
-   comfortable sharing. The command leaves local files alone.
-4. Run `homelab preflight`. It checks recovery access and runs the installer,
-   live replacement and encrypted restore rehearsals against that commit on
-   disposable machines. The trials use real providers and can take hours.
-   Run it again to pick up an interrupted check.
-5. Once those checks pass, review `homelab activate`. It publishes enrollment
-   for your first host and verifies the gate is closed before enabling
-   deployments on future merges. See the [first-host walkthrough](docs/first-host.md).
-6. On Windows or macOS, use [`homelab usb download`](docs/cli.md#usb-and-enrollment)
-   to get and verify the generic installer. The USB asks for your lab address
-   at boot. Only open enrollment for the intended machine, and enter the
-   rotating 1Password code yourself at its console.
+1. Run `homelab doctor` from any folder to check your local tools. No local
+   Git clone is required. Git is optional unless you edit files in a clone
+   directly. Run `homelab doctor --providers` if you want to check provider
+   sign-ins before setup.
+2. Run `homelab init` from any folder. With no linked lab yet, setup lets you
+   create a new public GitHub repository under your personal `github.com`
+   account (default `homelab-config`, containing neutral `config/domain`,
+   trial-only `config/tunnels.json`, `terraform/placement.tf`, empty `{}`
+   `hosts.json`, `README.md` and 13 thin caller workflows pinned to one exact
+   upstream Git SHA in `Skarian/homelab`) or connect an existing repository
+   you own. You add your own VM Terraform files later. Setup asks separately
+   before adding GitHub CLI OAuth `workflow` scope (`gh auth refresh --hostname github.com --scopes workflow`)
+   if needed, creating the public repository, saving the verified link locally
+   (`~/.config/homelab/repository.json` with name and GitHub ID only), reading
+   providers, reading 1Password vaults and applying the final plan. Protected
+   `production` and `staging` environments and credentials stay on your
+   repository. Use `homelab init --new NAME --dry-run` (also works with
+   `--allow-providers --json`) to preview repository creation alone, or
+   `homelab init --dry-run` to stop after the setup plan. If creation stops
+   after GitHub returns the repository ID, the CLI saves that ID in
+   `~/.config/homelab/creating.json` so `homelab init --new NAME` can resume
+   while the initial seed stays untouched. Failed creation requests are never
+   retried automatically. Rerun `homelab init` to resume or check a linked
+   lab. Add `--staging` for a separate staging environment.
+3. Run `homelab host add node01` to propose your first host in a public pull
+   request against `main` using a permanent name you are comfortable sharing.
+   Review and merge it on GitHub.
+4. Run `homelab preflight` for first-time verification. It checks recovery
+   access and runs the installer, live replacement and encrypted restore
+   rehearsals on that commit using disposable machines and real providers.
+   Allow several hours, and rerun it to resume an interrupted check.
+5. Once preflight passes, run `homelab activate` for first-time launch. It
+   publishes enrollment for your first host, verifies the gate is closed and
+   turns on deployments for future merges to `main`. See the
+   [first-host walkthrough](docs/first-host.md).
+6. On Windows or macOS, run [`homelab usb download`](docs/cli.md#usb-and-enrollment)
+   to download and verify the isolated generic installer. Enter your lab
+   address at boot, open enrollment only for the intended machine and type
+   the rotating 1Password code yourself at its console.
 
-After enrollment, run `homelab status` or `homelab health --live`.
-Use `homelab update` to upgrade the CLI. See the [command guide](docs/cli.md),
-[monitoring](docs/monitoring.md), [maintenance](maintenance/README.md)
-and [interactive staging](docs/staging.md) for day-to-day work.
-The [earlier architecture plan](docs/architecture-plan.md) records the original design.
+To manage an existing lab from a second computer, install the CLI and run
+`homelab connect [OWNER/REPO]`. It uses only GitHub to verify ownership and
+lets you save the repository link locally. Pass `--repo owner/name` to
+override the repository for one command. On day two, add another host with
+`homelab host add NAME`, merge the pull request to `main`, wait for Deploy to
+finish, check `homelab enrollment status` and open enrollment when ready, then
+follow the lab with `homelab status` and `homelab health --live`.
+
+`homelab update` updates only the CLI and makes no automated repository
+updates. To update your lab repository manually, choose a trusted release
+commit from `Skarian/homelab` `main`, check all 13 caller files plus workflow
+input and event compatibility, and review inventory, Terraform, host files,
+platform placements, tunnel routes and domain changes before merging. A raw
+SHA from someone else's fork is insufficient. See the
+[command guide](docs/cli.md), [monitoring](docs/monitoring.md),
+[maintenance](maintenance/README.md) and [interactive staging](docs/staging.md)
+for day-to-day work. The [earlier architecture plan](docs/architecture-plan.md)
+records the original design.

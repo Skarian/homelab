@@ -117,7 +117,7 @@ async function desktopClient(io: IO, label: string, step: string) {
     io.step('Couldn’t identify a single new Google file in Downloads. Choose the file you just saved.')
   const path = download?.path ?? await io.file('Path to the Desktop client JSON for ' + label, /.+\.json$/i, true)
   if (download) {
-    outsideCheckout(io.cwd, path)
+    outsideCheckout(path)
     const current = downloadedClient(io, since)
     check(current?.path === path && current.size === download.size && current.modified === download.modified,
       'The Google download changed. Run setup again and choose the file.')

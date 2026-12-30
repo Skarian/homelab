@@ -234,7 +234,9 @@ export class Providers extends IO {
     const login = this.repo.split('/')[0]
     if (method !== 'GET') this.writes.push(method + ' ' + path)
     if (path === '/user') return { login }
-    if (!path) return { full_name: this.repo, owner: { login }, permissions: { admin: true }, default_branch: 'main' }
+    if (!path) return { id: 172, full_name: this.repo, owner: { login, id: 61 }, permissions: { admin: true }, default_branch: 'main' }
+    if (path === 'actions/oidc/customization/sub') return { use_default: true, sub_claim_prefix: 'repo:' + this.repo }
+    if (path === 'actions/permissions') return { enabled: true }
     if (path === 'contents/hosts.json') return { type: 'file', encoding: 'base64', content: Buffer.from('{"first":{"generation":1}}').toString('base64') }
     if (path === 'environments') return listing('environments', Object.keys(this.envs).map(name => ({ name })))
     if (path.startsWith('actions/workflows/')) {
@@ -533,7 +535,7 @@ export function withPreflight(p) {
     if (path.endsWith('/jobs')) {
       const run = p.jobs[Number(path.split('/')[2]) - 1]
       const names = run.inputs?.activate_revision ? ['deploy (deploy)'] : labels[run.path.split('/').at(-1)].slice(1)
-      const jobs = names.map(name => ({ name, conclusion: p.skip === name ? 'skipped' : 'success' }))
+      const jobs = names.map(name => ({ name: p.files ? 'homelab / ' + name : name, conclusion: p.skip === name ? 'skipped' : 'success' }))
       return { jobs, total_count: jobs.length }
     }
     return original(path, method, data)

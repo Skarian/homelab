@@ -4,12 +4,9 @@ on:
   pull_request:
     paths:
       - cli/**
-      - .github/workflows/cli.yml
-      - .github/workflows/credentials.yml
-      - .github/workflows/preflight.yml
-      - .github/workflows/enrollment.yml
-      - .github/workflows/backup-test.yml
-      - .github/workflows/deploy.yml
+      - .github/workflows/**
+      - .github/actions/assemble/**
+      - tests/config-repository.py
       - enroll/src/**
       - enroll/package*.json
       - enroll/wrangler.jsonc
@@ -28,6 +25,9 @@ permissions:
   contents: read
 
 jobs:
+  config:
+    uses: ./.github/workflows/config-check.yml
+
   test:
     strategy:
       fail-fast: false
@@ -146,7 +146,7 @@ jobs:
     if: >-
       github.repository == 'Skarian/homelab' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: test
+    needs: [test, config]
     concurrency: homelab-cli-release
     permissions:
       actions: read

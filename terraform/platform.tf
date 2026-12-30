@@ -1,9 +1,8 @@
-# Select each platform VM's physical host explicitly. Null leaves it unplaced.
 # Keep the same key and VM ID when rebuilding on another standalone host.
 locals {
   platform = {
-    management = { node = null, id = 9101, cores = 1, memory = 2048, size = 24, store = var.vm_datastore_id }
-    backup     = { node = null, id = 9102, cores = 2, memory = 4096, size = 32, store = var.vm_datastore_id }
+    management = { node = local.placement.management, id = 9101, cores = 1, memory = 2048, size = 24, store = var.vm_datastore_id }
+    backup     = { node = local.placement.backup, id = 9102, cores = 2, memory = 4096, size = 32, store = var.vm_datastore_id }
   }
 }
 

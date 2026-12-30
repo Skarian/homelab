@@ -3,7 +3,7 @@ import { randomBytes, createHash } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { request as https } from 'node:https'
 import { homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { createUI } from './ui.mts'
 import { Diagnostics, operation, providerMessage } from './diagnostics.mts'
 
@@ -83,7 +83,7 @@ export const install: Strings = {
   cf: 'Install Cloudflare CLI with npm install -g cf or add it to your PATH.',
   tailscale: 'Install the Tailscale CLI or add it to your PATH.',
   rclone: 'Install rclone from rclone.org/downloads to connect Google Drive.',
-  git: 'Install Git and run from your lab repo with a github.com origin.',
+  git: 'Install Git to use a local checkout, or run homelab connect.',
   ssh: 'Install OpenSSH and add a trusted SSH config alias for this VM.',
   'ssh-keygen': 'Install OpenSSH so setup can check your recovery SSH public key.',
   openssl: 'Install OpenSSL to validate staging HTTPS certificates.',
@@ -230,9 +230,23 @@ export function localFile(path: string, max = 131072): string {
   return realpathSync(file)
 }
 
-export function outsideCheckout(root: string, path: string) {
-  const rel = relative(root, path)
-  check(isAbsolute(rel) || rel.startsWith('..' + sep), 'Keep private files outside your Git repository first.')
+// A command can start in the user's home directory. Check the actual
+// location of a key or download, including nested repos and linked worktrees.
+function gitRoot(dir: string) {
+  for (;;) {
+    try {
+      if (lstatSync(join(dir, '.git'), { throwIfNoEntry: false })) return dir
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    }
+    const parent = dirname(dir)
+    if (parent === dir) return
+    dir = parent
+  }
+}
+
+export function outsideCheckout(path: string) {
+  check(!gitRoot(dirname(path)), 'Keep private files outside your Git repository first.')
 }
 
 export function readDomain(root: string) {
@@ -551,10 +565,13 @@ export class IO {
   }
 
   async checkout() {
+    const root = gitRoot(realpathSync(this.cwd))
+    if (!root || !existsSync(join(root, 'config/domain'))) return
     this.cwd = realpathSync(await this.run('git', ['rev-parse', '--show-toplevel']))
+    check(this.cwd === root, 'Git reported a different project folder. Run homelab connect.')
     const origin = await this.run('git', ['remote', 'get-url', 'origin'])
     const repo = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(origin)?.[1]
-    check(repo && repoPattern.test(repo), install.git)
+    check(repo && repoPattern.test(repo), 'Expected a github.com origin for this checkout. Run homelab connect to choose a lab.')
     return repo
   }
 
@@ -623,7 +640,7 @@ export class IO {
       this.diagnostics.capture('Open the selected file', error)
       throw new Stop('Could not open that file. Check its path and permissions, then run the same command to resume.')
     }
-    if (privateFile) outsideCheckout(this.cwd, path)
+    if (privateFile) outsideCheckout(path)
     check(!pattern || pattern.test(path), 'That file has the wrong extension. Choose the matching file.')
     return path
   }

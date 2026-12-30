@@ -1,9 +1,12 @@
 # Platform VMs
 
-In [platform.tf](../terraform/platform.tf) set the two `node` fields to stable
-enrolled host names. Both start at `null`, so an empty lab boots without
-depending on either service. Use one host for both or pick a different host
-for each. Keep the VM names and IDs reserved for these roles on every host.
+In `terraform/placement.tf`, set `management` and `backup` in `locals`
+`placement` from `null` to enrolled host names such as `"kitchen"`. All
+current labs use `terraform/placement.tf`, while older pre-split versions with
+inline `node =` settings remain untouched. Both roles start at `null`, so an
+empty lab boots without depending on either service. Use one host for both or
+pick a different host for each. Keep the VM names and IDs reserved for these
+roles on every host.
 
 | VM | ID | Initial disk | Purpose |
 | --- | --- | --- | --- |

@@ -46,6 +46,7 @@ function downloads(t, p, inside = false) {
     writeFileSync(join(home, '.ssh/key.pub'), 'ssh-ed25519 AAAA')
   }
   const dir = join(p.home, 'Downloads')
+  if (inside) mkdirSync(join(p.home, '.git'))
   mkdirSync(dir)
   writeFileSync(join(dir, 'something-private.json'), secret)
   return (id, actual = id, suffix = '') => {
@@ -218,7 +219,8 @@ test('legacy clients keep access, unknown quota stays unknown and renewal cannot
   const legacy = grant(p, 'backup')
   const before = p.snapshot()
   const plan = await p.execute('init', { 'dry-run': true })
-  assert.match(plan.text, /Verify the saved Google account for disposable tests and save its ID in 1Password/)
+  assert.match(plan.text, /Verify your saved Google Drive account for disposable tests and ask before reconnecting/)
+  assert.ok(plan.data.gaps.some(gap => gap.includes('save its ID in 1Password')))
   assert.deepEqual(p.snapshot(), before)
   let wrong = false
   driveReply(p, data => ({ user: wrong ? { ...data.user, permissionId: 'different-account' } : data.user }))

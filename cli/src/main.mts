@@ -3,6 +3,7 @@ import { alerts, health } from './health.mts'
 import { approve, backups, power, restore, staging } from './actions.mts'
 import { completion, help, parse, versions } from './commands.mts'
 import { doctor } from './doctor.mts'
+import { connect } from './setup/connect.mts'
 import { addHost } from './setup/host.mts'
 import { enrollment } from './enrollment.mts'
 import { credentials, options } from './setup/wizard.mts'
@@ -24,6 +25,7 @@ async function run(io: IO, input: ReturnType<typeof parse>): Promise<Result> {
   if (name === 'completion') return completion(key)
   if (name === 'update') return update(io, !!args.check)
   if (name === 'doctor') return doctor(io, args)
+  if (name === 'connect') return connect(io, key, args)
   if (name === 'logs') return logs(io, args)
   if (area === 'usb') return usb(io, action, key, !!args['dry-run'])
   if (area === 'enrollment') return enrollment(io, action, args)

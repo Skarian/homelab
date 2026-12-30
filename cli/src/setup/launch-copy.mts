@@ -8,7 +8,9 @@ export const launchCopy = {
     '  - Wait for your review before merging',
   ].join('\n'),
   addConfirm: 'Open this pull request on GitHub?',
-  proposed: (url: string) => `Pull request opened at ${url}. Review and merge it on GitHub, then run homelab preflight.`,
+  proposed: (url: string, active = false) => active
+    ? `Pull request opened at ${url}. Review and merge it on GitHub, wait for Deploy on main to finish, then run homelab enrollment status and homelab enrollment open when you are ready for that machine.`
+    : `Pull request opened at ${url}. Review and merge it on GitHub, then run homelab preflight.`,
   existing: (host: string) => `Host ${host} is already declared in hosts.json.`,
   activateSummary: 'Deploy the live enrollment system after preflight rehearsal',
   activatePlan: (repo: string, domain: string, host: string, sha: string) => [

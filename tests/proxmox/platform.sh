@@ -2,7 +2,8 @@
 # Sourced by connected.sh on a fresh, isolated Proxmox host.
 setup_node trial
 export LAB_VM_BACKUP=true LAB_SSO=true LAB_DASHBOARDS=true
-sed 's/node = null/node = "pve1"/g' "$repo/terraform/platform.tf" > "$TF_DIR/platform.tf"
+cp "$repo/terraform/platform.tf" "$TF_DIR/"
+sed 's/= null/= "pve1"/g' "$repo/terraform/placement.tf" > "$TF_DIR/placement.tf"
 "$repo/deploy/node.sh"
 tokens_gone
 jq -e '. == {management:9101,backup:9102}' "$workdir/platform.json"

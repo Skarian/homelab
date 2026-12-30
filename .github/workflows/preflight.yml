@@ -1,6 +1,12 @@
 name: Enrollment preflight
 run-name: ${{ inputs.receipt && format('Enrollment preflight {0}', inputs.receipt) || '' }}
 on:
+  workflow_call:
+    inputs:
+      receipt: { type: string }
+      check_recovery: { type: boolean, default: false }
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   workflow_dispatch:
     inputs:
       receipt:
@@ -35,6 +41,8 @@ jobs:
             /deploy/diagnostics.py
             /deploy/enrollment.py
             /tests/preflight-vault.py
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - &production
         name: Resolve the lab domain and production vault
         env:
@@ -83,6 +91,8 @@ jobs:
           sparse-checkout: |
             /config/domain
             /config/production.sh
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:

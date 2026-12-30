@@ -80,7 +80,8 @@ def proxmox_release(package):
 
 
 def sources():
-    workflows = "\n".join(p.read_text() for p in Path(".github/workflows").glob("*.yml"))
+    folder = Path(os.environ.get("HOMELAB_WORKFLOWS", ".github/workflows"))
+    workflows = "\n".join(p.read_text() for p in folder.glob("*.yml"))
     for repo, sha in sorted(set(re.findall(r"\buses:\s*([\w.-]+/[\w.-]+)@([0-9a-f]{40})", workflows))):
         yield repo, sha, lambda repo=repo: release(repo, action=True)
     packages = json.loads(Path("enroll/package.json").read_text())

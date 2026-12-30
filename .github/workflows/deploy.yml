@@ -2,6 +2,19 @@ name: Deploy
 run-name: ${{ inputs.check_dispatch && 'Enrollment dispatch check' || inputs.credential_rotation && format('Credential rollout {0}', inputs.receipt) || inputs.activate_revision && format('First deployment {0}', inputs.reason) || inputs.live_test && inputs.receipt && format('Live trial {0}', inputs.receipt) || '' }}
 
 on:
+  workflow_call:
+    inputs:
+      check_dispatch: { type: boolean, default: false }
+      tunnels_only: { type: boolean, default: false }
+      backup_setup: { type: string, default: verify }
+      live_test: { type: boolean, default: false }
+      trial: { type: string }
+      reason: { type: string }
+      activate_revision: { type: string }
+      credential_rotation: { type: string }
+      receipt: { type: string }
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   push:
     branches: [main]
     paths-ignore: ["**/*.md"]
@@ -98,6 +111,8 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - name: Limit first deployment to the approved main revision and one new host
         if: inputs.activate_revision
         env:
@@ -350,6 +365,8 @@ jobs:
             /config/domain
             /config/production.sh
           sparse-checkout-cone-mode: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         id: reporting
@@ -396,6 +413,8 @@ jobs:
             /deploy/tunnels.py
             /deploy/diagnostics.py
             /deploy/enrollment.py
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         if: vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan' || (inputs.live_test && inputs.receipt)
@@ -466,6 +485,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:

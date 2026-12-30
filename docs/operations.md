@@ -5,28 +5,39 @@ operations and what the disposable tests cover.
 
 ## One-time setup
 
-Start with `homelab doctor` in a trusted checkout. For account checks alone,
-use `homelab doctor --providers`. Run [`homelab init`](credentials.md) to
-review access and create or reuse credentials. Use `homelab credentials
-rotate --dry-run` to preview a rotation.
-The table below describes the settings it manages. Keep the first-host
-verification and activation steps separate.
+Start with `homelab doctor` from any folder. No local Git clone is required.
+For account checks alone, use `homelab doctor --providers`. Run
+[`homelab init`](credentials.md) to create a new public `github.com` personal
+config repository (default `homelab-config`, containing neutral
+`config/domain`, trial-only `config/tunnels.json`, `terraform/placement.tf`,
+empty `{}` `hosts.json`, `README.md` and 13 thin caller workflows pinned to
+one exact upstream Git SHA in `Skarian/homelab`) or link an existing owned
+repository, optionally save `{repo, id}` in
+`~/.config/homelab/repository.json`, and create or reuse credentials. You add
+your own VM Terraform files later. On a second computer, run
+`homelab connect [OWNER/REPO]` (uses GitHub only) to verify and optionally
+save the repository. Use `homelab credentials rotate --dry-run` to preview a
+rotation. The table below describes the settings setup manages. Keep the
+first-time `homelab preflight` and `homelab activate` steps separate.
 
-The `production` environment allows only `main`. Its one secret,
-`OP_SERVICE_ACCOUNT_TOKEN`, needs read access to the lab vault. The
+The `production` environment allows only `main` and stays on your own
+repository. Its one secret, `OP_SERVICE_ACCOUNT_TOKEN`, needs read access to
+the lab vault. The
 [disposable timer rehearsal](https://github.com/Skarian/homelab/actions/runs/51859567818)
 restored an encrypted VM from Google Drive after replacing its host and PBS
 cache. This was a small test on virtual hardware. The physical lab also
 needs a separate recovery vault as described below.
 
-On a fresh fork the wizard asks you to choose your Cloudflare domain.
-It sets the GitHub repository variable `LAB_DOMAIN` and synchronizes the
-local [`config/domain`](../config/domain). For scoped clients, see
-[agent access](cli.md#agent-access). Production jobs use `OP_VAULT`,
-defaulting to the lab domain.
-Run `homelab init` in a new clone before using local commands. Keep the listed
-non-secret service settings in the GitHub environment and use repository
-variables for switches evaluated before a job enters that environment.
+On a new config repository the wizard asks you to choose your Cloudflare
+domain and sets the authoritative GitHub repository variable `LAB_DOMAIN`.
+New repositories leave [`config/domain`](../config/domain) neutral, while
+legacy local checkouts using `config/domain` remain supported. For scoped
+clients, see [agent access](cli.md#agent-access). Production jobs use
+`OP_VAULT`, defaulting to the lab domain. Pass `--repo owner/name` or set
+`HOMELAB_REPO` to override the remembered repository for one command. Keep the
+listed non-secret service settings in the GitHub environment and use
+repository variables for switches evaluated before a job enters that
+environment.
 
 | Service | Vault item and fields | Provider setup and GitHub variables |
 | --- | --- | --- |
@@ -191,8 +202,8 @@ see [Interactive backup rehearsal](staging.md).
 
 ## Enrollment controls
 
-Deploy the current Worker first. In the trusted checkout on either
-operator machine, run the following before opening the gate.
+Deploy the current Worker first. From any folder on a linked operator computer
+(or with `--repo owner/name`), run the following before opening the gate.
 
 ```sh
 homelab enrollment status
@@ -214,9 +225,10 @@ erase already authorized. Disabling Deploy alone leaves the Worker online.
 
 ## USB image
 
-Use the same generic ISO on Windows or macOS, including Apple Silicon.
-The installer boots an x86-64 Proxmox **target**. The operator computer
-only downloads the image and writes a USB drive.
+The installer-only build stays isolated with no lab configuration inside. Use
+the same generic ISO on Windows or macOS, including Apple Silicon. The
+installer boots an x86-64 Proxmox **target**. The operator computer only
+downloads the image and writes a USB drive.
 
 ```sh
 homelab usb download
@@ -258,10 +270,17 @@ rotation verify Worker publication. Keep old password-bearing images private.
 
 Automatic discovery and smallest-disk selection passed the
 [real-image GitHub trial](https://github.com/Skarian/homelab/actions/runs/48691494754)
-on `664bada`, including Secure Boot. Live accounts have been tested with virtual hardware only.
-Tests use `enroll-test`; real machine names are chosen in Git.
+on `664bada`, including Secure Boot. Live accounts have been tested with virtual
+hardware only. Tests use `enroll-test`, while real machine names are declared
+in Git.
 
-Declare one new host in [`hosts.json`](../hosts.json) and merge the change.
+Run `homelab host add node01` to open a public pull request adding one new
+host to [`hosts.json`](../hosts.json) against `main`, then review and merge
+it on GitHub. This works for both your first host and day-two additions after
+activation. Once merged to `main` on an active lab, wait for Deploy to finish,
+check `homelab enrollment status`, open enrollment with
+`homelab enrollment open` when ready and follow health with `homelab status`
+and `homelab health --live`.
 
 ```json
 { "node01": { "generation": 1, "alias": "studio" } }

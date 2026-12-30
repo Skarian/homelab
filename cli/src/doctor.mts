@@ -1,9 +1,12 @@
 import { domainPattern, executable, install, instructions, IO, readDomain, Stop, type Data, type Guidance } from './io.mts'
 import { retry, signIns } from './sessions.mts'
+import { selection } from './repository.mts'
+import { standaloneCopy as copy } from './setup/standalone-copy.mts'
 import { badge, heading, section, table, type Result } from './output.mts'
 
-const required = ['git', 'op', 'gh', 'cf', 'tailscale', 'ssh-keygen']
+const required = ['op', 'gh', 'cf', 'tailscale', 'ssh-keygen']
 const optional: Record<string, string> = {
+  git: 'local checkout',
   rclone: 'Google Drive backups', openssl: 'staging HTTPS', lego: 'automatic staging HTTPS', ssh: 'VM terminal', npm: 'CLI updates',
 }
 const versions: Record<string, string[]> = {
@@ -121,16 +124,18 @@ export async function doctor(io: IO, args: Data, available = executable): Promis
   let repo, domain
   if (!args['tools-only']) {
     try {
-      repo = await io.checkout()
-      const local = readDomain(io.cwd).trim()
-      if (!domainPattern.test(local)) throw new Stop('Invalid config/domain.')
-      domain = local
+      const target = await selection(io, args.repo)
+      repo = target?.repo
+      if (target?.local) {
+        domain = readDomain(io.cwd).trim()
+        if (!domainPattern.test(domain)) throw new Stop('Invalid config/domain.')
+      }
     } catch (error) {
-      io.diagnostics.capture('Check the lab checkout', error)
+      const detail = io.diagnostics.capture('Check the selected lab', error)
       diagnostics.push({
-        message: 'Could not verify a lab Git repository with a valid config/domain.',
-        resolution: 'Open your lab repository with a GitHub origin and one domain name in config/domain.',
-        effect: 'Checks local Git origin and config/domain only.',
+        message: detail,
+        resolution: copy.switchRepoHint,
+        effect: 'Checks the saved repository and optional local checkout.',
         retry: 'homelab doctor',
       })
     }
@@ -158,12 +163,9 @@ export async function doctor(io: IO, args: Data, available = executable): Promis
   // Keep data.next strictly plain text (no ANSI escapes) for --json consumers.
   const nextData = issues.length
     ? 'Fix the items above, then run homelab doctor' + (args.providers ? ' --providers' : '') + ' again.'
-    : args.providers
-      ? 'Run homelab init to review your setup plan.'
-      : args['tools-only']
-        ? 'Run homelab doctor inside your lab repository.'
-        : 'Run homelab init to set up your lab, or homelab doctor --providers to test sign-ins first.'
-  const nextText = issues.length || args.providers || args['tools-only']
+    : !repo && !args['tools-only'] ? copy.doctorNoRepo
+      : 'Run homelab init to review your setup plan.'
+  const nextText = issues.length || args.providers || args['tools-only'] || !repo
     ? nextData
     : section('Next steps', [
         '  homelab init                 Set up vaults, cloud accounts and GitHub',

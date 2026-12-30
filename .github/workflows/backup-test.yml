@@ -2,6 +2,14 @@ name: Backup rehearsal
 run-name: ${{ inputs.receipt && format('Backup rehearsal {0}', inputs.receipt) || '' }}
 
 on:
+  workflow_call:
+    inputs:
+      receipt: { type: string }
+      drive: { type: boolean, default: false }
+      native: { type: boolean, default: false }
+      retry_cleanup: { type: string }
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   pull_request:
     paths:
       - .github/workflows/backup-test.yml
@@ -55,6 +63,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - name: Check backup coverage and rehearsal scripts
         run: |
           python3 -B tests/backup/coverage.py
@@ -97,6 +107,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
       - name: Identify the exact directory in a previous completed rehearsal
         if: inputs.retry_cleanup
@@ -110,7 +122,7 @@ jobs:
           attempt=$(gh api "$path" | jq -er 'select(.status=="completed" and .event=="workflow_dispatch" and
             .head_branch=="main" and (.path==".github/workflows/backup-test.yml" or .path==".github/workflows/deploy.yml")) | .run_attempt')
           job=$(gh api "$path/attempts/$attempt/jobs" | jq -er '
-            [.jobs[] | select(.name=="drive" or any(.steps[]?; .name=="Read the rehearsal Drive grant on the parent runner only" and .conclusion=="success")) | .id] |
+            [.jobs[] | select(.name=="drive" or .name=="homelab / drive" or any(.steps[]?; .name=="Read the rehearsal Drive grant on the parent runner only" and .conclusion=="success")) | .id] |
             if length==1 then first else error("No single rehearsal job") end')
           echo "Verified completed rehearsal $PREVIOUS attempt $attempt, Drive job $job"
           # Raw build logs can contain terminal escape sequences. Read only the path records.

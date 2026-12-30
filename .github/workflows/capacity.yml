@@ -1,5 +1,8 @@
 name: Live capacity
 on:
+  workflow_call:
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   workflow_run:
     workflows: [VM proposal]
     types: [completed]
@@ -44,6 +47,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - name: Check both revisions and the archive before loading credentials
         id: proposal
         run: python3 -B deploy/review.py "$RUNNER_TEMP/request.zip" --check >> "$GITHUB_OUTPUT"

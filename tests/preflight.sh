@@ -4,7 +4,7 @@ set -euo pipefail
 work=$(mktemp -d)
 export work
 trap 'rm -rf "$work"' EXIT
-tr -d '\r' < .github/workflows/preflight.yml | sed -n '/^        run: |$/,$ {s/^          //p;}' > "$work/run"
+tr -d '\r' < "${HOMELAB_WORKFLOWS:-.github/workflows}/preflight.yml" | sed -n '/^        run: |$/,$ {s/^          //p;}' > "$work/run"
 test -s "$work/run"
 ssh-keygen -q -t ed25519 -N '' -f "$work/test"
 export RECOVERY_SSH_KEY

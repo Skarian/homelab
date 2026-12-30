@@ -1,18 +1,19 @@
 // Run with run.sh. Test the actual installed command across separate processes,
-// preserving only the lab's simulated provider data and local checkout.
+// preserving only the lab's simulated provider data and the user's home.
 import assert from 'node:assert/strict'
-import { execFile, execFileSync, spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { promisify, stripVTControlCharacters } from 'node:util'
-import { Providers, withPreflight } from '../providers.mjs'
+import { withPreflight } from '../providers.mjs'
+import { Standalone } from './github.mjs'
 import { services } from './servers.mjs'
 
 const cli = '/installed/bin/homelab'
-const approvals = [['Inspect GitHub, Cloudflare and Tailscale?', 'y'], ['Inspect 1Password for example.test?', 'y'],
+const approvals = [['Check GitHub, Cloudflare and Tailscale?', 'y'], ['Check 1Password vaults and credentials?', 'y'],
   ['Apply these changes and verify access in GitHub?', 'y']]
 const key = ['Paste the temporary Tailscale API key', 'tskey-api-' + 'a'.repeat(40) + '\r']
 const home = '/tmp/owner'
@@ -29,7 +30,7 @@ const google = id => [['Waiting for the Google download', () => {
 async function interactive(lab, env, prompts, expected, command = 'init') {
   // Real terminal modes, prompt rendering, keyboard input, signal and exit status.
   const child = spawn('script', ['-qefc', 'stty cols 180 rows 50; exec ' + cli + ' ' + command, '/dev/null'],
-    { cwd: lab.cwd, env, timeout: 90000 })
+    { cwd: home, env, timeout: 90000 })
   let screen = '', pending = '', sent = 0
   child.stdout.setEncoding('utf8')
   child.stderr.pipe(process.stderr, { end: false })
@@ -59,7 +60,7 @@ async function interactive(lab, env, prompts, expected, command = 'init') {
 
 test('installed CLI recovers from a 400 in a fresh process, verifies and reruns without writes', async t => {
   assert.ok(Object.values(networkInterfaces()).flat().every(i => i.internal), 'run in the network-disabled container')
-  const lab = new Providers(t)
+  const lab = new Standalone(t)
   const hosts = process.argv.slice(2)
   const { chain, connect, seen } = await services(t, lab, hosts)
   const bin = join(lab.cwd, 'bin')
@@ -84,9 +85,7 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
   const env = { PATH: bin + ':' + process.env.PATH, HOME: home, OP_CONFIG_DIR: join(lab.cwd, '.op'),
     OP_BIOMETRIC_UNLOCK_ENABLED: 'false', OP_CACHE: 'false', TERM: 'xterm', LANG: 'C.UTF-8',
     NODE_EXTRA_CA_CERTS: chain, SSL_CERT_FILE: chain, NO_COLOR: '1' }
-  const options = { cwd: lab.cwd, env, encoding: 'utf8' }
-  execFileSync('git', ['init', '-q', '-b', 'main'], options)
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/homelab.git'], options)
+  const options = { cwd: home, env, encoding: 'utf8' }
 
   const empty = lab.snapshot()
   async function command(...args) {
@@ -97,17 +96,21 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
     assert.ok(result.ok)
     return result.data
   }
-  assert.equal((await command('doctor')).repo, lab.repo)
-  await interactive(lab, env, [[approvals[0][0], '\x03']], 130)
+  assert.equal((await command('doctor')).repo, undefined)
+  const start = [['What would you like to do?', '\r'], ['Check your GitHub account and repositories?', 'y']]
+  await interactive(lab, env, [start[0], [start[1][0], '\x03']], 130)
   assert.equal(seen.size, 0)
+  const rejected = await interactive(lab, env, [...start, ['Repository name under owner', '\r'],
+    ['Create public GitHub repository ' + lab.repo + '?', 'y']], 1)
+  assert.match(rejected, /Fixture lacks repository secrets access/)
+  assert.equal(lab.files['hosts.json'], '{}\n')
+  assert.equal(lab.calls.filter(s => s === 'POST /user/repos').length, 1)
+  await interactive(lab, env, [start[1], ['Check ' + lab.repo + ' on GitHub?', 'y'],
+    ['Remember ' + lab.repo + ' as your default lab', '\r']], 0, 'connect ' + lab.repo)
+  assert.equal((await command('doctor')).repo, lab.repo)
   const check = await command('doctor', '--providers', '--allow-providers')
   assert.equal(check.providers.filter(p => p.ok).length, 4)
   const plan = () => command('init', '--dry-run', '--allow-providers', '--allow-vaults')
-  await assert.rejects(plan, error => {
-    assert.equal(error.code, 1)
-    assert.match(JSON.parse(error.stdout).error.message, /Fixture lacks repository secrets access/)
-    return true
-  })
   assert.deepEqual(lab.snapshot(), empty)
   const preview = await plan()
   assert.ok(preview.gaps.length)
@@ -143,7 +146,9 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
   const status = await command('credentials', 'status', '--allow-providers', '--allow-vaults')
   assert.deepEqual(status.gaps, [])
   assert.deepEqual(lab.snapshot(), before)
-  withPreflight(lab)
+  await interactive(lab, env, [['Check GitHub for this host?', 'y'], ['Open this pull request on GitHub?', 'y']], 0, 'host add first')
+  assert.deepEqual(lab.inventory, { first: { generation: 1 } })
+  withPreflight(lab) // Simulate owner approval and merge of the host proposal.
   const confirmed = await interactive(lab, env, [...approvals.slice(0, 2),
     ['Do you have access on both devices', 'y'], ['Recovery key', '\r'], passphrase], 0, 'preflight')
   assert.match(confirmed, /All preflight checks passed/)

@@ -1,6 +1,7 @@
 name: Inventory
 
 on:
+  workflow_call: {}
   pull_request:
     paths:
       - .gitattributes
@@ -50,6 +51,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - run: '[[ $(<config/domain) =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]]'
       - run: |
           shopt -s nullglob

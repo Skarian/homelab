@@ -3,6 +3,8 @@ import { check, decode, hex, IO, isId, repoPattern, Stop, type Data, type String
 import { githubApi, githubVersion, signIns } from './sessions.mts'
 import { Journal, op, stable, Vault } from './vault.mts'
 import { ownerCopy } from './setup/setup-copy.mts'
+import { standaloneCopy as copy } from './setup/standalone-copy.mts'
+import type { Target } from './repository.mts'
 
 const tokensPage = 'https://my.1password.com/developer-tools/infrastructure-secrets'
 export class Failed extends Stop {}
@@ -16,18 +18,38 @@ export class GitHub {
   variables: Strings = {}
   environments: string[] = []
 
-  constructor(io: IO, repo: string) {
+  id?: number
+  private ownerId?: number
+  subject = ''
+  private confirmed = false
+
+  constructor(io: IO, target: string | Target) {
+    const { repo, id } = typeof target === 'string' ? { repo: target, id: undefined } : target
     check(repoPattern.test(repo), 'Use owner/repository for the GitHub repository.')
     this.io = io
     this.repo = repo
+    this.id = id
   }
 
   async api(path: string, method = 'GET', data?: unknown): Promise<Data> {
+    // A remembered name can be transferred or recycled. Verify it even on
+    // read paths (logs, enrollment, status) that don't call owner().
+    if (this.id && !this.confirmed && path && !path.startsWith('/')) await this.api('')
     const route = path.startsWith('/') ? path : 'repos/' + this.repo + (path ? '/' + path : '')
     const args = [...githubApi, '--method', method, route]
     if (data !== undefined) args.push('--input', '-')
     const raw = await this.io.run('gh', args, { data, reason: 'GitHub refused the request. Check gh auth status and repository permissions.' })
-    return raw ? decode(raw, 'Could not read the GitHub response.') : {}
+    const result = raw ? decode(raw, 'Could not read the GitHub response.') : {}
+    if (!path && method === 'GET') {
+      check(typeof result?.full_name === 'string' && result.full_name.toLowerCase() === this.repo.toLowerCase() &&
+        (!this.id || result.id === this.id),
+      copy.savedRepoMismatchError(this.repo + (this.id ? ' (#' + this.id + ')' : ''),
+        (result?.full_name ?? 'unknown') + (isId(result?.id) ? ' (#' + result.id + ')' : '')))
+      this.confirmed = true
+      this.repo = result.full_name
+      if (isId(result.id)) this.id = result.id
+    }
+    return result
   }
 
   async list(path: string, key: string) {
@@ -45,19 +67,49 @@ export class GitHub {
     }
   }
 
-  async owner() {
-    this.login = (await signIns.gh(this.io)).login
+  async ownership(login?: string) {
+    this.login = login ?? (await signIns.gh(this.io)).login
     const info = await this.api('')
-    check(info.full_name.toLowerCase() === this.repo.toLowerCase() && info.default_branch === 'main' &&
-      info.permissions?.admin && info.owner?.login === this.login && this.login === info.full_name.split('/')[0],
-      'Use your personal GitHub fork with main as its default branch, cloned as origin, and sign in with gh as the owner.')
-    this.repo = info.full_name
+    check(info.owner?.login === this.login && this.login === this.repo.split('/')[0], copy.wrongOwnerError(this.repo, this.login))
+    this.ownerId = info.owner.id
+    check(info.permissions?.admin === true, copy.missingAdminError(this.repo, this.login))
+    check(info.default_branch === 'main', copy.wrongDefaultBranchError(this.repo, info.default_branch))
+    return info
+  }
+
+  // GitHub issues both name-only and immutable subjects. A new or transferred
+  // repository can share its name with a former lab. Never guess the format.
+  async checkSubject() {
+    const policy = await this.api('actions/oidc/customization/sub')
+    const [owner, name] = this.repo.split('/')
+    const legacy = 'repo:' + this.repo
+    const immutable = 'repo:' + owner + '@' + this.ownerId + '/' + name + '@' + this.id
+    const prefix = policy.sub_claim_prefix ?? (policy.use_immutable_subject === true ? immutable :
+      policy.use_immutable_subject === false ? legacy : undefined)
+    check((policy.use_default === true ||
+      (policy.use_default === false && stable(policy.include_claim_keys ?? []) === stable(['repo', 'context']))) &&
+      ((prefix === legacy && policy.use_immutable_subject !== true) ||
+       (prefix === immutable && policy.use_immutable_subject !== false && isId(this.ownerId) && isId(this.id))),
+    'Check the GitHub Actions OIDC subject for ' + this.repo + '. Homelab needs the repository and deployment environment.')
+    this.subject = prefix
+  }
+
+  async owner(login?: string) {
+    await this.ownership(login)
     this.variables = Object.fromEntries((await this.list('actions/variables', 'variables')).map(v => [v.name, v.value]))
     return this
   }
 
-  async inspect() {
-    await this.owner()
+  async file(path: string, revision: string) {
+    check(revision === 'main' || /^[a-f0-9]{40}$/.test(revision), 'Invalid GitHub revision.')
+    const file = await this.api('contents/' + path + '?ref=' + revision)
+    check(file?.encoding === 'base64' && file.type === 'file' && !file.target && !file.submodule_git_url &&
+      typeof file.content === 'string', 'GitHub did not return ' + path + ' from the selected commit.')
+    return Buffer.from(file.content, 'base64').toString('utf8')
+  }
+
+  async inspect(login?: string) {
+    await this.owner(login)
     this.environments = (await this.list('environments', 'environments')).map(e => e.name)
     const forbidden = ['OP_SERVICE_ACCOUNT_TOKEN', 'STAGING_VAULT_TOKEN', 'STAGING_DENIED_FILE']
     check(!(await this.list('actions/secrets', 'secrets')).some(s => forbidden.includes(s.name)),
@@ -144,7 +196,10 @@ export class GitHub {
         check(!expected?.completedOnly, 'This rehearsal is still in progress. Run homelab preflight to follow it.')
         await delay(10_000)
       }
-      const jobs = await this.list(`actions/runs/${id}/jobs`, 'jobs')
+      // GitHub prefixes jobs run from our reusable workflows with the caller job name.
+      const jobs: Data[] = (await this.list(`actions/runs/${id}/jobs`, 'jobs')).map(job => ({
+        ...job, name: typeof job.name === 'string' ? job.name.replace(/^homelab \/ /, '') : '',
+      }))
       if (!title) {
         check(run.conclusion === 'skipped' && run.display_title === 'Enrollment dispatch check' &&
           jobs.length && jobs.every(j => j.conclusion === 'skipped'), 'The dispatch test did not skip every job. Inspect Actions.')
@@ -153,7 +208,8 @@ export class GitHub {
           'Unexpected verification run. Check Actions before continuing.')
         const primary = workflow === 'credentials' ? 'verify' : 'deploy'
         const missing = expected?.jobs.filter(name => !jobs.some(j => j.name === name && j.conclusion === 'success'))
-        const complete = missing ? !missing.length : jobs.some(j => j.name.startsWith(primary) && j.conclusion === 'success')
+        const complete = missing ? !missing.length : jobs.some(j =>
+          (j.name === primary || (primary === 'deploy' && j.name === 'deploy (deploy)')) && j.conclusion === 'success')
         if (run.conclusion !== 'success' || !complete) {
           const issues = jobs.filter(job => job.conclusion !== 'success' && job.conclusion !== 'skipped')
             .map(job => [job.name, job.conclusion, ...(job.steps ?? [])

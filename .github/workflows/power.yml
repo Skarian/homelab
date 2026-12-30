@@ -1,6 +1,15 @@
 name: Requested power action
 
 on:
+  workflow_call:
+    inputs:
+      node: { type: string, required: true }
+      generation: { type: string, required: true }
+      target: { type: string, required: true }
+      action: { type: string, required: true }
+      confirm: { type: string, required: true }
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   workflow_dispatch:
     inputs:
       node:
@@ -41,6 +50,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - name: Resolve the lab domain and production vault
         env:
           LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}

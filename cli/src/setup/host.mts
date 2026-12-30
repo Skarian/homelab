@@ -4,6 +4,7 @@ import { check, decode, IO, isId, Stop, usage, type Data } from '../io.mts'
 import { hostName } from '../lab.mts'
 import type { Result } from '../output.mts'
 import { launchCopy as copy } from './launch-copy.mts'
+import { requireTarget } from '../repository.mts'
 
 const reserved = ['enroll', 'home', 'management', 'backup', 'trial']
 const sha = /^[0-9a-f]{40}$/
@@ -11,10 +12,7 @@ export const validHost = (name: string) => hostName.test(name) && !reserved.incl
 
 export async function inventory(gh: GitHub, revision: string) {
   check(sha.test(revision), 'GitHub did not return a commit ID.')
-  const file = await gh.api('contents/hosts.json?ref=' + revision)
-  check(file?.encoding === 'base64' && file.type === 'file' && !file.target && !file.submodule_git_url &&
-    typeof file.content === 'string', 'GitHub did not return hosts.json from the selected commit.')
-  const source = Buffer.from(file.content, 'base64').toString('utf8')
+  const source = await gh.file('hosts.json', revision)
   const hosts: Record<string, Data> = decode(source, 'Check the JSON in hosts.json on GitHub.')
   check(hosts && typeof hosts === 'object' && !Array.isArray(hosts) &&
     Object.entries(hosts).every(([name, entry]) => validHost(name) && isId(entry?.generation)),
@@ -32,16 +30,16 @@ export async function firstHost(gh: GitHub, revision: string) {
   return host
 }
 
-// Use an isolated branch on the authenticated owner's fork. Never stage local
+// Use an isolated branch on the authenticated owner's repo. Never stage local
 // changes, update an existing ref, merge, or change a declared generation.
 export async function addHost(io: IO, name: string, args: Data): Promise<Result> {
   usage(validHost(name), 'Choose a unique lowercase host name up to 63 letters, digits or dashes. Start with a letter. The names enroll, home, management, backup and trial are reserved.')
   const preview = !!args['dry-run']
-  const command = 'homelab host add ' + name + (preview ? ' --dry-run' : '')
-  const repo = await io.checkout()
-  await reviewReads(io, 'providers', `Check your GitHub identity, repository settings, main inventory and existing proposals in ${repo}.`,
+  const target = await requireTarget(io, args.repo)
+  const command = 'homelab host add ' + name + (args.repo ? ' --repo ' + args.repo : '') + (preview ? ' --dry-run' : '')
+  await reviewReads(io, 'providers', `Check your GitHub identity, repository settings, main inventory and existing proposals in ${target.repo}.`,
     args['allow-providers'], command, 'Check GitHub for this host?', 'Host inventory')
-  const gh = await new GitHub(io, repo).owner()
+  const gh = await new GitHub(io, target).owner()
   const base = await gh.api('commits/main')
   const { source, hosts } = await inventory(gh, base.sha)
   const data = { repo: gh.repo, host: name, base: base.sha }
@@ -57,7 +55,7 @@ export async function addHost(io: IO, name: string, args: Data): Promise<Result>
     check(isId(pr.number) && pr.base?.ref === 'main' && pr.head?.repo?.full_name === gh.repo && pr.head.ref === branch,
       'Could not verify the host proposal. Check the pull requests on GitHub.')
     const url = `https://github.com/${gh.repo}/pull/${pr.number}`
-    return { data: { ...data, url }, text: copy.proposed(url) }
+    return { data: { ...data, url }, text: copy.proposed(url, gh.variables.LAB_ENABLED === 'true') }
   }
   const refs = await gh.api('git/matching-refs/heads/' + branch)
   check(Array.isArray(refs), 'Could not check the host proposal branch.')
@@ -82,7 +80,7 @@ export async function addHost(io: IO, name: string, args: Data): Promise<Result>
   const plan = copy.addPlan(gh.repo, name) + '\n\n' + added
   if (preview) return { data: { ...data, branch, generation: 1 }, text: plan }
   if (!io.interactive) throw new Stop('Review the host proposal in an interactive terminal.', 'input_required', 3)
-  io.note(plan, 'First install')
+  io.note(plan, 'Add a host')
   await io.confirm(copy.addConfirm, { active: 'Yes, propose', inactive: 'No, cancel' })
   return io.working('Preparing the host proposal on GitHub...', async () => {
     check((await gh.api('commits/main')).sha === base.sha, 'The main branch changed. Review the host proposal again.')

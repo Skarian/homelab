@@ -19,7 +19,10 @@ const account = '/accounts/{account_id}'
 const net = '/tailnet/{tailnet}'
 const routes = {
   github: {
-    '/user': 'get', [repo]: 'get', [repo + '/contents/{path}']: 'get', [repo + '/commits/{ref}']: 'get',
+    '/user': 'get', '/user/repos': 'get post', [repo]: 'get patch',
+    [repo + '/actions/permissions']: 'get put', [repo + '/actions/oidc/customization/sub']: 'get',
+    [repo + '/contents/{path}']: 'get', [repo + '/commits/{ref}']: 'get',
+    [repo + '/git/trees/{tree_sha}']: 'get', [repo + '/git/refs/{ref}']: 'patch',
     [repo + '/actions/variables']: 'get post', [repo + '/actions/variables/{name}']: 'get patch',
     [repo + '/git/matching-refs/{ref}']: 'get', [repo + '/git/trees']: 'post',
     [repo + '/git/commits']: 'post', [repo + '/git/refs']: 'post', [repo + '/pulls']: 'get post',
