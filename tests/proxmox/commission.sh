@@ -19,9 +19,13 @@
   export PATH=$PWD:$PATH DOMAIN=lab.test OP_SERVICE_ACCOUNT_TOKEN=fake MODE="" LAB_PLATFORM=true
   unset LAB_VM_BACKUP LAB_DASHBOARDS LAB_SSO
   export RECOVERY_VAULT_ID=vvvvvvvvvvvvvvvvvvvvvvvvvv
+  # Every host has its read-only login before any platform registration.
+  python3 -B "$repo/deploy/commission.py" --readers "$PWD"
+  MODE=readonly python3 -B "$repo/deploy/commission.py" --readers "$PWD"
+  jq -e 'length == 1 and .[0].title == "Proxmox pve1 homelab-agent@pve!g1"' db.json
   # Simulate disconnection after the provider issued its one-time value.
   if MODE=before-save python3 -B "$repo/deploy/commission.py" "$PWD"; then exit 1; fi
-  jq -e 'length == 2 and .[1].fields[1].value == "pending:homelab"' db.json
+  jq -e 'length == 3 and .[2].fields[1].value == "pending:homelab"' db.json
   python3 -B "$repo/deploy/commission.py" "$PWD"
   jq -e 'length==4' db.json
   cp db.json issued
@@ -81,7 +85,8 @@ TF
   HOMELAB_SSH_CONFIG="$PWD/nodes/pve1/ssh_config" python3 -B - <<'PY'
 import retire
 point = retire.capture({"node": "pve1", "name": "verify-test", "vmid": 9197})
-assert point.startswith("vm/9197/")
+assert point["snapshot"].startswith("vm/9197/")
+retire.confirm([point])
 print("Verified an encrypted final retirement point through the commissioned writer")
 PY
   node qm status 9197 | grep -Fx 'status: stopped'

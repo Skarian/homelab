@@ -168,6 +168,101 @@ assert value == 'x'*36
                     access.main(request)
             run.assert_not_called()
 
+    def test_base_reader_needs_no_pool_power_role_or_manager(self):
+        spec = importlib.util.spec_from_file_location("access", ROOT / "platform/pve-access.py")
+        access = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(access)
+        agent, manager = "homelab-agent@pve", "homelab-pdm@pve"
+        node = access.socket.gethostname().split(".")[0]
+        account = {"userid": agent, "enable": 1, "comment": "homelab-platform"}
+        grant = {"ugid": agent, "roleid": "PVEAuditor", "path": "/", "propagate": 1}
+        request = {"node": node, "action": "prepare", "users": [agent]}
+        with patch.object(access, "pve") as pve, patch.object(access.subprocess, "run") as run:
+            pve.side_effect = [[], []]
+            access.main(request)
+            self.assertEqual([c.args for c in pve.call_args_list], [("user", "list", "--full", "1"), ("acl", "list")])
+            self.assertEqual([c.args[0][1:4] for c in run.call_args_list], [["user", "add", agent], ["acl", "modify", "/"]])
+            self.assertIn("PVEAuditor", run.call_args.args[0])
+            run.reset_mock()
+            # A partial attempt that created only the user resumes at the grant.
+            pve.side_effect = [[account], []]
+            access.main(request)
+            self.assertEqual(run.call_count, 1)
+            run.reset_mock()
+            pve.side_effect = [[account], [grant]]
+            access.main(request)
+            run.assert_not_called()
+            pve.side_effect = [[account], [grant, dict(grant, roleid="PVEVMAdmin")]]
+            with self.assertRaisesRegex(ValueError, "Unexpected ACLs"):
+                access.main(request)
+            # Enabling PDM later adds the pool, power role and manager.
+            pve.side_effect = [[], [], [account], [grant]]
+            access.main({"node": node, "action": "prepare"})
+            created = [c.args[0][1:4] for c in run.call_args_list]
+            self.assertIn(["pool", "add", "homelab-console"], created)
+            self.assertIn(["user", "add", manager], created)
+            self.assertNotIn(["user", "add", agent], created)
+        verify = {"node": node, "action": "verify", "users": [agent]}
+        with patch.object(access.ssl, "get_server_certificate"), patch.object(access.ssl, "PEM_cert_to_DER_cert", return_value=b""), \
+                patch.object(access, "verify") as check:
+            access.main({**verify, "tokens": {agent + "!g1": "x"}})
+            check.assert_called_once()
+            for tokens in ({}, {manager + "!g1": "x"}, {agent + "!g1": "x", manager + "!g1": "x"}):
+                with self.assertRaises(ValueError):
+                    access.main({**verify, "tokens": tokens})
+            with self.assertRaises(ValueError):
+                access.main({"node": node, "action": "verify", "tokens": {agent + "!g1": "x"}})
+
+    def test_readers_run_without_platform_vms_and_survive_interruption(self):
+        code = r'''
+import json, os, sys
+from pathlib import Path
+import commission
+calls = []
+def script(self, name, **data):
+    assert name == "pve-access.py" and data["users"] == ["homelab-agent@pve"] and data["node"] == self.name
+    calls.append((self.name, data["action"]))
+    if data["action"] == "issue":
+        return {"full-tokenid": data["authid"], "value": "x" * 36}
+    if data["action"] == "verify":
+        assert data["tokens"] == {"homelab-agent@pve!g3": "x" * 36}
+        return {"fingerprint": ":".join(["AB"] * 32)}
+commission.Machine.script = script
+commission.readers(Path(sys.argv[1]))
+assert ("first", "verify") in calls and ("second", "verify") in calls
+assert any(c[1] == "issue" for c in calls) == (os.environ["MODE"] != "readonly")
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            cli = directory / "op"
+            cli.write_text(CLI)
+            cli.chmod(0o700)
+            (directory / "db.json").write_text("[]")
+            (directory / "hosts.tsv").write_text("first\t127.0.0.1\nsecond\t127.0.0.2\n")
+            records = {}
+            for index, name in enumerate(("first", "second"), 1):
+                (directory / "nodes" / name).mkdir(parents=True)
+                (directory / "nodes" / name / "ssh_config").touch()
+                records[name] = {"name": name, "address": f"127.0.0.{index}", "generation": 3, "state": "joined"}
+            (directory / "records.json").write_text(json.dumps({"hosts": records}))
+            for mode, success in (("before-save", False), ("", True), ("readonly", True)):
+                run = subprocess.run([sys.executable, "-B", "-c", code, folder], cwd=directory, capture_output=True,
+                                     env={"PATH": f"{folder}:/usr/bin:/bin", "PYTHONPATH": str(ROOT / "deploy"),
+                                          "MODE": mode, "OP_SERVICE_ACCOUNT_TOKEN": "fake", "RECOVERY_VAULT_ID": VAULT})
+                self.assertEqual(run.returncode == 0, success, run.stderr)
+                self.assertNotIn(b"x" * 36, run.stdout + run.stderr)
+            saved = json.loads((directory / "db.json").read_text())
+            self.assertEqual([item["title"] for item in saved],
+                             [f"Proxmox {n} homelab-agent@pve!g3" for n in ("first", "second")])
+            self.assertEqual(saved[0]["fields"][0]["value"], "homelab-agent@pve!g3")
+
+    def test_reader_step_precedes_every_dashboard_and_backup_credential(self):
+        workflows = Path(os.environ.get("HOMELAB_WORKFLOWS", ROOT / ".github/workflows"))
+        text = (workflows / "deploy.yml").read_text(encoding="utf-8")
+        reader = text.index("commission.py --readers")
+        for later in ("dashboards/dns-token", "dashboards/owner", "vm-backup/rclone-config", 'commission.py "$PLATFORM_WORK"'):
+            self.assertLess(reader, text.index(later))
+
     def test_pve_orphan_must_match_the_generation_and_vault_login(self):
         spec = importlib.util.spec_from_file_location("access", ROOT / "platform/pve-access.py")
         access = importlib.util.module_from_spec(spec)

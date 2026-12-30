@@ -33,6 +33,11 @@ gh() {
       else
         [[ $* != *'inputs[receipt]'* ]] || exit 1
       fi
+      if [[ ${HOMELAB_COMMAND:-} == 0123456789ab ]]; then
+        [[ $* == *'inputs[command]=0123456789ab'* ]] || exit 1
+      else
+        [[ $* != *'inputs[command]'* ]] || exit 1
+      fi
       touch "$work/iso"
       echo 456 ;;
     *) exit 1 ;;
@@ -58,3 +63,8 @@ if RECEIPT=invalid bash -eo pipefail "$work/run"; then exit 1; fi
 RECEIPT=1234567890abcdef12345678 bash -eo pipefail "$work/run" > "$work/output"
 [[ -e $work/iso ]]
 grep -Fq '/actions/runs/456' "$work/output"
+for command in 0123456789ab 'not a command'; do
+  rm -f "$work/queued" "$work/iso"
+  HOMELAB_COMMAND=$command bash -eo pipefail "$work/run"
+  [[ -e $work/iso ]]
+done

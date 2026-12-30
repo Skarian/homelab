@@ -11,7 +11,7 @@ tf=${TF_DIR:-$repo/terraform}
 source "$repo/deploy/progress.sh"
 report=${GITHUB_STEP_SUMMARY:-/dev/stderr}
 commit=$(git -C "$repo" rev-parse HEAD)
-enroll() { private_request -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
+enroll() { worker_request "$ENROLL_URL/$1" "${@:2}"; }
 sync_alias() {
   local alias=$1 target=$node.$domain id record actual destination
   id=$(cloudflare "dns_records?type=CNAME&comment.exact=homelab-$node" |
@@ -139,7 +139,7 @@ deploy_node() (
     check_access "$node" "$address" "$work"
     exit 0
   fi
-  ROLLOUT=$(jq -nc --arg node "$node" --arg commit "$commit" '{hosts:[$node],commit:$commit,run:env.GITHUB_RUN_ID}')
+  ROLLOUT=$(jq -nc --arg node "$node" --arg commit "$commit" '{hosts:[$node],commit:$commit,run:env.GITHUB_RUN_ID,attempt:env.GITHUB_RUN_ATTEMPT}')
   export ROLLOUT
   progress "Checking guest declarations for $node"
   if [[ -z ${TEST_HOST:-} && -f $tf/hosts/$node.tf ]]; then
@@ -198,7 +198,8 @@ deploy_node() (
     if (( workload_count )); then backups='"vm"'; fi
   fi
   progress "Recording verified deployment on $node"
-  enroll "verified/$node" -X POST --data "{\"commit\":\"$commit\",\"backups\":$backups}" > /dev/null
+  enroll "verified/$node" -X POST --data "$(jq -nc --arg commit "$commit" --argjson backups "$backups" \
+    '{commit:$commit,backups:$backups,attempt:env.GITHUB_RUN_ATTEMPT}')" > /dev/null
   if [[ -z ${TEST_HOST:-}${WORKLOAD_ONLY:-} ]]; then
     set +e
     (
@@ -245,14 +246,11 @@ if [[ ! -s $work/hosts.tsv ]]; then log_event "No enrolled targets need deployme
 
 multiple=$(( $(wc -l < "$work/hosts.tsv") > 1 ))
 if (( multiple )) && [[ -n ${TEST_HOST:-} ]]; then echo "A live trial uses a single host workspace" >&2; exit 1; fi
-verify_vms=$multiple
-if (( ! multiple )) && [[ -z ${TEST_HOST:-} ]]; then
-  read -r only _ < "$work/hosts.tsv"
-  # The first VM can arrive with the enrollment. Verify it before marking
-  # this node ready even when there are no further hosts in the rollout.
-  if [[ -f $tf/hosts/$only.tf ]] && jq -e --arg n "$only" '.hosts[$n].state == "joined"' "$work/records.json" >/dev/null; then
-    verify_vms=1
-  fi
+# Verify VMs before marking a host ready, also when it is the only target.
+verify_vms=1
+if [[ -n ${TEST_HOST:-} ]]; then
+  verify_vms=0
+  log_event "Skipping the managed VM check. The live trial tests its own guests."
 fi
 
 preflight() {

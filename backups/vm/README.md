@@ -2,8 +2,13 @@
 
 The timer belongs on each standalone Proxmox host. It runs daily between
 03:00 and 04:00 UTC, catches up after downtime and works without Actions.
+Deploy starts the first pass as soon as the timer is installed.
 Use `systemctl start homelab-vm-backup.service` for the same serialized
-pass on demand. A pass times out after 18 hours. Inspect its journal before
+pass on demand. A pass times out after 18 hours. One VM that hangs cannot
+use the time held for the others. The host keeps an unsent report in
+`/var/lib/homelab` and retries it, also after systemd kills a pass. A VM with
+`args`, `hookscript`, `cicustom` or a mounted ISO is saved but reported as
+failed, because the restore below refuses it. Inspect the journal before
 retrying a failed run, including a missed run at boot before PBS was ready.
 Missing success reports also need an independent deadline outside this host.
 

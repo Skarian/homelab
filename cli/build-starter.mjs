@@ -35,7 +35,8 @@ function caller(name) {
     const fallback = field.default ?? (type === 'boolean' ? false : type === 'number' ? 0 : '')
     const value = typeof fallback === 'string' ? "'" + fallback.replaceAll("'", "''") + "'" : fallback
     job.with ??= {}
-    job.with[key] = expr('inputs.' + key + (on.push || on.schedule ? ' || ' + value : ''))
+    // GitHub passes dispatch numbers on as strings, which a number input refuses.
+    job.with[key] = type === 'number' ? expr('fromJSON(inputs.' + key + " || '" + fallback + "')") : expr('inputs.' + key + (on.push || on.schedule ? ' || ' + value : ''))
   }
   for (const key of Object.keys(contract.secrets ?? {})) {
     job.secrets ??= {}

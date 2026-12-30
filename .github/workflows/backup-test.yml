@@ -8,6 +8,7 @@ on:
       drive: { type: boolean, default: false }
       native: { type: boolean, default: false }
       retry_cleanup: { type: string }
+      command: { type: string, default: '' }
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   pull_request:
@@ -50,6 +51,13 @@ on:
       retry_cleanup:
         description: Only retry cleanup for a completed backup rehearsal run ID
         type: string
+      command:
+        description: Public ID of the homelab command that started this run
+        type: string
+        default: ''
+
+env:
+  HOMELAB_COMMAND: ${{ inputs.command }}
 
 permissions:
   contents: read

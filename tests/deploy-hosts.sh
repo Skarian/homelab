@@ -338,6 +338,24 @@ dig() { echo 'retry.lab.test. 59 IN A 127.0.0.2'; }
 : > lookups
 bash deploy/wait-dns.sh retry.lab.test 127.0.0.1 0
 
+(
+  # Trials test their own guests. The run says that this check was skipped.
+  echo '{"second":{"generation":1}}' > trial.json
+  mkdir "$tmp/trial"
+  : > verified
+  export HOMELAB_COMMAND=0123456789ab GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=3
+  HOSTS_FILE=$tmp/trial.json TEST_HOST=lab-1-1 HOMELAB_WORKDIR=$tmp/trial bash deploy/hosts.sh > trial.log
+  grep -F 'Skipping the managed VM check' trial.log
+  grep -F 'X-Homelab-Command: 0123456789ab' verified | grep -F '"attempt":"3"'
+  tail -1 events | jq -e '.run == "77" and .attempt == "3"'
+  : > verified
+  HOMELAB_COMMAND='bad value' HOSTS_FILE=$tmp/trial.json bash deploy/hosts.sh > trial.log
+  if grep -F 'X-Homelab-Command' verified; then exit 1; fi
+  if grep -F 'Skipping the managed VM check' trial.log; then exit 1; fi
+  : > verified
+  : > plans
+  : > dns
+)
 echo '{"second":{"generation":1,"alias":"delphi"}}' > hosts.json
 for conflict in '[{"id":"manual","name":"second.lab.test","type":"A"}]' \
   '[{"id":"v6","name":"second.lab.test","type":"AAAA"}]' \
@@ -460,6 +478,11 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
     test "$(cat native)" = first
     test "$(cat scope)" = 1
     test "$(wc -l < plans)" = 1
+    # One selected host gets the same VM check as a fleet rollout.
+    : > verified
+    if sample_vm=broken-agent success=true GITHUB_EVENT_NAME=push bash deploy/hosts.sh 2> refusal; then exit 1; fi
+    grep -F 'VM 321 guest agent did not respond' refusal
+    test ! -s verified
     cp verified.json records.json.in
     : > plans
     : > verified
@@ -501,7 +524,15 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
   test "$(wc -l < plans)" = 2
 
   mkdir enroll/src
-  printf '#!/bin/bash\necho deployed\n' > deploy/hosts.sh
+  cat > deploy/hosts.sh <<'SH'
+#!/bin/bash
+echo deployed
+if [[ -n ${selected:-} ]]; then echo "$selected 127.0.0.1" > "$HOMELAB_WORKDIR/hosts.tsv"; fi
+if [[ -n ${platform_vm:-} ]]; then
+  mkdir -p "$HOMELAB_WORKDIR/nodes/first/platform"
+  touch "$HOMELAB_WORKDIR/nodes/first/platform/guest-ssh-config"
+fi
+SH
   chmod +x deploy/hosts.sh
   export INSTALLER_OTP=otpauth://totp/Homelab?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
   export RECOVERY_SSH_KEY=fake GITHUB_EVENT_NAME=push
@@ -514,6 +545,12 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
   unlink enroll/node_modules/.bin/wrangler
   cat > enroll/node_modules/.bin/wrangler <<'SH'
 #!/bin/bash
+if [[ $1 == r2 ]]; then
+  [[ -z ${r2_down:-} ]] || exit 1
+  echo "$4" >> "$tmp/uploaded"
+  cp "$6" "$tmp/uploaded.log"
+  exit
+fi
 jq -e '.INSTALL_TOTP == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" and (has("USB_TOKEN_SHA256") | not) and .OPERATIONS_TOKEN == "fixture-operations" and (has("ALERT_TO") | not)
        and ((.ROOT_HASHES | fromjson).first == {generation: 1, hash: "fixture-hash"})' "$5" >/dev/null
 ! grep -Fq fixture-hash "$3"
@@ -525,7 +562,9 @@ SH
   export GITHUB_SHA=$(git rev-parse HEAD)
   curl() {
     [[ $reply != offline ]] || return 7
-    printf '%s\n' "$reply"
+    local out=/dev/stdout
+    while (( $# )); do if [[ $1 == --output ]]; then out=$2; fi; shift; done
+    printf '%s\n' "$reply" > "$out"
   }
   export -f curl
   check_worker() {
@@ -550,4 +589,54 @@ SH
   for reply in offline '{}' '{"worker_commit":""}' "{\"worker_commit\":\"$base\"}" "{\"worker_commit\":\"$unrelated\"}"; do
     check_worker "$reply" "Publishing homelab-enroll"
   done
+
+  # Every deployed host goes to the reader step. Platform credentials load
+  # only with a running platform VM, or to refuse a missing backup VM later.
+  unset GITHUB_OUTPUT LAB_PLATFORM LAB_VM_BACKUP LAB_DASHBOARDS
+  handoff() {
+    : > output
+    reply=$current GITHUB_OUTPUT=$tmp/output bash deploy/run.sh > rollout
+    rm -rf -- $(sed -n 's/^platform_work=//p' output)
+    sed 's/=.*//' output | paste -sd ' '
+  }
+  test "$(handoff)" = ''
+  export selected=first
+  test "$(handoff)" = platform_work
+  test "$(LAB_PLATFORM=true handoff)" = platform_work
+  grep -F 'Registration waits for the next full Deploy' rollout
+  test "$(LAB_PLATFORM=true platform_vm=1 handoff)" = 'platform_work platform'
+  test "$(LAB_VM_BACKUP=true handoff)" = 'platform_work platform'
+  unset selected
+
+  # A successful deployment keeps its private log. A lost upload is only logged.
+  export GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=1
+  HOMELAB_REPORT_ERRORS=true check_worker "$current" "Keeping enrollment Worker"
+  grep -Fx homelab-recovery/diagnostics/77-1/deploy.log uploaded
+  grep -F 'Deploy exited 0' uploaded.log
+  if grep -F fixture-operations uploaded.log; then exit 1; fi
+  r2_down=1 HOMELAB_REPORT_ERRORS=true check_worker "$current" "Failed to save"
+
+  # A rerun of an old push must not replace newer code. A new revert may.
+  save() { git -c user.name=test -c user.email=test@example.invalid commit -qam "$1"; }
+  old=$(git rev-parse HEAD)
+  echo 'locals { size = 32 }' > terraform/hosts/second.tf
+  save newer
+  newer=$(git rev-parse HEAD)
+  git checkout -q --detach "$old"
+  for reply in "{\"worker_commit\":\"$newer\"}" \
+      "{\"worker_commit\":\"$old\",\"hosts\":{\"first\":{\"verified_commit\":\"$old\"},\"second\":{\"verified_commit\":\"$newer\"}}}"; do
+    for GITHUB_EVENT_NAME in push workflow_dispatch; do
+      if reply=$reply GITHUB_SHA=$old GITHUB_RUN_ATTEMPT=2 bash deploy/run.sh > rollout; then exit 1; fi
+      grep -F "Refusing to replace ${newer:0:12} with the older ${old:0:12}" rollout
+      if grep -Fx deployed rollout; then exit 1; fi
+    done
+  done
+  GITHUB_EVENT_NAME=push
+  if reply=offline GITHUB_RUN_ATTEMPT=2 bash deploy/run.sh > rollout; then exit 1; fi
+  grep -F 'Cannot confirm that this rerun is still current' rollout
+  GITHUB_RUN_ATTEMPT=2 check_worker "{\"worker_commit\":\"$old\"}" "Publishing homelab-enroll"
+  git checkout -q --detach "$newer"
+  echo 'locals { size = 28 }' > terraform/hosts/second.tf
+  save 'Revert newer'
+  PUSH_BASE=$newer check_worker "{\"worker_commit\":\"$newer\"}" "Keeping enrollment Worker"
 )

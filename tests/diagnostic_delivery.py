@@ -164,6 +164,27 @@ subprocess.run([sys.executable, "-c", "import sys;print('hidden-stdout'); print(
             self.assertEqual(save.call_count, 2)
             post.assert_called_once()
 
+    def test_command_id_reaches_records_and_the_worker_only_when_valid(self):
+        for command, expected in (("0123456789ab", "0123456789ab"), ("", None), ("0123456789AB", None), ("x\r\nEvil: 1", None)):
+            with patch.dict(os.environ, HOMELAB_COMMAND=command), patch("enrollment.http.client.HTTPSConnection") as conn:
+                response = conn.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps({"id": REFERENCE}).encode()
+                diag.send("Deploy", "failed")
+                request = conn.return_value.request.call_args.kwargs
+                self.assertEqual(request["headers"].get("X-Homelab-Command"), expected)
+                self.assertEqual(json.loads(request["body"]).get("command"), expected)
+
+    def test_first_activation_and_tunnel_errors_have_a_private_destination(self):
+        workflows = Path(os.environ.get("HOMELAB_WORKFLOWS", Path(__file__).resolve().parents[1] / ".github/workflows"))
+        text = (workflows / "deploy.yml").read_text(encoding="utf-8")
+        forward = text[text.index("- &reporting-step"):text.index("- name: Remove temporary recovery hashes")]
+        for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL_S3"):
+            self.assertIn(name + ": ", forward)
+        tunnel = text[text.index("- name: Reconcile the declared Cloudflare tunnels"):]
+        self.assertIn("HOMELAB_REPORT_ERRORS: 'true'", tunnel[:tunnel.index("- *reporting-login")])
+        self.assertIn("if: failure() && env.HOMELAB_ERROR_QUEUED == 'true'\n", text)
+
     @patch("enrollment.enrollment")
     def test_failure_before_deployment_credentials_only_queues_a_private_file(self, post):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, DEPLOY_TOKEN="", RUNNER_TEMP=folder,

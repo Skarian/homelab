@@ -16,7 +16,8 @@ on:
       - config/tunnels.json
       - tests/tunnels.py
       - config/validate-hosts.jq
-      - images/required.jq
+      - images/**
+      - tests/template.sh
       - backups/**
       - deploy/**
       - proxmox/api-token.sh
@@ -60,6 +61,7 @@ jobs:
           jq -se --slurpfile previous "$RUNNER_TEMP/previous.json" -f config/validate-hosts.jq --args terraform/hosts/*.tf < hosts.json
       - run: for script in deploy/*.sh platform/*.sh proxmox/api-token.sh tests/live/*.sh; do bash -n "$script" || exit 1; done
       - run: bash tests/validate-plan.sh
+      - run: bash tests/template.sh
       - run: bash tests/live/guards.sh
       - run: bash tests/preflight.sh
       - run: bash tests/production-config.sh

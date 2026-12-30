@@ -4,6 +4,7 @@ on:
   workflow_call:
     inputs:
       request: { type: string, required: true }
+      command: { type: string, default: '' }
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   workflow_dispatch:
@@ -12,6 +13,13 @@ on:
         description: Opaque single-use request ID from homelab backup restore --prepare
         required: true
         type: string
+      command:
+        description: Public ID of the homelab command that started this run
+        type: string
+        default: ''
+
+env:
+  HOMELAB_COMMAND: ${{ inputs.command }}
 
 permissions:
   contents: read

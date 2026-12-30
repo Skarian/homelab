@@ -5,6 +5,7 @@ on:
     inputs:
       revision: { type: string }
       minutes: { type: number, default: 300 }
+      command: { type: string, default: '' }
     secrets:
       STAGING_VAULT_TOKEN: { required: true }
       STAGING_DENIED_FILE: { required: true }
@@ -17,9 +18,16 @@ on:
         description: Minutes after recovery, shortened if needed for cleanup (1 to 300)
         type: number
         default: 300
+      command:
+        description: Public ID of the homelab command that started this run
+        type: string
+        default: ''
 
 # Never preempt the owner of the one staging service.
 concurrency: backup-staging
+env:
+  HOMELAB_COMMAND: ${{ inputs.command }}
+
 permissions:
   contents: read
 

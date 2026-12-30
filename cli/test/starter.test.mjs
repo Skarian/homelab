@@ -8,6 +8,7 @@ const { revision, files } = starter()
 const workflow = name => '.github/workflows/' + name + '.yml'
 const names = ['backup-test', 'capacity', 'credentials', 'deploy', 'enrollment', 'inventory', 'maintenance',
   'power', 'preflight', 'proposal', 'restore', 'staging', 'staging-cleanup']
+const dispatched = ['backup-test', 'credentials', 'deploy', 'enrollment', 'power', 'preflight', 'restore', 'staging']
 
 test('the starter contains only neutral configuration and production entry points', () => {
   assert.deepEqual(Object.keys(files).sort(), ['README.md', 'config/domain', 'config/tunnels.json',
@@ -45,6 +46,15 @@ test('caller contracts pin one commit, preserve receipts and forward only declar
     assert.deepEqual(Object.keys(job.with ?? {}), Object.keys(called.on.workflow_call.inputs ?? {}))
     for (const [input, value] of Object.entries(job.with ?? {}))
       assert.ok(value.includes('inputs.' + input), name + ' ' + input)
+    if (name === 'staging') assert.equal(job.with.minutes, "$" + "{{ fromJSON(inputs.minutes || '300') }}")
+    if (dispatched.includes(name)) {
+      assert.deepEqual(wrapper.on.workflow_dispatch.inputs.command,
+        { description: 'Public ID of the homelab command that started this run', type: 'string', default: '' })
+      assert.match(job.with.command, /^\$\{\{ inputs\.command\b/)
+      assert.equal(called.env.HOMELAB_COMMAND, '$' + '{{ inputs.command }}')
+      assert.doesNotMatch(called['run-name'] ?? '', /command/)
+    }
+    assert.ok(Object.keys(dispatch?.inputs ?? {}).length <= 10, name + ' exceeds the dispatch input limit')
     if (wrapper.on.pull_request) {
       assert.ok(['inventory', 'proposal'].includes(name))
       assert.equal(job.secrets, undefined)

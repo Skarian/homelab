@@ -202,6 +202,8 @@ def send(action, message, *, state_only=False):
         return "No private upload for this job."
     body = {"action": action, "message": clean(message), "run": env["GITHUB_RUN_ID"],
             "attempt": env["GITHUB_RUN_ATTEMPT"], "job": env["GITHUB_JOB"], "commit": env["GITHUB_SHA"]}
+    if re.fullmatch("[0-9a-f]{12}", env.get("HOMELAB_COMMAND", "")):
+        body["command"] = env["HOMELAB_COMMAND"]
     if state_only:
         return save_state(body)
     if not env.get("DEPLOY_TOKEN"):

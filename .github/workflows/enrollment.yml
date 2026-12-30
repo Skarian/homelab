@@ -5,6 +5,7 @@ on:
   workflow_call:
     inputs:
       receipt: { type: string }
+      command: { type: string, default: '' }
   pull_request:
     paths:
       - .github/workflows/enrollment.yml
@@ -25,6 +26,13 @@ on:
         description: Publish this tested generic ISO and checksum as a public GitHub release
         type: boolean
         default: false
+      command:
+        description: Public ID of the homelab command that started this run
+        type: string
+        default: ''
+
+env:
+  HOMELAB_COMMAND: ${{ inputs.command }}
 
 permissions:
   contents: read

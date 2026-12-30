@@ -16,6 +16,7 @@ from diagnostics import protect, remote, report
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "platform"
 TOKEN = r"[a-zA-Z0-9_-]{24,128}"
+READER = "homelab-agent@pve"
 
 
 def require(ok, reason):
@@ -81,9 +82,9 @@ def connections(work):
     return hosts, services
 
 
-def pve_access(host, generation, domain, vault):
+def pve_tokens(host, generation, vault, users):
     def call(action, **data):
-        return host.script("pve-access.py", node=host.name, action=action, **data)
+        return host.script("pve-access.py", node=host.name, action=action, users=users, **data)
 
     def issue(authid, reservation):
         reply = call("issue", authid=authid, reservation=reservation)
@@ -91,13 +92,26 @@ def pve_access(host, generation, domain, vault):
         return reply["value"]
 
     call("prepare")
-    manager = f"homelab-pdm@pve!g{generation}"
     tokens = {}
-    for auth in (manager, f"homelab-agent@pve!g{generation}"):
+    for auth in (f"{user}!g{generation}" for user in users):
         title = f"Proxmox {host.name} {auth}"
         _, tokens[auth] = login(vault, title, auth, lambda marker: issue(auth, marker), TOKEN)
     fingerprint = call("verify", tokens=tokens)["fingerprint"]
     require(re.fullmatch(r"(?:[0-9A-F]{2}:){31}[0-9A-F]{2}", fingerprint), "Invalid PVE fingerprint")
+    return tokens, fingerprint
+
+
+def readers(work):
+    """Give every deployed host its read-only login. Needs no platform VM."""
+    hosts, _ = connections(work)
+    for name, (host, generation) in hosts.items():
+        print(f"Verifying read-only access to {name} generation {generation}", flush=True)
+        pve_tokens(host, generation, os.environ["RECOVERY_VAULT_ID"], [READER])
+
+
+def pve_access(host, generation, domain, vault):
+    tokens, fingerprint = pve_tokens(host, generation, vault, ["homelab-pdm@pve", READER])
+    manager = f"homelab-pdm@pve!g{generation}"
     return {"address": f"{host.name}.{domain}:8006", "fingerprint": fingerprint, "authid": manager,
             "token": tokens[manager]}
 
@@ -181,6 +195,7 @@ def backups(work, machine, hosts, domain, vault, *, fingerprint=None):
         require(config["namespace"] == name and set(placement.values()) <= {9101, 9102}, "Unexpected placement")
         config["platform"] = list(placement.values())
         if not fingerprint:
+            config["first_pass"] = True
             enrollment(domain, os.environ["DEPLOY_TOKEN"], "/writer/" + name,
                        {"machine": machine_id, "generation": generation})
             secret = f"{os.environ['DEPLOY_TOKEN']}:vm-backup:{name}:{generation}"
@@ -206,7 +221,7 @@ def commission(work):
     if os.environ.get("CREDENTIAL_ROTATION"):
         placed = {role for name in hosts for role in
                   json.loads((work / "nodes" / name / "platform.json").read_text())}
-        require(placed == services.keys(), "Start the placed platform VMs before rotating their credentials")
+        require(services and placed == services.keys(), "Start the placed platform VMs before rotating their credentials")
         require(os.environ.get("LAB_PLATFORM") != "true" or "management" in services, "Missing management VM")
         if os.environ.get("LAB_VM_BACKUP") == "true":
             for host, _ in hosts.values():
@@ -244,6 +259,9 @@ def rotate_consoles(services, vault):
 if __name__ == "__main__":
     os.umask(0o077)
     try:
-        commission(Path(sys.argv[1]))
+        if sys.argv[1] == "--readers":
+            readers(Path(sys.argv[2]))
+        else:
+            commission(Path(sys.argv[1]))
     except Exception as exc:
         sys.exit(report("Commission platform", exc, "Check service reachability, pinned identities and vault access."))

@@ -44,6 +44,10 @@ It uses no lab account.
 
 ## Private HTTPS
 
+Turn on each switch below with [`homelab feature enable`](../docs/cli.md#turn-on-features).
+It checks what the feature needs, runs the full Deploy and puts the switch
+back if that Deploy fails.
+
 The optional `LAB_DASHBOARDS=true` step serves PDM at `https://home.<domain>`
 and PBS at `https://backup.<domain>`. Both use native DNS-01 certificates.
 Tailscale Serve forwards raw TCP 443 to the VM's loopback listener. Direct
@@ -89,10 +93,12 @@ renewal settings on both VMs. Check the certificate and renewal logs too.
 ## Owner sign-in
 
 Enable `LAB_SSO=true` only after private HTTPS works. Keep the owner on
-an untagged Tailscale device. Before the next deployment, run
-`homelab init --review-policy` to approve the issuer grant, MagicDNS
-and HTTPS settings. Verify the owner’s Tailscale email claim matches
-`dashboards/owner` in the lab vault. This identity receives administrator access in PDM and read-only
+an untagged Tailscale device. `homelab feature enable sso` asks you to approve
+the issuer grant, MagicDNS and HTTPS settings before it deploys. If you set
+the variable yourself, run `homelab init --review-policy` first. Verify the owner’s Tailscale email claim matches
+`dashboards/owner` in the lab vault. For a login such as `alice@github` or
+`alice@passkey`, the claim and the dashboard user end in the issuer's name,
+for example `alice@github.homelab-idp.<tailnet>.ts.net`. This identity receives administrator access in PDM and read-only
 `Audit` access in PBS. Management controls the issuer and can impersonate
 its users. Use the separate `Proxmox backup console` login (`root@pam`)
 for changes to backups, retention and permissions. Keep API tokens off
@@ -147,6 +153,10 @@ The agent uses native APIs. It never needs to invoke commissioning itself.
 | `homelab-agent@pve!gN` | Agent reads a node directly | `PVEAuditor` |
 | `homelab-pdm@pve!gN` | PDM connects to an enrolled host | `PVEAuditor`, `VM.PowerMgmt` and `Sys.PowerMgmt`, plus `VM.Console` in `homelab-console` only |
 | `Proxmox management console` | Owner recovery in the VM console or dashboard | `root@pam` with SSH password login disabled |
+
+Every Deploy also gives each host a read-only `Proxmox <host>
+homelab-agent@pve!g<generation>` login with the `PVEAuditor` role. It needs
+no management VM and no platform setting.
 
 Grant the agent access only to the reader credentials. Never share the vault
 writer, management console login, backing PDM tokens or deployment credentials.
@@ -271,9 +281,11 @@ S3 endpoint listens on loopback, uses TLS and requires authentication.
 PBS stores its bounded cache on a dedicated 64 GiB volume. This appliance
 is the exception to the single-disk workload layout.
 
-1. On an authorized first setup, enable `LAB_VM_BACKUP` and run Deploy
-   with `backup_setup=initialize` once. A regular deployment verifies the
-   existing store. It refuses a missing or unrelated directory.
+1. On an authorized first setup, run `homelab feature enable vm-backup`. It
+   sets `LAB_VM_BACKUP` and runs Deploy with `backup_setup=initialize`. That
+   mode fills an empty location and refuses one that already holds backups.
+   With a working datastore it changes nothing. A regular deployment verifies
+   the existing store. It refuses a missing or unrelated directory.
 2. Check the encrypted backup jobs on each node using the
    [timer and recovery procedure](../backups/vm/README.md). The first
    deployment registers a reporting deadline for hosts with workloads.

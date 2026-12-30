@@ -108,6 +108,16 @@ def local():
                 assert "same Homelab" in str(error)
             else:
                 raise AssertionError("An inconsistent automation pin was accepted")
+            # Every caller belongs to one pinned set. A partial upgrade stops here.
+            git("rm", "-q", ".github/workflows/power.yml")
+            commit("Lose one caller")
+            try:
+                module["check_pins"](starter["revision"])
+            except SystemExit as error:
+                assert str(error) == "Missing Homelab caller workflows: power.yml"
+            else:
+                raise AssertionError("A missing caller workflow was accepted")
+            git("reset", "-q", "--hard", head)
             reserved = Path("config/production.sh")
             reserved.write_text("collision")
             try:

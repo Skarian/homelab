@@ -176,4 +176,6 @@ if __name__ == "__main__":
         from diagnostics import describe, label
         if os.environ.get("HOMELAB_PRIVATE_CAPACITY") == "true" and sys.argv[-1] != "--check":
             sys.exit(describe(exc))  # Captured only in the private capacity object.
+        if sys.argv[-1] == "--check" and type(exc) is ValueError:
+            sys.exit(f"Invalid proposal. {exc}")  # Only fixed text from require().
         sys.exit("Invalid proposal or unavailable measurements (" + label(exc) + ")")

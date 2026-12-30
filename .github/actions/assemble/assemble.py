@@ -12,6 +12,9 @@ DIRECTORIES = ("backups", "cli", "deploy", "enroll", "images", "installer", "mai
 FILES = ("config/production.sh", "config/validate-hosts.jq", "terraform/.terraform.lock.hcl",
          "terraform/backend.tf", "terraform/main.tf", "terraform/platform.tf",
          "terraform/provider.tf", "terraform/versions.tf")
+CALLERS = {name + ".yml" for name in (
+    "backup-test", "capacity", "credentials", "deploy", "enrollment", "inventory", "maintenance",
+    "power", "preflight", "proposal", "restore", "staging", "staging-cleanup")}
 
 
 def require(ok, message):
@@ -38,7 +41,7 @@ def check_pins(revision):
         require(uses == [prefix + Path(path).name + "@" + revision],
                 "Use the same Homelab automation commit in all caller workflows")
         found.add(Path(path).name)
-    require({"inventory.yml", "credentials.yml", "deploy.yml"} <= found, "Missing Homelab caller workflows")
+    require(CALLERS <= found, "Missing Homelab caller workflows: " + ", ".join(sorted(CALLERS - found)))
 
 
 def assemble(engine, root, installer_only):

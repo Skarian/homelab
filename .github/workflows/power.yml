@@ -8,6 +8,7 @@ on:
       target: { type: string, required: true }
       action: { type: string, required: true }
       confirm: { type: string, required: true }
+      command: { type: string, default: '' }
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   workflow_dispatch:
@@ -28,6 +29,13 @@ on:
       confirm:
         description: Fresh inventory confirmation from the homelab CLI
         required: true
+      command:
+        description: Public ID of the homelab command that started this run
+        type: string
+        default: ''
+
+env:
+  HOMELAB_COMMAND: ${{ inputs.command }}
 
 permissions:
   contents: read

@@ -133,7 +133,7 @@ def start(request, issuer):
 
 
 def realm(api, role, issuer, owner, secret, previous=None):
-    require(re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", owner), "Invalid owner login")
+    require(re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|[a-zA-Z0-9_.-]+@(?:github|passkey)", owner), "Invalid owner login")
     require(re.fullmatch(r"[a-zA-Z0-9]{32}", secret), "Invalid client secret")
     path = "config/access/openid"
     spec = {"realm": REALM, "issuer-url": issuer, "username-claim": "email", "autocreate": False,
@@ -150,6 +150,9 @@ def realm(api, role, issuer, owner, secret, previous=None):
         config = api(path + "/" + REALM)
     require(all(config.get(k) == v for k, v in spec.items()) and not config.get("audiences"),
             "Unexpected Tailscale login configuration")
+    if owner.endswith(("@github", "@passkey")):
+        # tsidp adds its own hostname to these in the email claim that Proxmox matches.
+        owner += "." + issuer.removeprefix("https://")
     uid = f"{owner}@{REALM}"
     def owners():
         return [u for u in api("access/users") if u["userid"].endswith("@" + REALM)]
