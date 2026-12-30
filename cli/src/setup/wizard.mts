@@ -4,7 +4,7 @@ import { check, decode, domainPattern, executable, hex, IO, readDomain, sha256, 
 import { Environment, GitHub } from '../github.mts'
 import { rotationGroups } from '../commands.mts'
 import { requireTools, reviewReads, toolStatus } from '../doctor.mts'
-import { signIns } from '../sessions.mts'
+import { CloudflareLogin, GitHubLogin, signIns } from '../sessions.mts'
 import { badge, fields, heading, section, type Result } from '../output.mts'
 import { dedicated, Journal, metadata, op, stable, Vault } from '../vault.mts'
 import { chooseDomain, Cloudflare, slots as cfSlots } from './cloudflare.mts'
@@ -15,6 +15,10 @@ import { savedCredential } from './issuance.mts'
 import { staging } from './staging.mts'
 import { production, trial, type Schema } from './proof.mts'
 import { accounts, verifyBinding, workflow } from './rollout.mts'
+import { ownerCopy, setupCopy } from './setup-copy.mts'
+import { activate } from './activate.mts'
+import { preflight } from './preflight.mts'
+import { preflightCopy } from './preflight-copy.mts'
 
 const legacyStage = 'homelab-staging'
 const rotationId = /^[a-f0-9]{32}$/
@@ -43,10 +47,11 @@ export function options(command: string, args: Data, parts: string[]) {
     'Use routine, --all or named groups. Run homelab credentials rotate --help.')
   usage(!args.domain || domainPattern.test(args.domain), 'Check the domain name passed to --domain.')
   const retry = ['homelab', command, ...parts, ...(args.all ? ['--all'] : []), ...(args.staging ? ['--staging'] : []),
+    ...(args['review-policy'] ? ['--review-policy'] : []),
     ...(args.resume ? ['--resume', args.resume] : []),
     ...(args.domain ? ['--domain', args.domain] : []), ...(args['dry-run'] ? ['--dry-run'] : [])].join(' ')
   return { command, retry, resume: args.resume as string | undefined,
-    providers: !!args['allow-providers'], vaults: !!args['allow-vaults'],
+    providers: !!args['allow-providers'], vaults: !!args['allow-vaults'], review: !!args['review-policy'],
     rotating, groups, stage: !!args.staging || groups.some(g => ['staging', 'certificate'].includes(g)),
     requested: args.domain as string | undefined, preview: !!args['dry-run'] || command === 'credentials status' }
 }
@@ -66,12 +71,15 @@ function applyCommand(opts: Options): string {
   }
   return [
     'homelab init',
+    ...(opts.review ? ['--review-policy'] : []),
     ...(opts.stage ? ['--staging'] : []),
     ...(opts.requested ? ['--domain', opts.requested] : []),
   ].join(' ')
 }
 
 function introTitle(opts: Options): string {
+  if (opts.command === 'activate') return opts.preview ? 'First deployment preview' : 'First deployment'
+  if (opts.command === 'preflight') return opts.preview ? 'Preflight preview' : 'Homelab preflight'
   if (opts.command === 'credentials status') return 'Homelab credentials status'
   if (opts.rotating) return opts.preview ? 'Homelab credential rotation preview' : 'Homelab credential rotation'
   return opts.preview ? 'Homelab setup preview' : 'Homelab setup'
@@ -115,18 +123,46 @@ async function inspect(io: IO, opts: Options) {
   await reviewReads(io, 'providers', [
     `Inspect ${repo} (${environments}) before building a plan.`,
     '',
-    'GitHub      ownership, variables, environments and secret names',
-    'Cloudflare  active domains, token permissions and R2 buckets',
+    'GitHub      ownership, workflows, variables, environments and secret names' +
+      (opts.command === 'activate' ? ', inventory and preflight runs on main' : opts.command === 'preflight' ? ', inventory on main' : ''),
+    'Cloudflare  active domains, token permissions and R2 buckets' + (opts.command === 'preflight' ? ', trial DNS and tunnel routes' : ''),
     'Tailscale   connected tailnet name',
   ].join('\n'), opts.providers, opts.retry, 'Inspect GitHub, Cloudflare and Tailscale?', 'Find your lab domain and existing setup (read-only)')
 
+  let offeredLogin = false
+  async function cloudflareRead<T>(read: () => Promise<T>, replace: boolean) {
+    try { return await read() }
+    catch (error) {
+      if (!(error instanceof CloudflareLogin) || opts.command !== 'init' || opts.preview || !io.interactive || offeredLogin) throw error
+      offeredLogin = true
+      io.note([error.message, replace ? 'This replaces your local Cloudflare session.' :
+        'This opens your browser and saves a local Cloudflare session.'].join('\n'), 'Cloudflare sign-in')
+      await io.confirm(preflightCopy.signIn, { active: 'Yes, sign in', inactive: 'No, cancel' })
+      await io.terminal('cf', ['auth', 'login', ...(replace ? ['--force'] : [])])
+      return read()
+    }
+  }
   const pSpin = io.spin('Checking Cloudflare and GitHub...')
   let github: GitHub, env: Environment, stage: Environment | undefined
+  const disabled: string[] = []
   try {
-    await signIns.cf(io)
-    github = await new GitHub(io, repo).inspect()
+    await cloudflareRead(() => signIns.cf(io), false)
+    github = new GitHub(io, repo)
+    try { await github.inspect() }
+    catch (error) {
+      if (!(error instanceof GitHubLogin) || opts.command !== 'init' || opts.preview || !io.interactive) throw error
+      io.note(ownerCopy.githubLogin(repo), 'GitHub sign-in')
+      await io.confirm('Sign in to GitHub in your browser?', { active: 'Yes, sign in', inactive: 'No, cancel' })
+      await io.terminal('gh', ['auth', 'login', '--hostname', 'github.com', '--web', '--skip-ssh-key'])
+      await github.inspect()
+    }
     env = await new Environment(github, 'production').load()
     stage = opts.stage ? await new Environment(github, 'staging').load() : undefined
+    const setup = (opts.command === 'init' || opts.command === 'credentials status') &&
+      github.variables.LAB_ENABLED !== 'true' && env.get('LAB_ENABLED') !== 'true'
+    const workflows = ['deploy', 'credentials', ...(setup ? ['preflight', 'enrollment', 'backup-test'] : []),
+      ...(setup && stage ? ['staging', 'staging-cleanup'] : [])]
+    for (const name of workflows) if (!await github.checkWorkflow(name, setup)) disabled.push(name)
     pSpin.done(`GitHub ready (${github.repo})`)
   } catch (err) {
     pSpin.fail('Cloud account check stopped')
@@ -136,7 +172,7 @@ async function inspect(io: IO, opts: Options) {
   const cfSpin = io.spin(`Checking Cloudflare (${domain}) and Tailscale...`)
   let cf: Cloudflare, tenant: Tailnet
   try {
-    cf = await Cloudflare.inspect(domain, env)
+    cf = await cloudflareRead(() => Cloudflare.inspect(domain, env), true)
     check(!zone || zone === cf.zone, 'The Cloudflare zone changed. Run homelab credentials status again.')
     tenant = await Tailnet.inspect(io, env)
     cfSpin.done(`Cloudflare (${domain}) and Tailscale (${tenant.suffix}) ready`)
@@ -163,7 +199,8 @@ async function inspect(io: IO, opts: Options) {
     'Vault list  accessible vault names and IDs',
     `Secrets     managed lab items in ${name}${stageLabel ? ' and ' + stageLabel : ''}`,
     `Recovery    verify ${recoveryLabel} ID only`,
-    'Checks      saved Tailscale clients, recovery key and workflows',
+    'Checks      saved Tailscale clients, recovery key and workflows' +
+      (opts.command === 'activate' ? ', enrollment Worker and gate' : ''),
   ].join('\n'), opts.vaults, opts.retry + ' --allow-providers', `Inspect 1Password for ${domain}?`, `Find saved credentials for ${domain} (read-only)`)
 
   const vSpin = io.spin('Waiting for 1Password unlock...')
@@ -237,8 +274,8 @@ async function inspect(io: IO, opts: Options) {
   }
   const groups = opts.resume && !journal.state.rotation ? new Set<string>() : selectGroups(opts, active, journal.state.rotation)
   const fleet = [...groups].some(g => !['staging', 'certificate'].includes(g))
-  return { io, github, env, stage, previous, sync, domain, cf, tenant, vault, recovery, test, vaults,
-    journal, identity, active, protectBackup, targets, groups, fleet }
+  return { io, github, env, stage, previous, sync, domain, cf, tenant, vault, recovery, test, vaults, disabled,
+    journal, identity, active, protectBackup, targets, groups, fleet, review: opts.review }
 }
 
 type Setup = Awaited<ReturnType<typeof inspect>>
@@ -292,6 +329,11 @@ function formatMissingByItem(absent: string[]): string[] {
 function plan(lab: Setup, available: typeof executable) {
   const { github, env, domain, cf, active, vault, journal, targets, groups, tenant } = lab
   const gaps: string[] = [], displayGaps: string[] = [], warnings: string[] = []
+  if (lab.disabled.length) {
+    const change = 'Enable ' + lab.disabled.map(name => name + '.yml').join(', ') + ' for setup and future matching GitHub events'
+    gaps.push(change)
+    displayGaps.push(change)
+  }
   const needed: string[] = [], prepare: string[] = []
   const newClients: string[] = []
   for (const { vault, title, label } of driveConnections(lab.vault, lab.test)) {
@@ -321,15 +363,22 @@ function plan(lab: Setup, available: typeof executable) {
     displayGaps.push(line)
   }
   const needsKey = !vault.get('recovery', 'public-key')
-  if (needsKey)
-    prepare.push('A recovery SSH public key (.pub) whose private key stays on your device')
+  if (needsKey) prepare.push(setupCopy.ssh)
+  if (!env.get('ACME_TERMS')) prepare.push(setupCopy.agreement)
   if (!vault.get('github', 'actions-token') || groups.has('github'))
-    prepare.push('A browser window to create a fine-grained GitHub token for this repository')
+    prepare.push(setupCopy.github)
+  if (groups.has('tailscale') || (!groups.size && (lab.review || tenant.needsKey(journal, env, lab.stage)))) {
+    prepare.push(setupCopy.tailscale)
+    const action = 'Check Tailscale tags, network and root SSH access' +
+      (tenant.sso ? ', MagicDNS and HTTPS for sign-in' : '') + (lab.stage ? ' and staging permissions' : '')
+    if (!groups.size) {
+      displayGaps.push(action + '. Review the exact changes before setup saves them.')
+      gaps.push(action)
+    }
+  }
   if (newClients.length) {
     const purposes = new Intl.ListFormat('en').format(newClients)
-    prepare.push(`Your personal Google account for ${purposes}. Your browser will open for ` +
-      (newClients.length === 1 ? 'one new connection.' : `${newClients.length} separate connections.`) +
-      ' Google creates a private app for each so test cleanup stays separate from backups.')
+    prepare.push(setupCopy.google(purposes, newClients.length))
   }
   if (needed.includes('openssl')) prepare.push(toolStatus('lego', available) === 'found' ?
     'Automatic staging HTTPS via lego, or a matching PEM certificate chain and key' :
@@ -380,6 +429,7 @@ function plan(lab: Setup, available: typeof executable) {
       const line = 'Replace the production 1Password service account to include the recovery vault'
       gaps.push(line)
       displayGaps.push(line)
+      prepare.push(setupCopy.oldAccount)
     }
     if (journal.state['account-' + target.name]?.pending) {
       const line = 'Finish the pending ' + target.name + ' service account handoff'
@@ -406,7 +456,7 @@ function plan(lab: Setup, available: typeof executable) {
         (needsKey ? ' Lets you pick a local SSH public key.' : ''),
     ]),
     ...(!groups.size || groups.has('drive') ? ['Verify Google Drive accounts and available storage.' +
-      (newClients.length ? ' Open Google Personal mode and import each new client you choose.' :
+      (newClients.length ? ' Open Google Personal mode and import each new client from Downloads or a file you choose.' :
         groups.has('drive') ? ' Sign in again with the original Google accounts.' : '') +
       (lab.stage ? ' Check staging isolation with a private Drive marker.' : '')] : []),
     ...(lab.stage && (!groups.size || groups.has('staging') || groups.has('certificate')) ?
@@ -446,7 +496,7 @@ function plan(lab: Setup, available: typeof executable) {
     parts.push(badge('Required entries are already in place.', 'good').text)
   }
   if (warnings.length) parts.push(section('Permissions and notes', warnings.map(w => '  ! ' + w)))
-  if (prepare.length) parts.push(section('Have ready', prepare.map(e => '  • ' + e)))
+  if (prepare.length) parts.push(section(ownerCopy.userSteps, prepare.map(e => '  • ' + e)))
   return { data, text: parts.join('\n\n') }
 }
 
@@ -527,10 +577,8 @@ async function validate(lab: Setup, gaps: string[]) {
   if (groups.size || active) check(await cf.published() === active,
     'Production status and the published enrollment Worker disagree. Reconcile them before rotating.')
   if (active && fleet && !journal.state.rotation) await checkEnrollment(lab)
-  await io.stage('Checking saved Tailscale clients and GitHub workflows...', async () => {
+  await io.stage('Checking saved Tailscale clients...', async () => {
     for (const [client, secret] of clients) await verifyClient(io, client, secret)
-    await github.checkWorkflow('deploy')
-    await github.checkWorkflow('credentials')
   })
 }
 
@@ -548,6 +596,7 @@ async function reconcile(lab: Setup) {
     if (sync) await checkCheckout(io, previous)
     io.cancelHint = afterWritesHint
     await io.stage('Saving base settings in 1Password and GitHub...', async () => {
+      if (lab.disabled.length) await github.enableWorkflows(lab.disabled)
       await github.pinDomain(domain)
       if (sync) await saveDomain(io, previous, domain)
       for (const v of vaults) await v.create()
@@ -566,7 +615,7 @@ async function reconcile(lab: Setup) {
     catch (err) { spin.fail('Cloudflare setup stopped'); throw err }
   }
   if (init || groups.has('tailscale')) {
-    await tenant.apply(journal, env, stage, !init)
+    await tenant.apply(journal, env, stage, !init, lab.review)
     io.success('Tailscale trust and join-key clients ready')
   }
   if (init || groups.has('drive')) {
@@ -636,6 +685,17 @@ export async function credentials(io: IO, opts: Options, available = executable)
       text: 'This rotation already finished. No changes were made.' }
   const result = plan(lab, available)
   await validate(lab, result.data.gaps)
+  if (opts.command === 'activate') {
+    check(!result.data.gaps.length, ['Finish homelab init before activation.', ...result.data.gaps].join('\n'))
+    return activate(lab.journal, lab.env, lab.domain, lab.cf, opts.preview)
+  }
+  if (opts.command === 'preflight') {
+    check(!lab.active && lab.env.get('LAB_ENABLED') !== 'true', 'Preflight is for a new lab. Live deployments are already enabled.')
+    check(!lab.journal.state.rotation, 'Finish the credential rotation before running preflight.')
+    check(!result.data.gaps.length && !lab.tenant.needsKey(lab.journal, lab.env),
+      ['Finish homelab init before starting preflight.', ...result.data.gaps].join('\n'))
+    return preflight(lab.journal, lab.env, lab.domain, opts.preview)
+  }
   if (opts.preview) {
     const nextCmd = result.data.resume ?? applyCommand(opts)
     const suffix = opts.rotating
@@ -662,11 +722,12 @@ export async function credentials(io: IO, opts: Options, available = executable)
   let finished = false
   try {
     await reconcile(lab)
+    await lab.tenant.cleanupKey()
     finished = true
   } finally {
     io.cancelHint = undefined
     if (lab.tenant.token && (!finished || lab.groups.size > 0))
-      io.warn('Revoke your temporary Tailscale API key at https://login.tailscale.com/admin/settings/keys')
+      io.warn(setupCopy.revoke)
   }
   if (lab.groups.size) {
     return {
@@ -676,15 +737,12 @@ export async function credentials(io: IO, opts: Options, available = executable)
     }
   }
   const steps = [
-    ...(lab.tenant.token ? ['Revoke your temporary Tailscale API key at https://login.tailscale.com/admin/settings/keys'] : []),
-    ...(lab.sync ? ['Commit config/domain to your fork when ready'] : []),
-    ...(!lab.active ? [
-      `Confirm you can open the installer login on your phone and ${lab.recovery.name} from a second device, and verify your local recovery private key matches the vault public key`,
-      'After those recovery checks pass, follow docs/first-host.md for Enrollment preflight and rehearsals before enabling LAB_ENABLED or preparing a USB',
-    ] : []),
+    ...(lab.tenant.token ? [setupCopy.revoke] : []),
+    ...(lab.sync ? [preflightCopy.domain] : []),
+    ...(!lab.active ? ['For an empty inventory, run homelab host add NAME and review the pull request before merging.', preflightCopy.next] : []),
   ]
   const summary = [
-    heading('Setup complete for ' + lab.domain, lab.active ? 'Deployments enabled' : 'Deployments remain off until you enable LAB_ENABLED'),
+    heading('Setup complete for ' + lab.domain, lab.active ? 'Deployments enabled' : 'Deployments stay off until you approve homelab activate.'),
     ...(steps.length ? [section('Next steps', steps.map((s, i) => `  ${i + 1}. ${s}`))] : []),
   ].join('\n\n')
   return { data: { repo: lab.github.repo, domain: lab.domain, rotated: result.data.rotate, verified: true }, text: summary }

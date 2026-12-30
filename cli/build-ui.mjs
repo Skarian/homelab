@@ -5,6 +5,9 @@ import { build } from 'esbuild'
 const result = await build({
   entryPoints: ['src/vendor/ui.mts'],
   bundle: true,
+  // The UMD entry loads relative files through a dynamic require. Use the
+  // ESM entry so every parser module is included in the standalone package.
+  alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
   platform: 'node',
   format: 'esm',
   target: 'node22',

@@ -66,14 +66,13 @@ test('one Personal project for each missing purpose, one confirmation per Google
     if (url.startsWith('https://console.cloud.google.com/')) pages.push(url)
     guide(url, ...args)
   }
-  const choose = p.choose.bind(p)
-  p.choose = async (question, choices) => {
-    if (!question.includes('import the Google client')) return choose(question, choices)
+  p.waitForDownload = async (message, ready) => {
     assert.equal(pages.at(-1), personal)
     await wait(25)
     const id = [111, 222, 333][files.length]
     files.push(fresh(id, id, files.length === 1 ? ' (1)' : ''))
-    return 'download'
+    assert.equal(ready(), false)
+    assert.equal(ready(), true)
   }
   const file = p.file.bind(p)
   p.file = message => {
@@ -114,15 +113,14 @@ test('old, ambiguous and inaccessible downloads fall back to the file the owner 
     if (mode === 'old') fresh(888)
     if (mode === 'unavailable') rmSync(join(p.home, 'Downloads'), { recursive: true })
     await wait(25)
-    const choose = p.choose.bind(p)
-    p.choose = async (question, choices) => {
-      if (!question.includes('import the Google client')) return choose(question, choices)
+    p.waitForDownload = async (message, ready) => {
       if (mode === 'ambiguous' || mode === 'manual') {
         await wait(25)
         fresh(888)
         if (mode === 'ambiguous') fresh(999)
       }
-      return mode === 'manual' ? 'path' : 'download'
+      if (mode === 'manual') return
+      assert.equal(ready(), mode === 'ambiguous')
     }
     p.decline = accountPrompt
     await assert.rejects(p.execute(), { exit: 130 })
@@ -130,7 +128,7 @@ test('old, ambiguous and inaccessible downloads fall back to the file the owner 
     assert.equal(grant(p, 'vm-backup'), '')
     assert.equal(grant(p, 'backup'), '')
     assert.equal(consents(p), 1)
-    assert.equal(p.output.some(line => line.includes('identify a single new')), mode !== 'manual')
+    assert.equal(p.output.some(line => line.includes('identify a single new')), ['ambiguous','unavailable'].includes(mode))
   }
 })
 
@@ -138,12 +136,11 @@ test('an unexpected client inside a Google download or a download inside Git can
   for (const inside of [true, false]) {
     const p = new Providers(t)
     const fresh = downloads(t, p, inside)
-    const choose = p.choose.bind(p)
-    p.choose = async (question, choices) => {
-      if (!question.includes('import the Google client')) return choose(question, choices)
+    p.waitForDownload = async (message, ready) => {
       await wait(25)
       fresh(111, 222)
-      return 'download'
+      assert.equal(ready(), false)
+      assert.equal(ready(), true)
     }
     await assert.rejects(p.execute(), inside ? /outside your Git/ : /match its filename/)
     assert.equal(consents(p), 0)
@@ -262,7 +259,7 @@ test('a rejected legacy login can be reconnected during init without creating a 
   assert.notEqual(current.refresh, parseDrive(old).refresh)
   assert.equal(grant(p, 'vm-backup'), vm)
   assert.equal(readField(p.item(0, 'backup'), 'homelab-account'), 'same-google-owner')
-  assert.equal(count(p, 'import the Google client'), 1)
+  assert.equal(p.output.filter(line => line.includes(personal)).length, 1)
   assert.equal(count(p, 'temporary Tailscale API key'), 1)
   await p.proof()
   const before = p.snapshot()

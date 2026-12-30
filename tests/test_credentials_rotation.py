@@ -131,6 +131,39 @@ class Pending(unittest.TestCase):
             recovery.login(VAULT, TITLE + "missing")
         self.assertEqual(len(self.op.items[VAULT]), 1)
 
+    @patch.object(Path, "read_text", return_value='{"first":{"generation":1}}')
+    def test_first_install_needs_an_unfinished_approval_for_exactly_this_host_and_revision(self, inventory):
+        revision = "d" * 40
+        env = {"VAULT": LAB, "FIRST_DEPLOYMENT": revision, "GITHUB_SHA": revision, "FIRST_ATTEMPT": "2"*24,
+               "RECOVERY_VAULT_ID": VAULT, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_ACTOR": "owner", "GITHUB_REPOSITORY_OWNER": "owner", "GITHUB_RUN_ATTEMPT": "1",
+               "DOMAIN": "lab.test", "GITHUB_REPOSITORY": "owner/lab", "BACKUP_SETUP": "verify"}
+        with self.assertRaises(ValueError):
+            rotation.authorize(env)
+        state = {"target": {"repo": "owner/lab", "domain": "lab.test"}, "binding": {"lab": LAB, "recovery": VAULT},
+                 "checks": {"production": {"passed": True}}, "preflight": {"binding": "approved"},
+                 "activation": {"attempt": "2"*24, "revision": revision, "binding": "approved", "host": "first"}}
+        item = self.op("item", "create", "-", "--vault", LAB, data={"category": "LOGIN", "title": "homelab-setup",
+                       "fields": [{"label": "receipts", "type": "CONCEALED", "value": json.dumps(state)}]})
+        self.assertEqual(rotation.authorize(env), {})
+        for change in ({"GITHUB_ACTOR": "other"}, {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_REF": "refs/heads/test"},
+                       {"GITHUB_EVENT_NAME": "push"}, {"GITHUB_SHA": "e"*40}, {"LIVE_TEST": "1"}, {"TRIAL": "x"},
+                       {"BACKUP_SETUP": "initialize"}, {"FIRST_ATTEMPT": "3"*24}, {"REQUEST": "4"*32},
+                       {"RECEIPT": "5"*24}, {"DOMAIN": "other.lab"}, {"RECOVERY_VAULT_ID": LAB}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                rotation.authorize({**env, **change})
+        for body in ['{}', '{"other":{"generation":1}}', '{"first":{"generation":2}}',
+                     '{"first":{"generation":1},"second":{"generation":1}}']:
+            inventory.return_value = body
+            with self.assertRaises(ValueError):
+                rotation.authorize(env)
+        inventory.return_value = '{"first":{"generation":1}}'
+        state["activation"]["completed"] = True
+        item["fields"][0]["value"] = json.dumps(state)
+        self.op("item", "edit", item["id"], "--vault", LAB, data=item)
+        with self.assertRaises(ValueError):
+            rotation.authorize(env)
+
     def test_owner_main_receipt_and_terminal_state_are_all_required(self):
         env = {"VAULT": LAB, "REQUEST": REQUEST, "RECEIPT": "2"*24, "RECOVERY_VAULT_ID": VAULT, "GITHUB_RUN_ID": "123",
                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",

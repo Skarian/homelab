@@ -1,9 +1,11 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { ownerCopy } from './setup-copy.mts'
+import { preflightCopy } from './preflight-copy.mts'
 import { join } from 'node:path'
-import { check, IO, localFile, type Data } from '../io.mts'
+import { check, IO, localFile, outsideCheckout, type Data } from '../io.mts'
 import { Environment, GitHub } from '../github.mts'
 import { Journal, password, Vault } from '../vault.mts'
-import { Tailnet } from './tailnet.mts'
+import type { Tailnet } from './tailnet.mts'
 import { randomInt } from 'node:crypto'
 
 export const email = /^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/
@@ -20,25 +22,88 @@ export async function verifyKey(io: IO, key: string) {
   io.log('LAN recovery fingerprint ' + fingerprint.split(' ')[1])
 }
 
+function publicFiles(io: IO) {
+  const ssh = join(io.home, '.ssh')
+  if (!existsSync(ssh)) return []
+  return readdirSync(ssh, { withFileTypes: true }).flatMap(entry => {
+    if (entry.isFile() && entry.name.endsWith('.pub')) return [entry.name]
+    if (entry.isDirectory() && /^homelab-recovery-[\w-]+$/.test(entry.name) &&
+      existsSync(join(ssh, entry.name, 'id_ed25519.pub'))) return [join(entry.name, 'id_ed25519.pub')]
+    return []
+  }).sort()
+}
+
+export async function checkPrivateKey(io: IO, path: string, publicKey: string) {
+  const privatePath = localFile(path)
+  outsideCheckout(io.cwd, privatePath)
+  const derived = await io.openSSH(['-y', '-f', privatePath])
+  check(derived.split(/\s+/).slice(0, 2).join(' ') === publicKey.split(/\s+/).slice(0, 2).join(' '),
+    'This private key does not match the LAN recovery key saved in 1Password. Choose its original private key.')
+}
+
+export async function verifyLocalRecovery(io: IO, saved: string) {
+  io.note(preflightCopy.recoveryKey, 'Check LAN recovery')
+  const candidates = publicFiles(io).map(name => join(io.home, '.ssh', name.slice(0, -4)))
+    .filter(path => existsSync(path) && lstatSync(path).isFile())
+  const selected = candidates.length ? await io.choose('Recovery key', [
+    ...candidates.map(path => ({ value: path, label: path })),
+    { value: '__other__', label: 'Enter a different path' },
+  ]) : '__other__'
+  const path = selected === '__other__' ? await io.file('Path to the recovery private key', undefined, true) : selected
+  await checkPrivateKey(io, path, saved)
+  io.success('Your local recovery key matches the public key in 1Password')
+}
+
+async function generateKey(io: IO) {
+  const ssh = join(io.home, '.ssh')
+  outsideCheckout(io.cwd, join(realpathSync(io.home), '.ssh'))
+  mkdirSync(ssh, { mode: 0o700, recursive: true })
+  check(lstatSync(ssh).isDirectory(), 'Choose a regular .ssh directory for the new recovery key.')
+  outsideCheckout(io.cwd, realpathSync(ssh))
+  const path = join(mkdtempSync(join(ssh, 'homelab-recovery-')), 'id_ed25519')
+  io.note(ownerCopy.keyLocation(path), 'LAN recovery key')
+  await io.openSSH(['-t', 'ed25519', '-a', '64', '-f', path, '-C', 'homelab-recovery'])
+  io.cancelHint = 'Your key is saved at ' + path + '. Run setup again and select its .pub file to continue.'
+  // An empty passphrase is possible even in interactive OpenSSH. Keep the
+  // new pair and let its owner protect it in place before enrolling it.
+  while (await io.unlocksWithoutPassphrase(path)) {
+    io.warn('Choose a nonempty passphrase to protect your new recovery key.')
+    await io.openSSH(['-p', '-a', '64', '-f', path])
+  }
+  return path
+}
+
 async function publicKey(io: IO) {
   const ssh = join(io.home, '.ssh')
-  const choices = existsSync(ssh) ? readdirSync(ssh).filter(p => p.endsWith('.pub')).sort() : []
-  let path = ''
-  if (choices.length) {
-    const selected = await io.choose(
-      'Choose a public SSH key for emergency LAN root access (keep the private key on your computer)',
-      [
-        ...choices.map(name => ({ value: join(ssh, name), label: name, hint: '~/.ssh/' + name })),
-        { value: '__other__', label: 'Enter another .pub file path' },
-      ],
-    )
-    path = selected === '__other__' ? await io.file('Path to the recovery public key (.pub)', /.+\.pub$/) : selected
-  } else {
-    io.step('Choose a public SSH key for emergency LAN root access (keep the private key on your computer).')
-    path = await io.file('Path to the recovery public key (.pub)', /.+\.pub$/)
-  }
+  const choices = publicFiles(io)
+  const selected = await io.choose(
+    'Choose a public SSH key for emergency LAN root access (keep the private key on your computer)',
+    [
+      ...choices.map(name => ({ value: join(ssh, name), label: name, hint: '~/.ssh/' + name })),
+      { value: '__generate__', label: ownerCopy.generateKey },
+      { value: '__other__', label: 'Enter another .pub file path' },
+    ],
+  )
+  const created = selected === '__generate__' ? await generateKey(io) : undefined
+  const path = created ? created + '.pub' :
+    selected === '__other__' ? await io.file('Path to the recovery public key (.pub)', /.+\.pub$/) : selected
   const key = readFileSync(localFile(path, 16384), 'utf8').trim()
   await verifyKey(io, key)
+  const resumed = choices.some(name => /^homelab-recovery-[\w-]+[\\/]id_ed25519\.pub$/.test(name) && join(ssh, name) === path)
+  if (created || resumed) {
+    const privatePath = localFile(created ?? path.slice(0, -4))
+    outsideCheckout(io.cwd, privatePath)
+    if (resumed && await io.unlocksWithoutPassphrase(privatePath)) {
+      await checkPrivateKey(io, privatePath, key)
+      io.note(privatePath, 'This recovery key has no passphrase')
+      await io.confirm('Use OpenSSH to protect this key with a passphrase before continuing?', {
+        active: 'Yes, protect it', inactive: 'No, cancel',
+      })
+      await io.openSSH(['-p', '-a', '64', '-f', privatePath])
+      check(!await io.unlocksWithoutPassphrase(privatePath), 'The key still needs a passphrase. Run setup again to protect it.')
+    }
+    await checkPrivateKey(io, privatePath, key)
+  }
   return key
 }
 
@@ -53,20 +118,24 @@ export async function agreement(io: IO) {
 // or changing GitHub. Write only after those destinations have been verified.
 export async function collectOwner(vault: Vault, tenant: Tailnet, env: Environment) {
   const io = vault.io
-  let login = vault.get('dashboards', 'owner')
-  if (!login) {
-    login = email.test(tenant.login)
-      ? tenant.login
-      : await io.ask('Tailscale owner email', { placeholder: 'you@example.com' })
-    check(email.test(login), 'Enter a valid email address for the Tailscale owner.')
-    await io.confirm(`Use ${login} for management admin and backup access when SSO is enabled?`, {
-      active: 'Yes, use this email', inactive: 'No, cancel',
-    })
+  const saved = vault.get('dashboards', 'owner')
+  const defaultOwner = saved || (email.test(tenant.login) ? tenant.login : '')
+  const bothNew = !vault.get('dashboards', 'email') && !vault.get('monitoring', 'email')
+  let useDefault = false
+  if (defaultOwner && bothNew) {
+    io.step(preflightCopy.contactsNote)
+    useDefault = await io.choose(ownerCopy.contacts(defaultOwner), [
+      { value: 'same', label: ownerCopy.sameEmail }, { value: 'edit', label: ownerCopy.editEmails },
+    ]) === 'same'
   }
-  check(email.test(login), 'Check the dashboard owner email in 1Password.')
+  const login = saved || (useDefault ? defaultOwner : await io.ask('Tailscale owner email', {
+    placeholder: defaultOwner || 'you@example.com', defaultValue: defaultOwner || undefined,
+  }))
+  check(email.test(login), 'Enter a valid email address for the Tailscale owner.')
   async function address(title: string, label: string) {
-    const saved = vault.get(title, 'email')
-    if (saved) return saved
+    const existing = vault.get(title, 'email')
+    if (existing) return existing
+    if (useDefault) return login
     const contact = (await io.ask(`Email for ${label}`, { placeholder: login, defaultValue: login })) || login
     check(email.test(contact), 'Enter a valid email address.')
     return contact

@@ -53,7 +53,16 @@ Choose the next command based on what you want to review.
 | `homelab doctor --providers` | Check provider access. 1Password may ask you to authorize this terminal to read your own profile. No vault listing or item access. |
 | `homelab init` | Review provider settings, then lab vault reads, then the proposed changes, all in one session. |
 | `homelab init --dry-run` or `homelab credentials status` | The same two read steps. Stop before applying the plan. |
+| `homelab init --review-policy` | Recheck the saved Tailscale setup with a fresh temporary key, even when no credentials are missing. Review the proposed rules before applying them. |
+| `homelab host add node01` | Propose one new host in a public GitHub PR based on `main`. Review and merge separately. |
+| `homelab preflight` | Verify the local recovery key and run the credential, recovery, USB, live provider and backup checks. The live tests use real provider quotas. |
+| `homelab activate` | Publish the first enrollment service from the tested commit, verify the closed gate and turn on future deployments. |
 | `homelab credentials rotate --dry-run` | Review the read steps and the selected rotation plan. |
+
+Use `--dry-run` with `host add`, `preflight` or `activate` to stop after the
+read checks and preview. `host add` only needs GitHub. The two later steps
+read the lab vault and require completed setup. None of these commands
+opens enrollment or writes a USB.
 
 If an agent is helping, have it explain the intended batch and its effects
 first. The agent runs the approved commands. You handle the browser consent
@@ -271,8 +280,8 @@ your shell profile after completion has been enabled.
 ## Development and releases
 
 From `cli/`, run `npm ci --ignore-scripts` and `npm run check` to compile
-TypeScript, bundle the terminal UI libraries (`@clack/prompts`, `picocolors`,
-`cli-table3`) into `dist/vendor/ui.mjs` and run the account-free tests.
+TypeScript, bundle the UI and policy libraries (`@clack/prompts`, `picocolors`,
+`cli-table3` and `jsonc-parser`) into `dist/vendor/ui.mjs` and run the account-free tests.
 Use `node dist/main.mjs --help` or `npm run bundle`.
 See [offline onboarding tests](../cli/test/README.md) for the release
 rehearsal, provider schema updates and the limits of simulated accounts.

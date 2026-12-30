@@ -34,6 +34,10 @@ export class Providers extends IO {
   records = []
   buckets = []
   services = []
+  policy = '{\n  // Keep this private note\n  "grants": [],\n}'
+  etag = '"v1"'
+  features = { httpsEnabled: false, aclsExternallyManagedOn: false }
+  preferences = { magicDNS: false }
   jobs = []
   output = []
   secrets = {}
@@ -70,6 +74,7 @@ export class Providers extends IO {
     const hidden = typeof hiddenOrOpts === 'boolean' ? hiddenOrOpts : !!hiddenOrOpts?.hidden
     this.prompts.push(text)
     if (text.startsWith('Email for')) return ''
+    if (text.startsWith('Staging tester')) return hiddenOrOpts.defaultValue
     if (text.startsWith('Paste the new')) { assert.equal(hidden, true); return 'github_pat_' + hex(24) }
     if (text.includes('Tailscale API key')) { assert.equal(hidden, true); return 'tskey-api-' + hex(24) }
     if (text.startsWith('Type retired')) return 'retired'
@@ -90,6 +95,7 @@ export class Providers extends IO {
     if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + message, 'input_required', 3)
     this.prompts.push(message)
     if (this.decline && message.includes(this.decline) && message.startsWith('Use this Google account')) return 'stop'
+    if (this.decline && message.includes(this.decline)) throw new Stop('Cancelled.', 'cancelled', 130)
     if (message.includes('Cloudflare domain')) {
       const idx = this.choice ? Number(this.choice) - 1 : 0
       return choices[idx]?.value ?? this.choice
@@ -257,6 +263,14 @@ export class Providers extends IO {
       return listing('variables', Object.entries(this.repoVars).map(([name, value]) => ({ name, value })))
     }
     if (path === 'actions/variables/LAB_DOMAIN') return { value: this.repoVars.LAB_DOMAIN }
+    if (path === 'actions/variables/LAB_ENABLED') {
+      if (method === 'PATCH') {
+        assert.equal(this.repoVars.LAB_ENABLED, 'false')
+        assert.deepEqual(data, { name: 'LAB_ENABLED', value: 'true' })
+        this.repoVars.LAB_ENABLED = data.value
+      }
+      return { value: this.repoVars.LAB_ENABLED }
+    }
     if (path === 'actions/secrets') return listing('secrets', this.shared || [])
     const [, name, type, key] = path.split('/')
     if (!type) {
@@ -293,7 +307,7 @@ export class Providers extends IO {
     }
     if (kind === 'dns') {
       if (action === 'create') { this.writes.push('dns'); this.records.push(JSON.parse(args.at(-1))) }
-      return this.records
+      return args.includes('--name-exact') ? this.records.filter(r => r.name === flag(args, '--name-exact')) : this.records
     }
     assert.equal(env.CLOUDFLARE_ACCOUNT_ID, account)
     if (kind === 'workers') return this.worker ? [{ script_name: 'homelab-enroll' }] : []
@@ -336,8 +350,16 @@ export class Providers extends IO {
       return { workflow_run_id: this.addJob('deploy.yml', 'Enrollment dispatch check', data.inputs, true) }
     }
     if (host === 'acme-v02.api.letsencrypt.org') return { meta: { termsOfService: 'https://letsencrypt.org/documents/test.pdf' } }
-    if (host === 'api.cloudflare.com') { assert.ok(bearer.startsWith(secret)); return { success: true } }
+    if (host === 'api.cloudflare.com') {
+      assert.ok(bearer.startsWith(secret))
+      return { success: true, ...(path.endsWith('/configurations') && { result: this.trialConfig }) }
+    }
     if (host === 'enroll.' + this.repoVars.LAB_DOMAIN) {
+      if (this.gate) {
+        if (path === '/status') return this.gate
+        assert.equal(path, '/hosts')
+        return { hosts: this.registered ?? {}, open: this.gate.open, worker_commit: this.publishedSha }
+      }
       assert.equal(path, '/hosts')
       return { hosts: this.fleet }
     }
@@ -345,15 +367,27 @@ export class Providers extends IO {
       if (path.endsWith('/oauth/token')) return { access_token: secret }
       assert.match(bearer, /^tskey-api-/)
       if (path.endsWith('device/node')) return { nodeId: 'node', name: 'desktop.lab.ts.net' }
+      if (path.endsWith('/acl/validate')) {
+        this.validated = data
+        return { status: 200, text: '{}' }
+      }
       if (path === '/api/v2/tailnet/-/acl') {
-        assert.equal(method, 'GET')
-        assert.equal(opts.headers.Accept, 'application/json')
-        return { tagOwners: {
-          'tag:ci': [], 'tag:homelab': ['tag:homelab'], 'tag:homelab-test': ['tag:homelab-test'],
-          'tag:homelab-issuer': [], 'tag:backup-staging': [],
-          'tag:homelab-pdm': ['tag:homelab-issuer'], 'tag:homelab-pbs': ['tag:homelab-issuer'],
-          'tag:homelab-idp': ['tag:homelab-issuer'],
-        } }
+        if (method === 'POST') {
+          assert.equal(data, this.validated)
+          if (opts.headers['If-Match'] !== this.etag) return { status: 412, text: '{"message":"Policy changed"}' }
+          this.writes.push('policy')
+          this.policy = data
+          this.etag = '"changed-' + this.writes.length + '"'
+        }
+        return { status: 200, etag: this.etag, text: this.policy }
+      }
+      if (path.endsWith('/settings') || path.endsWith('/dns/preferences')) {
+        const target = path.endsWith('/settings') ? this.features : this.preferences
+        if (method !== 'GET') {
+          this.writes.push(path.split('/').at(-1))
+          Object.assign(target, data)
+        }
+        return { ...target }
       }
       if (path === '/api/v2/tailnet/-/services') {
         assert.equal(method, 'GET')
@@ -434,7 +468,8 @@ export class Providers extends IO {
   state() { return JSON.parse(readField(this.item(0, 'homelab-setup'), 'receipts')) }
   snapshot() {
     return structuredClone([this.writes, this.repoVars, this.envs, this.vaults, this.items, this.jobs, this.access,
-      this.buckets, this.keys, this.tokens, this.services, this.records, readFileSync(this.path, 'utf8')])
+      this.buckets, this.keys, this.tokens, this.services, this.records, readFileSync(this.path, 'utf8'),
+      this.policy, this.features, this.preferences])
   }
   active() { this.repoVars.LAB_ENABLED = 'true'; this.worker = true }
   execute(command = 'init', args = {}, groups = []) {
@@ -457,4 +492,50 @@ export function pair(dir, host, aliases = []) {
   execFileSync(executable('openssl')[0], ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-config', config,
     '-keyout', key, '-out', chain], { cwd: dir, env: childEnv('openssl'), stdio: 'pipe' })
   return { key, chain }
+}
+
+// Synthetic GitHub results shared with the network-isolated installed CLI test.
+const labels = {
+  'credentials.yml': ['Credential check', 'verify'],
+  'preflight.yml': ['Enrollment preflight', 'verify', 'recovery'],
+  'enrollment.yml': ['Enrollment ISO', 'worker', 'distribution', 'iso'],
+  'deploy.yml': ['Live trial', 'deploy (deploy)', 'public-tunnel', 'cleanup'],
+  'backup-test.yml': ['Backup rehearsal', 'local', 'drive'],
+}
+
+export function withPreflight(p) {
+  p.sha = '1'.repeat(40)
+  const original = p.github.bind(p)
+  p.github = function (path, method, data) {
+    if (path === 'commits/main') return { sha: p.sha }
+    if (path.endsWith('/dispatches')) {
+      const name = path.split('/')[2]
+      assert.notEqual(name, 'enrollment.yml', 'only the saved token dispatches the child')
+      const { receipt } = data.inputs
+      const first = data.inputs.activate_revision
+      if (first) {
+        assert.equal(name, 'deploy.yml')
+        assert.equal(first, p.sha)
+        assert.notEqual(p.repoVars.LAB_ENABLED, 'true')
+        p.worker = true
+        p.publishedSha = p.sha
+        p.gate = { domain, open: false, locked: false, hosts: [{ name: 'first', generation: 1, state: 'pending', recorded: null }] }
+      }
+      const id = p.addJob(name, first ? 'First deployment ' + data.inputs.reason : labels[name][0] + ' ' + receipt, data.inputs)
+      p.jobs[id - 1].head_sha = p.sha
+      if (name === 'preflight.yml') {
+        p.addJob('enrollment.yml', 'Enrollment ISO ' + receipt, { receipt })
+        p.jobs.at(-1).head_sha = p.sha
+      }
+      if (name === p.lostReply) throw Error('lost response')
+      return { workflow_run_id: id }
+    }
+    if (path.endsWith('/jobs')) {
+      const run = p.jobs[Number(path.split('/')[2]) - 1]
+      const names = run.inputs?.activate_revision ? ['deploy (deploy)'] : labels[run.path.split('/').at(-1)].slice(1)
+      const jobs = names.map(name => ({ name, conclusion: p.skip === name ? 'skipped' : 'success' }))
+      return { jobs, total_count: jobs.length }
+    }
+    return original(path, method, data)
+  }
 }

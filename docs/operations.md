@@ -42,53 +42,40 @@ The [workflow](../.github/workflows/deploy.yml) resolves these references and
 publishes Worker secrets through Wrangler. GitHub's vault token stays in the
 1Password steps. Public PR checks use disposable credentials.
 
-Merge these into the existing tailnet policy instead of replacing it. Without the
-optional dashboard grants below, enrolled hosts have no outbound grants. If the
-policy still has the default allow-all rule, it must be narrowed first.
-One enrollment client holds both host tags. It requests one per machine, so
+### Tailscale access
+
+`homelab init` checks the connected tailnet and [proposes the missing
+changes](credentials.md#where-the-owner-is-involved). The enrollment
+client can request the production or test tag individually because
 [each tag explicitly owns itself](https://tailscale.com/docs/features/tags).
-Keep the production and trial tags separate.
+The dashboard client holds only `tag:homelab-issuer`. That tag owns
+`tag:homelab-pdm` and `tag:homelab-pbs` and, with SSO, `tag:homelab-idp`.
+Setup gives the issuer itself no network grants.
 
-```jsonc
-"tagOwners": {
-  "tag:homelab": ["autogroup:admin", "tag:homelab"],
-  "tag:homelab-test": ["autogroup:admin", "tag:homelab-test"],
-  "tag:ci": ["autogroup:admin"]
-},
-"grants": [
-  { "src": ["autogroup:member"], "dst": ["tag:homelab"], "ip": ["*"] },
-  { "src": ["tag:ci"], "dst": ["tag:homelab", "tag:homelab-test"], "ip": ["22", "8006"] }
-],
-"ssh": [
-  { "action": "accept", "src": ["autogroup:member"], "dst": ["tag:homelab"], "users": ["root"] },
-  { "action": "accept", "src": ["tag:ci"], "dst": ["tag:homelab", "tag:homelab-test"], "users": ["root"] }
-]
-```
+| Source | Destination | Access setup adds |
+| --- | --- | --- |
+| Selected owner | `tag:homelab` | TCP 22 and 8006 plus root Tailscale SSH |
+| `tag:ci` | `tag:homelab` and `tag:homelab-test` | TCP 22 and 8006 plus root Tailscale SSH |
+| Owner and `tag:ci` | Both dashboard tags | TCP 443 |
+| `tag:homelab-pdm` | `tag:homelab` | TCP 8006 |
+| `tag:homelab` | `tag:homelab-pbs` | TCP 443 |
+| Owner and both dashboard tags, with SSO | `tag:homelab-idp` | TCP 443 |
 
-For [private dashboard access](../platform/README.md#private-https), enable
-MagicDNS and HTTPS in the tailnet and confirm Serve works. Add the following
-entries to the existing objects, substituting the owner's login. Use a
-dedicated OAuth client with `auth_keys` write and only the issuer tag.
-The issuer owns both appliance tags and has no network permissions.
+Setup [validates the complete policy and checks its version before saving](https://tailscale.com/api#tag/acl).
+It reads the policy back after saving. Review existing grants and SSH access
+separately. A wildcard rule can already allow personal devices, guests or
+runners to reach each other. Setup warns about the default allow-all rule
+and keeps it to avoid cutting off other devices. Narrow it before relying
+on isolation. Staging requires a separate [restricted service](staging.md).
+If the policy uses an external source of truth, apply the displayed additions
+there. A policy with no explicit network rules needs a baseline before adding
+the first grant.
 
-```jsonc
-"tagOwners": {
-  "tag:homelab-issuer": ["autogroup:admin"],
-  "tag:homelab-pdm": ["tag:homelab-issuer"],
-  "tag:homelab-pbs": ["tag:homelab-issuer"],
-  "tag:homelab-idp": ["tag:homelab-issuer"]
-},
-"grants": [
-  { "src": ["owner@example.com", "tag:ci"], "dst": ["tag:homelab-pdm", "tag:homelab-pbs"], "ip": ["tcp:443"] },
-  { "src": ["tag:homelab-pdm"], "dst": ["tag:homelab"], "ip": ["tcp:8006"] },
-  { "src": ["tag:homelab"], "dst": ["tag:homelab-pbs"], "ip": ["tcp:443"] },
-  { "src": ["owner@example.com", "tag:homelab-pdm", "tag:homelab-pbs"], "dst": ["tag:homelab-idp"], "ip": ["tcp:443"] }
-]
-```
-
-The `homelab-idp` entries are only for [owner sign-in](../platform/README.md#owner-sign-in).
-Leave the issuer's management UI and dynamic client registration capabilities
-ungranted. The workflow manages both registrations.
+`homelab init --review-policy` reviews drift, including settings for
+[owner sign-in](../platform/README.md#owner-sign-in) when `LAB_SSO=true`.
+That flow can enable tailnet-wide MagicDNS and HTTPS after approval.
+Leave the issuer administration UI and dynamic client registration
+ungranted. Deploy manages both registrations.
 
 ## Cloudflare tunnels
 
@@ -102,20 +89,23 @@ Only `trial` is declared initially. A live test reconciles just that tunnel
 and fetches its connector token for the temporary `cloudflared` container.
 The connector provides the connection. The API job owns the tunnel itself.
 
-1. Put the management token in the lab vault. Use the existing account and
-   zone variables. Pin pre-existing tunnels in the production environment
-   variable `CLOUDFLARE_TUNNEL_IDS` as a JSON map from name to tunnel UUID,
-   e.g. `{"trial":"<verified UUID>"}`. Inspect current routes and the ID
-   first. A pin allows replacement of that tunnel’s whole configuration.
-   An unmarked existing CNAME must already point to the pinned tunnel.
-   Keep the pin for a legacy name. New installations can leave the map empty.
+1. `homelab init` issues the management token. `homelab preflight` reconciles
+   only the dedicated trial route, even with `LAB_TUNNELS` off. For an
+   unmarked legacy CNAME, it checks that the exact two ingress rules and
+   hostname match, then offers to save the tunnel UUID under `trial` in
+   `CLOUDFLARE_TUNNEL_IDS`. The runner rechecks before making changes.
+   Preflight refuses to replace a different route or withdraw a record.
+   The tunnel and proxied DNS record persist after the disposable connector exits.
+   Other legacy tunnels need an explicit ID pin in the production environment.
+   Check the routes first. A pin in the full reconciliation mode permits
+   replacing that tunnel’s complete configuration.
 2. Set the repository variable `LAB_TUNNELS=plan`. Dispatch **Deploy** on main
    with `tunnels_only` to check all declarations without touching hosts,
    enrollment or backups. This switch is independent of `LAB_ENABLED`.
    Check the plan before enabling
    writes with `LAB_TUNNELS=true`. Pushes and normal dispatches then apply
-   all declarations. Disabled or plan-only live tests use the legacy
-   connector. There is no fallback after managed reconciliation fails.
+   all declarations. Manual live tests without a preflight receipt use the legacy
+   connector when reconciliation is off or in plan mode. There is no fallback after managed reconciliation fails.
 3. Use a unique key for each tunnel and list its public hostnames in native
    ingress order with a final `http_status:404`. Keep secrets out of Git.
    Each service owner runs its own connector. To withdraw a route, remove
@@ -137,10 +127,13 @@ service. None requires a public tunnel.
 
 ## Live test
 
-On `main`, choose **Actions → Deploy → Run workflow** and check **live_test**.
-Only live tests run until you set the **repository** variable `LAB_ENABLED=true`
-after configuring physical lab credentials. This enables deployments on merges
-and dispatches without `live_test`. The test uses the shared provider
+`homelab preflight` starts and follows the live test on the approved
+commit. You can also dispatch **Deploy** from `main` with **live_test**
+selected when testing an existing installation. For a new lab, the
+separate `homelab activate` command authorizes an enrollment-only
+deployment before turning on future `main` deployments. It verifies the
+closed gate before setting the **repository** variable `LAB_ENABLED=true`.
+The test uses the shared provider
 credentials and an ephemeral `tag:homelab-test` host. The run ID and attempt identify its Worker and hostname. Each trial gets a new
 store, recovery key, rotating installer-code seed and derived deployment token. The first runner
 hosts QEMU outside the tailnet. On enrollment the Worker uses the hosting job's
@@ -485,20 +478,20 @@ key logs in as root.
 
 ### Emergency login
 
-Before physical enrollment, prepare a separate recovery vault. The one
+Before physical enrollment, `homelab init` prepares a separate recovery vault. The one
 deployment service account needs read access to the lab vault and read/write
 access only to that recovery vault. [Service account permissions are
 immutable](https://developer.1password.com/docs/service-accounts/get-started/).
 Replacing the existing account and updating the environment secret require
-owner approval. Set `RECOVERY_VAULT_ID` to the recovery vault's ID. Leave
+owner approval. Setup saves the vault ID in `RECOVERY_VAULT_ID`. Leave
 `LAB_ENABLED` off until readiness and recovery have been checked.
 
-After approving the vault setup, the owner can run **Enrollment preflight**
-on `main` with **check_recovery** selected. The extra job uses the deployment
+`homelab preflight` runs **Enrollment preflight** on `main` with
+**check_recovery** selected. The extra job uses the deployment
 account to generate a password and save a dummy token in two test Logins.
 It reads both back twice and checks that a retry returns the same values.
 It refuses to use the lab vault. It reads no host inventory and assigns
-neither credential to a machine. Ordinary preflight makes no vault writes.
+neither credential to a machine. A manual dispatch without **check_recovery** skips those vault writes.
 
 Keep `Proxmox preflight.invalid generation 1` and
 `Homelab preflight.invalid reservation` for retries. A fresh dispatch

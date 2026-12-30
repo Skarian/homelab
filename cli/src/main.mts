@@ -3,6 +3,7 @@ import { alerts, health } from './health.mts'
 import { approve, backups, power, restore, staging } from './actions.mts'
 import { completion, help, parse, versions } from './commands.mts'
 import { doctor } from './doctor.mts'
+import { addHost } from './setup/host.mts'
 import { enrollment } from './enrollment.mts'
 import { credentials, options } from './setup/wizard.mts'
 import { capacity, devices, hosts, inspectHost, inspectVm, ssh, vms } from './inventory.mts'
@@ -26,7 +27,8 @@ async function run(io: IO, input: ReturnType<typeof parse>): Promise<Result> {
   if (name === 'logs') return logs(io, args)
   if (area === 'usb') return usb(io, action, key, !!args['dry-run'])
   if (area === 'enrollment') return enrollment(io, action, args)
-  if (name === 'init' || area === 'credentials') return credentials(io, options(name, args, parts))
+  if (name === 'host add') return addHost(io, key, args)
+  if (name === 'init' || name === 'preflight' || name === 'activate' || area === 'credentials') return credentials(io, options(name, args, parts))
 
   for (const h of [args.host, args.source, args.to, ...(area === 'host' && key ? [key] : [])])
     usage(h === undefined || hostName.test(h), 'Use an enrolled host name.')

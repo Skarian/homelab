@@ -37,10 +37,17 @@ npm install --global --ignore-scripts https://github.com/Skarian/homelab/release
    provider settings, reading lab credentials and applying the plan. Use
    `homelab init --dry-run` to stop after the preview.
    Add `--staging` if you want a separate staging environment.
-3. [Walk through the first host, a VM change and recovery](docs/first-host.md).
-   [Check the virtual tests](tests/proxmox/README.md) and
-   [rehearse a restore](backups/vm/README.md) before enabling the lab.
-4. On Windows or macOS, use [`homelab usb download`](docs/cli.md#usb-and-enrollment)
+3. For an empty inventory, run `homelab host add node01`. Review the public
+   change on GitHub and merge it when ready. Use a permanent name you are
+   comfortable sharing. The command leaves local files alone.
+4. Run `homelab preflight`. It checks recovery access and runs the installer,
+   live replacement and encrypted restore rehearsals against that commit on
+   disposable machines. The trials use real providers and can take hours.
+   Run it again to pick up an interrupted check.
+5. Once those checks pass, review `homelab activate`. It publishes enrollment
+   for your first host and verifies the gate is closed before enabling
+   deployments on future merges. See the [first-host walkthrough](docs/first-host.md).
+6. On Windows or macOS, use [`homelab usb download`](docs/cli.md#usb-and-enrollment)
    to get and verify the generic installer. The USB asks for your lab address
    at boot. Only open enrollment for the intended machine, and enter the
    rotating 1Password code yourself at its console.

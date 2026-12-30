@@ -205,6 +205,9 @@ export interface RunOptions {
 }
 export interface HttpOptions {
   activity?: string
+  // Keep private policy text and its concurrency token together. A JSON
+  // round-trip would lose comments and could expose policy fragments on error.
+  policy?: boolean
   method?: 'POST' | 'PUT' | 'GET' | 'DELETE' | 'PATCH'
   bearer?: string
   headers?: Strings
@@ -348,6 +351,52 @@ export class IO {
     return this.ui().progress(max, safe(message))
   }
 
+  // Passphrases stay between OpenSSH and the owner's terminal. Capture only
+  // the public half when deriving a key for a local comparison.
+  async openSSH(args: string[]) {
+    check(['-y', '-p', '-t'].includes(args[0]), 'Unsupported recovery key operation.')
+    return this.terminal('ssh-keygen', args)
+  }
+
+  async terminal(tool: 'ssh-keygen' | 'cf' | 'gh', args: string[]) {
+    if (!this.interactive) throw new Stop('Use a private terminal for ' + tool + '.', 'input_required', 3)
+    const cmd = executable(tool)
+    check(cmd, install[tool])
+    this.activeSpinner?.clear()
+    const env = childEnv(tool)
+    delete env.SSH_ASKPASS
+    delete env.SSH_ASKPASS_REQUIRE
+    if (tool === 'gh') delete env.GH_PROMPT_DISABLED
+    const derive = tool === 'ssh-keygen' && args[0] === '-y'
+    const name = operation(tool, args)
+    this.diagnostics.event('process', { name })
+    return new Promise<string>((resolve, reject) => {
+      let output = ''
+      const child = spawn(cmd[0], [...cmd.slice(1), ...args], {
+        cwd: this.cwd, env, stdio: ['inherit', derive ? 'pipe' : 'inherit', 'inherit'],
+      })
+      child.stdout?.on('data', chunk => { output += chunk })
+      child.once('error', error => reject(new Stop(this.diagnostics.failure(name, this.diagnostics.describe(error)))))
+      child.once('close', (code, signal) => {
+        if (code !== 0) return reject(new Stop(this.diagnostics.failure(name,
+          name + ' stopped (' + (signal || 'exit ' + code) + '). Check the message above and retry.')))
+        this.diagnostics.event('exit', { name, exit: 0 })
+        resolve(output.trim())
+      })
+    })
+  }
+
+  async unlocksWithoutPassphrase(path: string) {
+    try {
+      await this.runChild('ssh-keygen', ['-y', '-P', '', '-f', path], { timeout: 10 })
+      return true
+    } catch (error) {
+      const err = error as { stderr?: string }
+      if (/incorrect passphrase|bad passphrase/i.test(err.stderr ?? '')) return false
+      throw new Stop(this.diagnostics.failure('Check recovery key protection', err.stderr ?? this.diagnostics.describe(error)))
+    }
+  }
+
   async run(tool: string, args: string[], options: RunOptions = {}): Promise<string> {
     const name = operation(tool, args)
     const service: Strings = { gh: 'GitHub', cf: 'Cloudflare', op: '1Password', tailscale: 'Tailscale', rclone: 'Google Drive' }
@@ -426,7 +475,7 @@ export class IO {
     trace.protect(opts.bearer)
     trace.protectFields(opts.headers)
     trace.protectFields(opts.data)
-    if (typeof opts.data === 'string')
+    if (!opts.policy && typeof opts.data === 'string')
       for (const value of new URLSearchParams(opts.data).values()) trace.protect(value)
     const method = opts.method ?? 'GET'
     const route = path.split('?')[0].replace(/\/(keys|device|files|accounts|zones|nodes|repos)\/[^/]+/g, '/$1/<id>')
@@ -475,6 +524,11 @@ export class IO {
           const raw = Buffer.concat(chunks).toString('utf8')
           const trace = this.diagnostics
           trace.event('response', { name, ...fields })
+          if (opts.policy) {
+            // Tailscale can return failed policy tests with HTTP 200. Leave
+            // interpretation to the caller, including the request reference.
+            return resolve({ text: raw, etag: header('etag'), status, context, requestId })
+          }
           if (!accepted || (status >= 400 && status !== 404)) {
             const message = providerMessage(raw, trace) || response.statusMessage || 'Empty error response'
             const detail = trace.failure(name, [message, context].filter(Boolean).join('\n'), fields)
@@ -572,5 +626,32 @@ export class IO {
     if (privateFile) outsideCheckout(this.cwd, path)
     check(!pattern || pattern.test(path), 'That file has the wrong extension. Choose the matching file.')
     return path
+  }
+
+  // A manual file picker is always reachable, even when a browser uses a
+  // different Downloads directory. Never leave a pending stdin listener.
+  async waitForDownload(message: string, ready: () => boolean) {
+    if (!this.tty) return
+    const spin = this.spin(message)
+    const input = process.stdin
+    const paused = input.readableFlowing !== true
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const finish = () => {
+          clearInterval(interval)
+          input.off('data', finish)
+          input.off('end', finish)
+          if (paused) input.pause()
+          resolve()
+        }
+        const interval = setInterval(() => {
+          try { if (ready()) finish() }
+          catch (error) { reject(error); finish() }
+        }, 500)
+        input.once('data', finish)
+        input.once('end', finish)
+        input.resume()
+      })
+    } finally { spin.clear() }
   }
 }

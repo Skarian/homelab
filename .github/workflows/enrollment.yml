@@ -1,4 +1,5 @@
 name: Enrollment
+run-name: ${{ inputs.receipt && format('Enrollment ISO {0}', inputs.receipt) || '' }}
 
 on:
   pull_request:
@@ -14,6 +15,9 @@ on:
       - "!enroll/**/*.md"
   workflow_dispatch:
     inputs:
+      receipt:
+        description: Public attempt ID from homelab preflight
+        type: string
       publish:
         description: Publish this tested generic ISO and checksum as a public GitHub release
         type: boolean

@@ -1,5 +1,6 @@
 import { check, decode, domainPattern, IO, sha256, Stop, type Data, type Strings } from '../io.mts'
 import { operation, providerMessage } from '../diagnostics.mts'
+import { CloudflareLogin } from '../sessions.mts'
 import { Environment } from '../github.mts'
 import { Journal, stable } from '../vault.mts'
 import { issue, retire, type Issuer } from './issuance.mts'
@@ -18,7 +19,7 @@ export async function cf(io: IO, args: string[], account?: string) {
     reason, env: account ? { CLOUDFLARE_ACCOUNT_ID: account } : {},
     failure(stderr) {
       if (args.join(' ') === 'accounts tokens permission-groups list' && /\b403 Forbidden\b/i.test(stderr))
-        return new Stop('Cloudflare sign-in is missing API Token Provisioning permission.', 'provider', 1, {
+        return new CloudflareLogin('Cloudflare refused API Token Provisioning. Check the consent checkbox and account permissions.', 'provider', 1, {
           resolution: 'Run cf auth login --force and enable API Token Provisioning on the consent screen.',
           effect: 'Opens your browser and replaces the local Cloudflare session. Nothing in your lab was changed.',
           retry: 'homelab init --dry-run',

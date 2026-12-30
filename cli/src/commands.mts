@@ -1,3 +1,5 @@
+import { launchCopy } from './setup/launch-copy.mts'
+import { preflightCopy } from './setup/preflight-copy.mts'
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { Stop, usage, type Data } from './io.mts'
@@ -16,6 +18,7 @@ const options: Record<string, [string, string]> = {
   'no-input': ['', 'Stop if a prompt needs input'],
   repo: ['OWNER/REPO', 'Use this GitHub repo instead of origin'],
   staging: ['', 'Include the staging environment'],
+  'review-policy': ['', 'Recheck Tailscale rules with a fresh setup key'],
   domain: ['DOMAIN', 'Active Cloudflare domain for first setup'],
   all: ['', 'Rotate all groups, including browser steps'],
   resume: ['ID', 'Resume a rotation from credentials status'],
@@ -54,7 +57,9 @@ interface Command {
 }
 
 export const commands: Command[] = [
-  { name: 'init', summary: 'Set up vaults, cloud accounts and GitHub', flags: plan },
+  { name: 'init', summary: 'Set up vaults, cloud accounts and GitHub', flags: [...plan, 'review-policy'] },
+  { name: 'preflight', summary: preflightCopy.summary, flags: ['dry-run', ...reads] },
+  { name: 'activate', summary: launchCopy.activateSummary, flags: ['dry-run', ...reads] },
   { name: 'doctor', summary: 'Check local tools, repo and optional sign-ins', flags: ['tools-only', 'providers', 'allow-providers'] },
   { name: 'logs', summary: 'Read the latest CLI failure or trace a lab incident', flags: [...common, 'run', 'attempt', 'lab', 'r2', ...reads] },
   { name: 'usb download', summary: 'Download and verify the installer ISO', flags: ['dry-run', 'yes'], positional: '[FILE.iso]' },
@@ -64,6 +69,7 @@ export const commands: Command[] = [
   { name: 'enrollment close', summary: 'Block new installs and cancel unused grants', flags: [...write, 'dry-run', ...reads] },
   { name: 'status', summary: 'Show host health, jobs and dashboard links', flags: [...common, 'live'] },
   { name: 'health', summary: 'Check outages, backups and stale reports', flags: [...common, 'host', 'live'] },
+  { name: 'host add', summary: launchCopy.addSummary, flags: ['dry-run', 'allow-providers'], positional: 'HOST' },
   { name: 'host list', summary: 'List enrolled and pending hosts', flags: common },
   { name: 'host inspect', summary: 'Show hardware and guests on one host', flags: common, positional: 'HOST' },
   { name: 'host capacity', summary: 'Show CPU, memory and free storage', flags: common, positional: '[HOST]' },
@@ -101,7 +107,7 @@ const usageFor = (c: Command) => c.name + (c.positional ? ' ' + c.positional : '
 const groups = [...new Set(commands.map(c => c.name.split(' ')[0]))]
 
 const sections = [
-  ['Set up your lab', ['doctor', 'init', 'credentials']],
+  ['Set up your lab', ['doctor', 'init', 'preflight', 'activate', 'credentials']],
   ['Install and enroll a host', ['usb', 'enrollment']],
   ['Monitor your lab', ['status', 'health', 'alerts', 'logs']],
   ['Hosts', ['host']],

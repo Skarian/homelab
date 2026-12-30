@@ -6,11 +6,16 @@ on:
       - cli/**
       - .github/workflows/cli.yml
       - .github/workflows/credentials.yml
+      - .github/workflows/preflight.yml
+      - .github/workflows/enrollment.yml
+      - .github/workflows/backup-test.yml
       - .github/workflows/deploy.yml
       - enroll/src/**
       - enroll/package*.json
       - enroll/wrangler.jsonc
       - deploy/power.py
+      - deploy/rotation.py
+      - tests/test_credentials_rotation.py
       - deploy/dashboards.py
       - tests/dashboards.py
       - platform/gateway.py

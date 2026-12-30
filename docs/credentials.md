@@ -26,12 +26,14 @@ reading items. A signed-out Cloudflare session, for example, prompts a
 proposal to run `cf auth login`. That opens a browser and saves a local
 session. Approve that separately, then retry the check.
 
-Cloudflare sign-in can succeed while the account token permission check
-fails. Check [API Token Provisioning](https://developers.cloudflare.com/changelog/post/2026-10-01-account-api-token-provisioning/)
-on the selected account. If you missed the permission on the consent screen,
-approve a fresh [`cf auth login --force`](https://developers.cloudflare.com/cf/get-started/)
-and select it there. That replaces the local Cloudflare session. Setup stops
-before accessing 1Password in this case.
+Interactive `homelab init` can offer [GitHub web login](https://cli.github.com/manual/gh_auth_login)
+or [Cloudflare login](https://developers.cloudflare.com/cf/get-started/) when
+the CLI reports a missing or expired session. Review the separate prompt.
+With Cloudflare, check [API Token Provisioning](https://developers.cloudflare.com/changelog/post/2026-10-01-account-api-token-provisioning/)
+for the selected account. If that permission check is denied, setup can
+offer `cf auth login --force`, which replaces the local session. It checks
+access again before opening 1Password. An outage or an unknown error stops
+setup. Doctor and previews leave sign-in to you.
 
 For 1Password the check requests your [current user profile](https://www.1password.dev/cli/reference/management-commands/user)
 with `op user get --me`. The desktop app may ask you to authorize the
@@ -79,7 +81,7 @@ If you know the accounts are ready, go directly to `homelab init` to
 minimize repeated reads. Add `--staging` to include [interactive staging](staging.md)
 now or later. The wizard explains each batch before proceeding.
 
-- **Provider settings** include GitHub ownership, variables, environment
+- **Provider settings** include GitHub ownership, workflows, variables, environment
   rules and secret names, Cloudflare zones, permissions and R2 buckets,
   and local Tailscale status. This step leaves 1Password alone.
 - **Lab vault access** lists accessible vault names and IDs to resolve
@@ -90,8 +92,10 @@ now or later. The wizard explains each batch before proceeding.
   short-lived tokens. The wizard also checks the recovery public key,
   workflows and applicable enrollment state.
 - **Changes** include the missing settings, grants and verification steps
-  shown in the plan. Review this even on a repeat run. You can decline
-  before any setup writes.
+  shown in the plan. On an inactive fork, setup can [enable individual workflows](https://docs.github.com/en/rest/actions/workflows#enable-a-workflow)
+  for future matching events. It lists their names before approval.
+  Repository and organization restrictions still apply. You can decline
+  before any vault or cloud changes.
 
 `homelab init --dry-run` and `homelab credentials status` stop after the
 two read steps and the plan. These commands can still ask to unlock
@@ -113,7 +117,7 @@ Keep this output private.
 | Tool | Prepare the owner session |
 | --- | --- |
 | [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Enable [desktop integration](https://www.1password.dev/cli/app-integration). Doctor checks the user, vault, item and [service account](https://developer.1password.com/docs/cli/reference/management-commands/service-account/) flags. The account needs permission to create vaults and service accounts. |
-| [GitHub CLI](https://cli.github.com/manual/gh_auth_login) `gh` | Run `gh auth login --web` as the repository owner. The GitHub `origin` must have `main` as its default branch and contain the enabled Deploy and Credential check workflows. |
+| [GitHub CLI](https://cli.github.com/manual/gh_auth_login) `gh` | Sign in as the repository owner. Your `origin` needs the current setup workflows on its default branch, `main`. Enable Actions for the fork if GitHub asks for that approval. |
 | [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) `cf` | Use `cf auth login` with the active zone, R2 enabled and [account token provisioning](https://developers.cloudflare.com/changelog/post/2026-10-01-account-api-token-provisioning/) plus permission to manage the listed resources. |
 | [Tailscale](https://tailscale.com/docs/reference/tailscale-cli) `tailscale` | Connect to the lab tailnet. Check `tailscale status`. Have an administrator session available for the initial trust setup and future issuer rotations. |
 
@@ -136,12 +140,16 @@ without the local rclone executable.
    `--staging`, `example.com-staging`. The production vault contains
    `homelab-setup` with private progress and verification receipts. Keep it
    with the lab.
-3. Confirm any missing dashboard owner and contact details, select the LAN
-   recovery **public** key and review the Let's Encrypt agreement. The
-   matching private key stays with you. These prompts and key validation
-   finish before setup changes the checkout or writes to a provider.
-   Setup generates the
-   installer OTP, deployment and monitoring passwords, and the optional
+3. Confirm the owner, monitoring and certificate contact addresses. The
+   suggested owner is the login of your local Tailscale device. Choose
+   different addresses if necessary. Pick an existing LAN recovery public
+   key or let OpenSSH generate an encrypted Ed25519 key in a new
+   `~/.ssh/homelab-recovery-*/` directory. Enter the passphrase in
+   OpenSSH. Keep a secure backup of the private key. Only the public key
+   goes into 1Password. If interrupted, select the saved `.pub` file when
+   you rerun setup. Review the Let's Encrypt agreement. These prompts run
+   before setup writes cloud resources or changes the checkout. Setup
+   generates the installer OTP, deployment and monitoring passwords, and the optional
    staging password. Never paste a password, key or one-time code into
    a GitHub workflow input or a chat.
 4. Follow the provider prompts below. Setup creates missing R2 buckets,
@@ -150,7 +158,7 @@ without the local rclone executable.
    checks the exact vaults visible to the job, and probes Worker, R2,
    tunnel, DNS and Tailscale access in production. Only random request
    identifiers and the environment name are workflow inputs.
-5. Rerun the identical setup. An unchanged setup reuses its successful
+5. You can resume with the same command. An unchanged setup reuses its successful
    verification and performs no writes. It still reads providers. Initial
    vault reads are batched, and the same Node process runs the CLI calls.
    [1Password controls authorization](https://www.1password.dev/cli/app-integration-security).
@@ -188,18 +196,24 @@ Review any existing resources before approving.
 
 ### Where the owner is involved
 
-- **GitHub** opens the fine-grained token form for the enrollment Worker.
-  Select this repository only, with Actions read and write. Paste the
-  token into the hidden local prompt. A test dispatch has to skip every
-  job. Your personal `gh` session stays on the computer.
-- **Tailscale** needs a temporary API access token to manage trust
-  credentials beyond the device's local session. The wizard displays
-  [policy additions](operations.md#one-time-setup) and the staging rules
-  when requested. Merge them with existing rules, review broad grants
-  and create a one-day API token. Setup checks your connected device,
-  the issuer, exact GitHub environment subjects and tags. Retire the
-  temporary token in the admin console when finished. The wizard never
-  replaces your tailnet policy or saves that token.
+- **GitHub** opens a [prefilled fine-grained token form](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+  for the enrollment Worker. Select just your lab repository, check Actions
+  read and write, create the token and paste it into the hidden prompt.
+  A test dispatch has to skip every job. Your `gh` login stays local.
+- **Tailscale** asks for a new one-day personal API key. Paste it once.
+  Setup checks that the key and this computer are on the same tailnet.
+  It computes the missing [owners, network grants and SSH rules](operations.md#one-time-setup),
+  asks Tailscale to validate the combined policy and shows the changes
+  for approval. It preserves existing rules and comments. A rejected test,
+  concurrent edit or externally managed policy stops the write.
+  Setup verifies the result, issues the enrollment and dashboard clients
+  and binds GitHub trust to each exact environment.
+  The temporary key stays in memory. After setup succeeds, the CLI tries
+  to revoke it if Tailscale confirms its ID, type, age and short lifetime.
+  Revoke it yourself if prompted or after an interrupted run.
+  Use `homelab init --review-policy` to check again after changing access
+  outside setup. A normal rerun reuses the previous policy check for the
+  same owner, tailnet and features so you can skip the temporary key.
 - **Google Drive** opens [Personal mode](#connect-personal-google-drive)
   for each missing connection. Have your personal Google login ready.
 - **Staging TLS** can use the lab DNS credential locally with
@@ -224,12 +238,12 @@ same account share the same storage and upload budget.
    choose **Create a new project**. Choose **Desktop app**, use the name
    shown in the terminal if asked, review the terms and click **Continue**.
    Click **Download JSON** before closing the dialog.
-3. Return to the CLI. Choose **Use the new Google file in Downloads**
-   or enter the path to a file you saved outside the checkout. Automatic
-   selection needs exactly one new `client_secret_*.json` matching Google's
-   client ID naming convention in your home Downloads folder. If you already
-   downloaded a client for this connection, use its path instead of creating
-   another project. Keep this file private.
+3. Setup watches your home Downloads folder while this prompt is open.
+   It accepts one newly created `client_secret_*.json` after its size
+   and modification time stabilize and checks the client ID against the
+   filename. Press Enter to choose a different path or reuse a previous
+   download. Use a regular file outside the checkout. The original file
+   stays on your computer. Keep it private.
 4. Approve [per-file Drive access](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
    in the browser using the same account. If the Drive API needs activation,
    the wizard opens that project's API page. Click **Enable**, then retry

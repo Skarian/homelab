@@ -22,6 +22,30 @@ def authorize(env):
                 "The setup receipt is in the wrong 1Password item")
         state = json.loads(field(item, "receipts")["value"])
     rotation = state.get("rotation")
+    first = env.get("FIRST_DEPLOYMENT")
+    if first:
+        # This dispatch can only publish enrollment. Normal pushes stay off
+        # until the owner CLI has verified the new Worker's closed gate.
+        attempt = env.get("FIRST_ATTEMPT", "")
+        activation = state.get("activation")
+        require(re.fullmatch("[a-f0-9]{40}", first) and first == env["GITHUB_SHA"]
+                and re.fullmatch("[a-f0-9]{24}", attempt) and not (rotation or request or receipt)
+                and env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == "refs/heads/main"
+                and env["GITHUB_ACTOR"] == env["GITHUB_REPOSITORY_OWNER"] and env["GITHUB_RUN_ATTEMPT"] == "1"
+                and not env.get("LIVE_TEST") and not env.get("TRIAL") and env["BACKUP_SETUP"] == "verify",
+                "First deployment must be an original owner dispatch on the approved commit")
+        require(activation and not activation.get("completed") and activation["attempt"] == attempt
+                and activation["revision"] == first and activation["binding"] == state["preflight"]["binding"]
+                and state["target"] == {"repo": env["GITHUB_REPOSITORY"], "domain": env["DOMAIN"]}
+                and state["binding"]["lab"] == item["vault"]["id"]
+                and state["binding"]["recovery"] == env["RECOVERY_VAULT_ID"]
+                and state["checks"]["production"]["passed"],
+                "First deployment differs from the approved lab, vaults or preflight")
+        hosts = json.loads(Path("hosts.json").read_text())
+        require(list(hosts) == [activation["host"]] and hosts[activation["host"]]["generation"] == 1
+                and hosts[activation["host"]].get("replace_generation") is None,
+                "First deployment requires the one approved host at generation 1")
+        return {}
     if not request:
         require(not receipt and (not rotation or rotation.get("deployment", {}).get("passed") or
                                  set(rotation["groups"]) <= {"staging", "certificate"}),

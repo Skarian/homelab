@@ -117,6 +117,10 @@ else
   publish_enrollment
 fi
 unset seed OPERATIONS_TOKEN ALERT_TO
+if [[ -n ${FIRST_DEPLOYMENT:-} ]]; then
+  progress "Published the enrollment Worker. Waiting for the first host."
+  exit 0
+fi
 progress "Deploying enrolled hosts"
 deploy/hosts.sh
 if [[ ( ${LAB_PLATFORM:-} == true || ${LAB_VM_BACKUP:-} == true || ${LAB_DASHBOARDS:-} == true ) && -n ${GITHUB_OUTPUT:-} ]] &&

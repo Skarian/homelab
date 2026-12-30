@@ -12,6 +12,16 @@
           }
         }
       },
+      "GET /repos/{owner}/{repo}/commits/{ref}": {
+        "query": {
+          "page": {
+            "type": "integer"
+          },
+          "per_page": {
+            "type": "integer"
+          }
+        }
+      },
       "GET /repos/{owner}/{repo}/actions/variables": {
         "query": {
           "per_page": {
@@ -41,6 +51,226 @@
         }
       },
       "GET /repos/{owner}/{repo}/actions/variables/{name}": {},
+      "PATCH /repos/{owner}/{repo}/actions/variables/{name}": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "GET /repos/{owner}/{repo}/git/matching-refs/{ref}": {},
+      "POST /repos/{owner}/{repo}/git/trees": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "tree": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "100644",
+                      "100755",
+                      "040000",
+                      "160000",
+                      "120000"
+                    ]
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "blob",
+                      "tree",
+                      "commit"
+                    ]
+                  },
+                  "sha": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "base_tree": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tree"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "POST /repos/{owner}/{repo}/git/commits": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "tree": {
+              "type": "string"
+            },
+            "parents": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "author": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "email": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "email"
+              ],
+              "additionalProperties": false
+            },
+            "committer": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "email": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "signature": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message",
+            "tree"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "POST /repos/{owner}/{repo}/git/refs": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "ref": {
+              "type": "string"
+            },
+            "sha": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ref",
+            "sha"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "GET /repos/{owner}/{repo}/pulls": {
+        "query": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed",
+              "all"
+            ]
+          },
+          "head": {
+            "type": "string"
+          },
+          "base": {
+            "type": "string"
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "created",
+              "updated",
+              "popularity",
+              "long-running"
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "per_page": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          }
+        }
+      },
+      "POST /repos/{owner}/{repo}/pulls": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            },
+            "head_repo": {
+              "type": "string"
+            },
+            "base": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            },
+            "maintainer_can_modify": {
+              "type": "boolean"
+            },
+            "draft": {
+              "type": "boolean"
+            },
+            "issue": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "head",
+            "base"
+          ],
+          "additionalProperties": false
+        }
+      },
       "GET /repos/{owner}/{repo}/actions/secrets": {
         "query": {
           "per_page": {
@@ -230,6 +460,20 @@
           }
         }
       },
+      "PUT /repos/{owner}/{repo}/actions/workflows/{workflow_id}/enable": {
+        "path": {
+          "workflow_id": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        }
+      },
       "POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches": {
         "path": {
           "workflow_id": {
@@ -394,7 +638,7 @@
   },
   "cloudflare": {
     "source": "https://raw.githubusercontent.com/cloudflare/api-schemas/main/openapi.json",
-    "sha256": "f87799e1f00b5a2e2aba70ffbc99af0cf0084f353e10e391bda9900a5335c449",
+    "sha256": "e87e014c413891197e7b77aed05a9dad2292df84d1279ae4896f74e380996016",
     "routes": {
       "GET /user": {},
       "GET /zones": {
@@ -1072,6 +1316,18 @@
           }
         }
       },
+      "GET /accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations": {
+        "path": {
+          "account_id": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "tunnel_id": {
+            "type": "string",
+            "maxLength": 36
+          }
+        }
+      },
       "GET /accounts/{account_id}/workers/scripts-search": {
         "path": {
           "account_id": {
@@ -1140,6 +1396,49 @@
           "details": {
             "type": "boolean"
           }
+        }
+      },
+      "POST /tailnet/{tailnet}/acl": {
+        "body": {
+          "type": "string"
+        }
+      },
+      "POST /tailnet/{tailnet}/acl/validate": {
+        "body": {
+          "type": "string"
+        }
+      },
+      "GET /tailnet/{tailnet}/settings": {},
+      "PATCH /tailnet/{tailnet}/settings": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "httpsEnabled": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "httpsEnabled"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "GET /tailnet/{tailnet}/dns/preferences": {},
+      "POST /tailnet/{tailnet}/dns/preferences": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "magicDNS": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "magicDNS"
+          ],
+          "additionalProperties": false
         }
       },
       "GET /tailnet/{tailnet}/keys": {

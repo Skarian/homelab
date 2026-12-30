@@ -96,7 +96,7 @@ def normalized(value):
     return value
 
 
-def reconcile(api, specs, account, zone, pins, apply, trial_only=False):
+def reconcile(api, specs, account, zone, pins, apply, trial_only=False, preflight=False):
     require(all(re.fullmatch("[a-f0-9]{32}", x) for x in (account, zone)), "Invalid Cloudflare account or zone")
     require(isinstance(pins, dict) and pins.keys() <= specs.keys() and
             all(re.fullmatch(UUID, v) for v in pins.values()) and len(set(pins.values())) == len(pins),
@@ -152,6 +152,8 @@ def reconcile(api, specs, account, zone, pins, apply, trial_only=False):
                 require(tunnel and record["content"] == f"{tunnel}.cfargotunnel.com",
                         "Refusing to withdraw an unrecognized record")
                 obsolete.append(record)
+        if preflight and not existing:
+            require(not current and not obsolete, "Preflight cannot replace an existing DNS route")
         if not existing:
             changes.append(key + " create")
             if not apply:
@@ -168,6 +170,12 @@ def reconcile(api, specs, account, zone, pins, apply, trial_only=False):
             require(resource.get("tunnel_id", tunnel) == tunnel, "Unexpected configuration identity")
             return resource.get("config") or {}
         actual = read() if existing else {}
+        if preflight:
+            require(trial_only and not obsolete, "Preflight cannot withdraw DNS records")
+            require(not actual or normalized(actual) == normalized(spec),
+                    "Preflight cannot replace different tunnel settings")
+            require(all(record["content"] == f"{tunnel}.cfargotunnel.com" for record in current.values()),
+                    "Preflight cannot repoint another tunnel")
         # A generated name alone cannot establish ownership of someone else's routes.
         if existing and not pinned and not owned and actual.get("ingress"):
             require(normalized(actual) == normalized(spec), "Pin the existing tunnel to adopt different routes")
@@ -202,24 +210,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--trial-connector", action="store_true")
+    parser.add_argument("--preflight", action="store_true")
     args = parser.parse_args()
     env = os.environ
     require(env["GITHUB_REF"] == "refs/heads/main", "Use trusted main")
     domain = env.get("LAB_DOMAIN") or Path("config/domain").read_text().strip()
     specs = desired(Path("config/tunnels.json").read_text(), domain)
     pins = json.loads(env.get("CLOUDFLARE_TUNNEL_IDS") or "{}", object_pairs_hook=unique)
+    require(not args.preflight or args.trial_connector, "Use preflight only for the trial connector")
     if args.trial_connector:
         specs = {"trial": specs["trial"]}
         pins = {k: v for k, v in pins.items() if k == "trial"}
     account, zone = env["CLOUDFLARE_ACCOUNT_ID"], env["CLOUDFLARE_ZONE_ID"]
     inputs = request, specs, account, zone, pins
+    mode = dict(trial_only=args.trial_connector, preflight=args.preflight)
     # Refuse conflicts across the full selection before the first mutation.
-    changes, ids = reconcile(*inputs, False, trial_only=args.trial_connector)
+    changes, ids = reconcile(*inputs, False, **mode)
     if changes:
         print("Tunnel operations requested", ", ".join(changes))
         if args.apply:
-            _, ids = reconcile(*inputs, True, trial_only=args.trial_connector)
-            remaining, confirmed = reconcile(*inputs, False, trial_only=args.trial_connector)
+            _, ids = reconcile(*inputs, True, **mode)
+            remaining, confirmed = reconcile(*inputs, False, **mode)
             require(not remaining and ids == confirmed, "Tunnel verification incomplete. Check the plan again.")
     else:
         print("All declared tunnels and DNS records match")
