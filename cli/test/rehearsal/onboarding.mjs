@@ -101,7 +101,9 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
   await interactive(lab, env, [start[0], [start[1][0], '\x03']], 130)
   assert.equal(seen.size, 0)
   const rejected = await interactive(lab, env, [...start, ['Repository name under owner', '\r'],
-    ['Create public GitHub repository ' + lab.repo + '?', 'y']], 1)
+    ['Create public GitHub repository ' + lab.repo + '?', 'y'],
+    // The vault is checked before the repository exists.
+    ['Check Cloudflare and Tailscale?', 'y'], approvals[1]], 1)
   assert.match(rejected, /Fixture lacks repository secrets access/)
   assert.equal(lab.files['hosts.json'], '{}\n')
   assert.equal(lab.calls.filter(s => s === 'POST /user/repos').length, 1)

@@ -146,9 +146,9 @@ export async function preflight(journal: Journal, env: Environment, domain: stri
       const title = label + ' ' + receipt
       const id = await io.working(`[${index + 1}/${steps.length}] Finding ${label}...`, async () => {
         check(await head() === revision, 'The main branch changed during preflight. ' + copy.resume(gh.repo))
+        if (inputs) return gh.dispatchOnce(state.preflight.sent ??= {}, key, () => journal.save(), name, title, { ...inputs, receipt })
         const existing = await gh.findDispatch(name, title)
         if (existing) return existing
-        if (inputs) return gh.dispatch(name, { ...inputs, receipt })
         // Do not retry the dispatch with the local GitHub token. The point of
         // this check is to prove the enrollment token dispatched the ISO.
         for (let retry = 0; retry < 6; retry++) {
@@ -167,6 +167,7 @@ export async function preflight(journal: Journal, env: Environment, domain: stri
           // enrollment fails, rerun the parent to generate another ISO receipt.
           io.diagnostics.capture('Preflight ' + label, error)
           attempts[key] = hex(12)
+          delete state.preflight.sent?.[key]
           await journal.save()
         }
         throw error

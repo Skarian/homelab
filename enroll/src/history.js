@@ -1,4 +1,5 @@
 import { hostFailure, rejected, requestObject } from './diagnostics.js'
+import { operator } from './health.js'
 
 // Only the owner workflow can claim a restore. The operations credential
 // can read private history and prepare inert, short-lived requests.
@@ -40,8 +41,7 @@ export function recordBackup(store, source, generation, body, token) {
 }
 
 export async function history(request) {
-  if (this.env.MONITORING !== 'true' || !this.env.OPERATIONS_TOKEN ||
-      request.headers.get('Authorization') !== 'Bearer ' + this.env.OPERATIONS_TOKEN)
+  if (!operator(this, request))
     return response({ error: 'unauthorized' }, 401)
   if (request.method === 'GET') return response(read(this))
   const { source, snapshot, destination, generation, target, storage } = await requestObject(request)

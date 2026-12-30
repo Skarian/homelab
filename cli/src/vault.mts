@@ -11,7 +11,7 @@ export const password = () => Array.from({ length: 48 }, () => alphabet[randomIn
 
 // Label operations separately from the arguments. IO retains sanitized
 // provider errors while successful credentials remain in memory.
-const operations = ['vault list', 'vault get', 'vault create', 'item list', 'item get', 'item create', 'item edit']
+const operations = ['vault list', 'vault get', 'vault create', 'item list', 'item get', 'item create', 'item edit', 'item delete']
 
 export async function op(io: IO, args: string[], data?: unknown, env?: Strings) {
   const command = operations.find(name => name === args[0] + ' ' + args[1])
@@ -215,7 +215,17 @@ export class Vault {
     } else {
       check(!(await this.index())[title], 'Another process created an item. Retry.')
       id = (await op(this.io, ['item', 'create', '-', '--vault', this.id, '--reveal'], item)).id
-      check((await this.index())[title] === id, 'Cannot confirm a unique vault entry.')
+      const rows: Data[] = await op(this.io, ['item', 'list', '--vault', this.id, '--include-archive'])
+      const same = rows.filter(row => row.title.toLowerCase() === title)
+      if (same.length > 1 && same.some(row => row.id === id)) {
+        // Two computers created this entry together. Withdraw only the one
+        // from this request, so neither computer is stuck on a duplicate.
+        await this.io.run('op', ['item', 'delete', id, '--vault', this.id], {
+          reason: 'Could not remove the duplicate ' + this.name + '/' + title + ' created by this setup. Check that vault before retrying.' })
+        throw new Stop('Another computer is setting up this lab. This computer kept none of its ' + title +
+          ' changes. Finish there, or rerun setup here once that one has stopped.', 'conflict')
+      }
+      check(same.length === 1 && same[0].id === id, 'Cannot confirm a unique vault entry.')
     }
     const saved = await this.fetch(title, id)
     check(Object.entries(values).every(([k, v]) => readField(saved, k) === v),

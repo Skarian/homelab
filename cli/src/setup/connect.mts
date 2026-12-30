@@ -56,7 +56,8 @@ function conflict(names: Map<string, string>, repo: string) {
   return names.has(repo.toLowerCase()) ? copy.newRepoConflict(repo) : undefined
 }
 
-async function create(io: IO, login: string, names: Map<string, string>, name?: string, preview = false) {
+async function create(io: IO, login: string, names: Map<string, string>, name?: string, preview = false,
+  before?: (repo: string) => Promise<void>) {
   const prefix = login + '/'
   const pending = remembered(io, true)
   const resume = pending?.repo.startsWith(prefix) ? pending : undefined
@@ -80,6 +81,8 @@ async function create(io: IO, login: string, names: Map<string, string>, name?: 
   await io.confirm(continuing ? copy.resumeConfirm(repo) : copy.newRepoConfirm(repo), {
     active: continuing ? copy.resumeAccept : copy.newRepoAccept, inactive: copy.newRepoDecline,
     cancelMessage: copy.newRepoCancelled })
+  // Refuse a conflicting destination before publishing anything.
+  await before?.(repo)
   try { return { github: await createConfig(io, login, repo, plan, continuing ? resume : undefined) } }
   catch (error) {
     if (error instanceof Stop && io.cancelHint && !error.message.includes(io.cancelHint)) error.message += '\n' + io.cancelHint
@@ -103,7 +106,8 @@ async function link(gh: GitHub, preview: boolean) {
 
 export type Started = { target: Target, github: GitHub, env: Environment, created: boolean, saved: boolean }
 type Start = { result: Result } | Started
-type StartOptions = { command: 'init' | 'connect', retry: string, preview: boolean, providers: boolean, repo?: string, name?: string }
+type StartOptions = { command: 'init' | 'connect', retry: string, preview: boolean, providers: boolean, repo?: string, name?: string,
+  before?: (repo: string) => Promise<void> }
 
 export async function start(io: IO, opts: StartOptions, available = executable): Promise<Start> {
   const { preview, providers, retry } = opts
@@ -128,7 +132,7 @@ export async function start(io: IO, opts: StartOptions, available = executable):
   let gh: GitHub
   if (createLab) {
     if (!preview) await requireTools(io, available, false)
-    const request = await create(io, login, names, opts.name, preview)
+    const request = await create(io, login, names, opts.name, preview, opts.before)
     if (request.result) return { result: request.result }
     gh = request.github
   } else {

@@ -82,6 +82,37 @@ test('a new-lab preview and a cancelled creation stop before any mutations or va
   assert.equal(existsSync(join(p.home, '.config/homelab')), false)
 })
 
+test('a vault that belongs to another lab is refused before a repository exists', async t => {
+  for (const saved of [false, true]) {
+    const p = new Standalone(t)
+    if (saved) remember(p, 'owner/other-lab', 404)
+    const id = 'v'.repeat(26)
+    p.vaults.push({ id, name: 'example.test' })
+    p.items[id] = {}
+    p.op(['item', 'create', '-', '--vault', id], { title: 'homelab-setup', category: 'LOGIN', fields: [
+      { id: 'receipts', label: 'receipts', type: 'CONCEALED', value: JSON.stringify({ target: { repo: 'owner/homelab', domain: 'example.test' } }) }] })
+    p.writes = []
+    await assert.rejects(p.execute('init', { new: name }), error => {
+      assert.equal(error.code, 'vault_in_use')
+      assert.match(error.message, /belongs to the lab in owner\/homelab/)
+      assert.equal(error.guidance.retry, 'homelab init --repo owner/homelab')
+      return true
+    })
+    assert.equal(p.created, false)
+    assert.deepEqual(p.writes, [])
+    assert.deepEqual(p.calls.filter(s => !s.startsWith('GET ')), [])
+    assert.deepEqual(remembered(p), saved ? { repo: 'owner/other-lab', id: 404 } : undefined)
+    assert.equal(remembered(p, true), undefined)
+  }
+})
+
+test('a new lab asks for each account and vault approval once', async t => {
+  const p = new Standalone(t)
+  await p.execute('init', { new: name })
+  const asked = p.prompts.filter(text => /^Check |Cloudflare domain/.test(text))
+  assert.equal(new Set(asked).size, asked.length, asked.join('\n'))
+})
+
 test('missing workflow scope, a name collision and changed Git contents refuse to overwrite', async t => {
   const p = new Standalone(t)
   p.denied = true

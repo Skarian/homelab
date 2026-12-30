@@ -13,7 +13,10 @@ export async function workflow(journal: Journal, gh: GitHub, entry: Data, name: 
   }
   const title = label + ' ' + entry.attempt
   if (!entry.run) {
-    entry.run = await gh.findDispatch(name, title) ?? await gh.dispatch(name, { ...inputs, receipt: entry.attempt })
+    const request = { ...inputs, receipt: entry.attempt }
+    // Repeating a credential check is harmless. Repeating a deployment is not.
+    entry.run = name === 'credentials' ? await gh.findDispatch(name, title) ?? await gh.dispatch(name, request) :
+      await gh.dispatchOnce(entry, 'sent', () => journal.save(), name, title, request)
     await journal.save()
   }
   try { await gh.wait(entry.run, name, title) }
@@ -24,6 +27,7 @@ export async function workflow(journal: Journal, gh: GitHub, entry: Data, name: 
       entry.failed = entry.run
       delete entry.run
       delete entry.attempt
+      delete entry.sent
       await journal.save()
     }
     throw error

@@ -7,6 +7,7 @@ import { Providers, domain, pair } from './providers.mjs'
 // Interrupt after a provider has committed a write, before the wizard gets
 // its answer. Count the inert GitHub token check too, which creates a run.
 class Interrupted extends Providers {
+  listingDelay = 0
   writesSeen = 0
   ownerCalls = 0
   serviceCalls = 0

@@ -71,7 +71,7 @@ publish_enrollment() {
     --arg key "$RECOVERY_SSH_KEY" --arg hosts "$(jq -c 'map_values({generation,replace_generation,network,alias})' "$HOSTS_FILE")" '
     del(.vars.FAKE_GITHUB, .vars.FAKE_TAILSCALE) |
     .name=$name | .routes=[{pattern:(env.ENROLL_URL | sub("^https://"; "")), custom_domain:true}] |
-    .triggers.crons = (if env.OPERATIONS_TOKEN then ["*/5 * * * *"] else [] end) |
+    .triggers.crons = (if env.LAB_MONITORING == "true" then ["*/5 * * * *"] else [] end) |
     (if env.ALERT_TO then .send_email = [{name:"MAIL",destination_address:env.ALERT_TO}] else . end) |
     .vars += {MONITORING:(env.LAB_MONITORING // "false"), PUBLIC_URL:env.ENROLL_URL, DOMAIN:env.DOMAIN, HOSTS:$hosts, RECOVERY_SSH_KEY:$key,
               TAILSCALE_TAG:$tag, WORKER_COMMIT:(env.GITHUB_SHA // ""), GITHUB_REPO:env.GITHUB_REPOSITORY, TRIAL:(env.TRIAL // "")}' enroll/wrangler.jsonc > "$work/wrangler.json"
@@ -95,11 +95,8 @@ fi
 
 unset RCLONE_DRIVE_CONFIG
 export HOSTS_FILE=$PWD/hosts.json ENROLL_URL=https://enroll.$DOMAIN
-if [[ ${LAB_MONITORING:-} == true ]]; then
-  : "${OPERATIONS_TOKEN:?missing monitoring credential}" "${ALERT_TO:?missing email destination}"
-else
-  unset OPERATIONS_TOKEN ALERT_TO
-fi
+: "${OPERATIONS_TOKEN:?missing operations credential}"
+if [[ ${LAB_MONITORING:-} == true ]]; then : "${ALERT_TO:?missing email destination}"; else unset ALERT_TO; fi
 (shopt -s nullglob; jq -se -f config/validate-hosts.jq --args terraform/hosts/*.tf < "$HOSTS_FILE" >/dev/null)
 worker=homelab-enroll tag=tag:homelab
 [[ ${INSTALLER_OTP:-} =~ ^(otpauth://totp/[^?]*[?]secret=)?([A-Za-z2-7]{32})$ ]] || {

@@ -72,6 +72,8 @@ export const standaloneCopy = {
   resumeConfirm: (repo: string) => `Finish preparing the public repository ${repo}?`,
   resumeAccept: 'Yes, resume',
   newRepoCancelled: 'Cancelled before creating a GitHub repository. Nothing changed.',
+  vaultInUse: (vault: string, repo: string) =>
+    `Your 1Password vault ${vault} already belongs to the lab in ${repo}. No repository was created.`,
   newRepoInterrupted: (repo: string) =>
     `Setup stopped while creating ${repo} before its GitHub ID could be saved. Check ${repo} on GitHub before trying again. If it exists with only the automatically created README, that name is taken, so pick a different name with homelab init --new NAME. If it already has Homelab workflows, run homelab connect ${repo}.`,
   interruptedAfterCreation: (repo: string) => `${repo} is ready on GitHub. Run homelab init --repo ${repo} to continue setup.`,

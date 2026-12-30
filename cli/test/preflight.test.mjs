@@ -245,6 +245,58 @@ test('activation can lose a reply and retry gate checks without publishing twice
   assert.equal(p.jobs.filter(j => j.inputs.activate_revision).length, 1)
 })
 
+test('a lost activation reply with a delayed run listing resumes the original run', { timeout: 60000 }, async t => {
+  const p = await lab(t)
+  await p.execute('preflight')
+  p.lostReply = 'deploy.yml'
+  await assert.rejects(p.execute('activate'), /Dispatch unconfirmed/)
+  p.lostReply = undefined
+  const original = p.jobs.at(-1)
+  const github = p.github
+  let misses = 1
+  p.github = (path, method, data) => {
+    const result = github(path, method, data)
+    if (path.startsWith('actions/workflows/deploy.yml/runs') && misses > 0 &&
+        result.workflow_runs.includes(original)) {
+      misses--
+      return { workflow_runs: result.workflow_runs.filter(run => run !== original) }
+    }
+    return result
+  }
+  // The preflight lookup reads this listing first and hides nothing it needs.
+  misses = 2
+  await p.execute('activate')
+  assert.equal(p.jobs.filter(j => j.inputs.activate_revision).length, 1)
+  assert.equal(p.repoVars.LAB_ENABLED, 'true')
+})
+
+test('activation sends again when GitHub never received the first request, and follows the earliest of duplicates', async t => {
+  const p = await lab(t)
+  await p.execute('preflight')
+  p.lostReply = 'deploy.yml'
+  await assert.rejects(p.execute('activate'), /Dispatch unconfirmed/)
+  p.lostReply = undefined
+  const lost = p.jobs.at(-1)
+  p.jobs.push({ ...lost, id: lost.id + 1, conclusion: 'failure' })
+  await p.execute('activate')
+  assert.equal(p.jobs.filter(j => j.inputs.activate_revision).length, 2)
+
+  const q = await lab(t)
+  await q.execute('preflight')
+  q.lostReply = 'deploy.yml'
+  await assert.rejects(q.execute('activate'), /Dispatch unconfirmed/)
+  q.lostReply = undefined
+  q.jobs.pop()
+  q.worker = false
+  const field = q.item(0, 'homelab-setup').fields.find(f => f.label === 'receipts')
+  const state = JSON.parse(field.value)
+  assert.ok(state.activation.sent, 'the request is recorded before it is sent')
+  state.activation.sent = new Date(Date.now() - 600000).toISOString()
+  field.value = JSON.stringify(state)
+  await q.execute('activate')
+  assert.equal(q.jobs.filter(j => j.inputs.activate_revision).length, 1)
+})
+
 test('a failed first deployment leaves pushes disabled and a retry needs fresh consent', async t => {
   const p = await lab(t)
   await p.execute('preflight')

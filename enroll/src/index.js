@@ -124,6 +124,7 @@ export class Store extends DurableObject {
     const host = desired[name]
     if (!host) return text('this machine is no longer declared in Git', 403)
     if (!Number.isSafeInteger(host.generation) || host.generation < 1) return text('declare a positive install generation', 422)
+    if (!this.approved(name, host.generation)) return text('hosts changed since enrollment was approved; reopen enrollment', 409)
     const record = this.kv.get(`host:${name}`)
     if (record?.generation >= host.generation) {
       console.log(`refused ${name}: generation ${host.generation} already served`)
@@ -131,6 +132,20 @@ export class Store extends DurableObject {
     }
     if (matches.length && host.replace_generation != null) return text('replacement requires new network cards', 403)
     return { name, host, macs, record, matches }
+  }
+
+  declared() {
+    return Object.entries(JSON.parse(this.env.HOSTS ?? '{}')).map(([name, { generation }]) => {
+      const record = this.kv.get('host:' + name)
+      return { name, generation, recorded: record?.generation ?? null, state: record?.state ?? 'pending' }
+    })
+  }
+
+  // The owner approves specific installs. A later deployment cannot reuse
+  // that consent for another host or generation.
+  approved(name, generation) {
+    const approval = this.kv.get('approval')
+    return !approval || approval.some(host => host.name === name && host.generation === generation)
   }
 
   installerFault(detail, message, context = {}) {
@@ -499,12 +514,10 @@ ordering = "network-online"
     if (!this.env.DEPLOY_TOKEN || request.headers.get('Authorization') !== 'Basic ' + btoa('lab:' + password))
       return new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Homelab"' } })
     if (request.headers.get('Accept') === 'application/json') {
-      const hosts = Object.entries(JSON.parse(this.env.HOSTS ?? '{}')).map(([name, { generation }]) => {
-        const record = this.kv.get('host:' + name)
-        return { name, generation, recorded: record?.generation ?? null, state: record?.state ?? 'pending' }
-      })
-      return Response.json({ domain: this.env.DOMAIN, open: Boolean(this.kv.get('open')),
-        locked: this.kv.get('code')?.attempts >= maxAttempts, hosts },
+      const hosts = this.declared(), open = Boolean(this.kv.get('open'))
+      const stale = open && hosts.some(host => host.recorded !== host.generation && !this.approved(host.name, host.generation))
+      return Response.json({ domain: this.env.DOMAIN, open,
+        locked: this.kv.get('code')?.attempts >= maxAttempts, hosts, ...(stale && { stale }) },
       { headers: { 'Cache-Control': 'no-store', Vary: 'Accept' } })
     }
     const escape = value => String(value ?? '—').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
@@ -552,6 +565,7 @@ ordering = "network-online"
   export() {
     const records = Object.fromEntries(this.kv.list())
     delete records.grant
+    delete records.approval
     for (const key of Object.keys(records)) if (localOnly(key)) delete records[key]
     return Response.json(records)
   }
@@ -563,13 +577,28 @@ ordering = "network-online"
       for (const [key] of this.kv.list()) if (!localOnly(key)) this.kv.delete(key)
       for (const [key, value] of entries) if (!localOnly(key)) this.kv.put(key, value)
       this.kv.delete('grant')
+      this.kv.delete('approval')
       if (code) this.kv.put('code', { ...code, counter: Math.max(code.counter ?? -1, this.kv.get('code')?.counter ?? -1) })
       this.kv.put('open', false)
     })
     return text('imported; enrollment closed')
   }
 
-  open(request) {
+  async open(request) {
+    const body = await request.text()
+    if (body) {
+      let approved
+      try { approved = JSON.parse(body)?.approved } catch { return text('invalid enrollment approval', 400) }
+      // Older clients send an empty object without naming the hosts.
+      if (approved !== undefined) {
+        const same = (a, b) => ['name', 'generation', 'recorded', 'state'].every(key => a?.[key] === b[key])
+        const current = this.declared()
+        if (!Array.isArray(approved) || approved.length !== current.length ||
+            !current.every(host => approved.some(row => same(row, host))))
+          return text('hosts changed since they were reviewed', 409)
+        this.kv.put('approval', current.map(({ name, generation }) => ({ name, generation })))
+      } else this.kv.delete('approval')
+    } else this.kv.delete('approval')
     const code = this.kv.get('code')
     if (code?.attempts) this.kv.put('code', { counter: code.counter })
     this.kv.put('open', true)
@@ -582,6 +611,7 @@ ordering = "network-online"
     // Do not disturb an answered install, code replay protection or registered hosts.
     this.kv.put('open', false)
     this.kv.delete('grant')
+    this.kv.delete('approval')
     return Response.json({ open: false }, { headers: { 'Cache-Control': 'no-store' } })
   }
 }

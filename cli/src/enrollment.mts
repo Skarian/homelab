@@ -6,15 +6,18 @@ import { badge, fields, heading, table, type Result } from './output.mts'
 function snapshot(domain: string, response: Data) {
   const reason = 'Unexpected enrollment response. Check the lab domain and deployed enrollment Worker.'
   check(response?.domain === domain && typeof response.open === 'boolean' && typeof response.locked === 'boolean' &&
-    Array.isArray(response.hosts), reason)
+    [undefined, true].includes(response.stale) && Array.isArray(response.hosts), reason)
   const hosts = response.hosts.map(({ name, generation, recorded, state }: Data) => {
     check(typeof name === 'string' && hostName.test(name) && isId(generation) &&
       (recorded === null || isId(recorded)) &&
       ['pending', 'answered', 'registered', 'joined', 'verified'].includes(state), reason)
     return { name, generation, recorded, state }
   })
-  return { url: 'https://enroll.' + domain, open: response.open, locked: response.locked, hosts }
+  return { url: 'https://enroll.' + domain, open: response.open, locked: response.locked, hosts, stale: response.stale === true }
 }
+
+const sameHosts = (a: readonly Data[], b: readonly Data[]) => a.length === b.length &&
+  a.every(host => b.some(row => row.name === host.name && row.generation === host.generation))
 
 function hostBadge(state: string) {
   if (state === 'verified') return badge(state, 'good')
@@ -27,6 +30,8 @@ function describe(view: ReturnType<typeof snapshot>) {
     ? badge('closed', 'muted')
     : view.locked
       ? badge('locked after failed codes', 'bad')
+      : view.stale
+      ? badge('hosts changed, approve again', 'warn')
       : badge('open', 'good')
   return [
     fields({ Enrollment: gate, 'USB address': view.url }),
@@ -69,7 +74,7 @@ export async function enrollment(io: IO, action: string, args: Data): Promise<Re
     throw err
   }
   const open = action === 'open'
-  const change = action !== 'status' && (open !== current.open || (open && current.locked))
+  const change = action !== 'status' && (open !== current.open || (open && (current.locked || current.stale)))
   const effect = open
     ? 'Opens enrollment for eligible hosts and clears any failed-code lockout. A fresh installer code is still required on the machine.'
     : 'Closes enrollment and cancels unused install grants. Already running hosts and active installs keep running.'
@@ -98,13 +103,25 @@ export async function enrollment(io: IO, action: string, args: Data): Promise<Re
   const reason = 'Enrollment change could not be confirmed. Run homelab enrollment status' + repoFlag + ' before retrying.'
   const applySpin = io.spin(open ? 'Opening enrollment...' : 'Closing enrollment...')
   try {
-    check((await client.set(open))?.open === open, reason)
+    check((await client.set(open, current.hosts))?.open === open, reason)
     const verified = await read()
+    // A Worker deployed before approvals were bound ignores the reviewed list.
+    if (open && (verified.stale || !sameHosts(current.hosts, verified.hosts))) {
+      check((await client.set(false))?.open === false, reason)
+      throw new Error('HTTP 409: hosts changed while opening enrollment')
+    }
     check(verified.open === open && (!open || !verified.locked), reason)
     applySpin.done(open ? 'Enrollment is now open' : 'Enrollment is now closed')
     return { data: { ...verified, changed: true }, text: heading(open ? 'Enrollment opened' : 'Enrollment closed') + '\n\n' + describe(verified) }
   } catch (error) {
     io.diagnostics.capture('Confirm enrollment settings', error)
+    if (open && error instanceof Error && /HTTP 409\b/.test(error.message)) {
+      applySpin.fail('Enrollment not opened')
+      throw new Stop('The hosts changed after you reviewed them, so enrollment was not opened.', 'changed', 1, {
+        resolution: 'Review the current hosts, then approve again.',
+        effect: 'Enrollment stays closed until you approve the current hosts.', retry: applyCmd,
+      })
+    }
     applySpin.fail('Enrollment change unconfirmed')
     throw new Stop(reason, 'unconfirmed')
   }

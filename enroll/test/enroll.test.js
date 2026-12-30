@@ -555,6 +555,33 @@ test('owner enrollment checks disclose generations and lockout without machine c
   expect((await read()).hosts).toEqual([{ ...pending, generation: 2, recorded: 1, state: 'registered' }])
 })
 
+test('opening enrollment is bound to the hosts the owner reviewed', async () => {
+  const pending = { name: 'enroll-test', generation: 1, recorded: null, state: 'pending' }
+  const read = () => statusPage('application/json')
+  const open = approved => exports.default.fetch('https://enroll.test/open', { method: 'POST', body: JSON.stringify({ approved }),
+    headers: { Authorization: 'Bearer deploy-test-token', Accept: 'application/json' } })
+  await deploy('POST', '/close')
+  await declare({ second: { generation: 1 } })
+  expect((await open([pending])).status).toBe(409)
+  expect((await read()).open).toBe(false)
+  for (const invalid of [null, 'enroll-test', [null], []]) expect((await open(invalid)).status).toBe(409)
+
+  // A valid approval stops applying when a later deployment changes the target.
+  await declare(hosts)
+  expect((await open([pending])).status).toBe(200)
+  expect((await ready()).status).toBe(200)
+  const code = new TOTP({ secret: seed }).generate()
+  const { token } = await (await authorize(code)).json()
+  await declare({ second: { generation: 1 } })
+  expect(await (await ready()).text()).toBe('no eligible install')
+  expect((await answer(a, token)).status).toBe(409)
+  expect(await read()).toMatchObject({ open: true, stale: true })
+  expect((await open([{ ...pending, name: 'second' }])).status).toBe(200)
+  expect(await read()).not.toHaveProperty('stale')
+  expect((await ready()).status).toBe(200)
+  expect(await (await deploy('GET', '/export')).json()).not.toHaveProperty('approval')
+})
+
 test('only a whole-VM report can satisfy the VM deadline and redeploy preserves its evidence', async () => {
   const nonce = nonceOf(await (await claim()).text())
   await keys(nonce)

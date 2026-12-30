@@ -209,15 +209,15 @@ export async function event(request, name) {
   return new Response('ok')
 }
 
-function authorized(store, request) {
-  return store.env.MONITORING === 'true' && store.env.OPERATIONS_TOKEN &&
-    request.headers.get('Authorization') === 'Bearer ' + store.env.OPERATIONS_TOKEN
+// Inventory and history work on every lab. Only alerts need monitoring.
+export function operator(store, request) {
+  return !!store.env.OPERATIONS_TOKEN && request.headers.get('Authorization') === 'Bearer ' + store.env.OPERATIONS_TOKEN
 }
 
 // Project only the public TLS anchor and tailnet address needed by the
 // read-only PVE client. Never send the enrollment record or an old binding.
 export function inventory(request) {
-  if (!authorized(this, request)) return refused()
+  if (!operator(this, request)) return refused()
   const hosts = Object.entries(JSON.parse(this.env.HOSTS ?? '{}')).map(([name, { generation }]) => {
     const host = this.kv.get('host:' + name)
     if (host?.name !== name || host.generation !== generation)
@@ -229,7 +229,8 @@ export function inventory(request) {
 }
 
 export async function alerts(request) {
-  if (!authorized(this, request)) return refused()
+  if (!operator(this, request)) return refused()
+  if (this.env.MONITORING !== 'true') return new Response('monitoring is disabled', { status: 409 })
   const body = request.method === 'PUT' ? await requestObject(request) : null
   const state = read(this)
   if (request.method === 'PUT') {

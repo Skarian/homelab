@@ -126,6 +126,48 @@ export async function saveDomain(io: IO, previous: string, domain: string) {
   } finally { rmSync(temp, { force: true }) }
 }
 
+function cloudflareReader(io: IO, opts: Options) {
+  let offeredLogin = false
+  return async <T,>(read: () => Promise<T>, replace: boolean) => {
+    try { return await read() }
+    catch (error) {
+      if (!(error instanceof CloudflareLogin) || opts.command !== 'init' || opts.preview || !io.interactive || offeredLogin) throw error
+      offeredLogin = true
+      io.note([error.message, replace ? 'This replaces your local Cloudflare session.' :
+        'This opens your browser and saves a local Cloudflare session.'].join('\n'), 'Cloudflare sign-in')
+      await io.confirm(preflightCopy.signIn, { active: 'Yes, sign in', inactive: 'No, cancel' })
+      await io.terminal('cf', ['auth', 'login', ...(replace ? ['--force'] : [])])
+      return read()
+    }
+  }
+}
+
+// A new lab binds its vault to its repository. Find a vault that already
+// belongs to another lab while there is still nothing to clean up.
+async function checkDestination(io: IO, opts: Options, repo: string): Promise<string> {
+  await reviewReads(io, 'providers', [copy.cloudIntro, '', copy.cloudScope].join('\n'), opts.providers,
+    opts.retry, copy.cloudConfirm, copy.cloudTitle)
+  const read = cloudflareReader(io, opts)
+  await read(() => io.stage(copy.cloudChecking, () => signIns.cf(io)), false)
+  const { domain } = await read(() => chooseDomain(io, opts.requested), true)
+  const name = dedicated(domain)
+  await reviewReads(io, 'vaults', copy.vaultIntro(name, domain + '-recovery', opts.stage ? domain + '-staging' : undefined),
+    opts.vaults, opts.retry + ' --allow-providers', copy.vaultConfirm, copy.vaultTitle)
+  await io.working(copy.vaultChecking, async () => {
+    await signIns.op(io)
+    const vault = await Vault.open(io, name, await op(io, ['vault', 'list']), [metadata])
+    const raw = vault.get(metadata, 'receipts')
+    const owner = raw && decode(raw, 'Invalid setup receipt.').target?.repo
+    if (owner && owner !== repo) throw new Stop(copy.vaultInUse(name, owner), 'vault_in_use', 1, {
+      resolution: 'Continue with that lab, or choose a different domain for a new one.',
+      effect: 'Your existing lab and its saved credentials are unchanged.', retry: 'homelab init --repo ' + owner,
+    })
+    // Also reject a damaged receipt here instead of after creation.
+    new Journal(vault, repo, domain)
+  })
+  return domain
+}
+
 async function inspect(io: IO, opts: Options, target: Target, started?: Started) {
   const previous = target.local ? readDomain(io.cwd) : undefined
   if (io.interactive && !started) io.intro(introTitle(opts))
@@ -162,19 +204,7 @@ async function inspect(io: IO, opts: Options, target: Target, started?: Started)
   else await reviewReads(io, 'providers', [copy.cloudIntro, '', copy.cloudScope].join('\n'), opts.providers,
     opts.retry, copy.cloudConfirm, copy.cloudTitle)
 
-  let offeredLogin = false
-  async function cloudflareRead<T>(read: () => Promise<T>, replace: boolean) {
-    try { return await read() }
-    catch (error) {
-      if (!(error instanceof CloudflareLogin) || opts.command !== 'init' || opts.preview || !io.interactive || offeredLogin) throw error
-      offeredLogin = true
-      io.note([error.message, replace ? 'This replaces your local Cloudflare session.' :
-        'This opens your browser and saves a local Cloudflare session.'].join('\n'), 'Cloudflare sign-in')
-      await io.confirm(preflightCopy.signIn, { active: 'Yes, sign in', inactive: 'No, cancel' })
-      await io.terminal('cf', ['auth', 'login', ...(replace ? ['--force'] : [])])
-      return read()
-    }
-  }
+  const cloudflareRead = cloudflareReader(io, opts)
   await cloudflareRead(() => io.stage(copy.cloudChecking, () => signIns.cf(io)), false)
   const { domain, zone } = await selectDomain(env, stage, previous?.trim(), opts)
   const cfSpin = io.spin(copy.cloudChecking)
@@ -665,8 +695,12 @@ export async function credentials(io: IO, opts: Options, available = executable)
   let started: Started | undefined
   if (opts.command === 'init' && (!target ||
       (io.interactive && target.local && target.repo.toLowerCase() === source.toLowerCase()))) {
-    const choice = await start(io, { ...opts, command: 'init' }, available)
+    let requested: string | undefined
+    const choice = await start(io, { ...opts, command: 'init',
+      before: async repo => { requested = await checkDestination(io, opts, repo) } }, available)
     if ('result' in choice) return choice.result
+    // Those approvals already covered the same accounts, domain and vaults.
+    if (requested) opts = { ...opts, requested, providers: true, vaults: true }
     started = choice
     target = choice.target
     if (!choice.saved || process.env.HOMELAB_REPO) {

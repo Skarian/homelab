@@ -120,10 +120,19 @@ jobs:
           ATTEMPT: ${{ inputs.reason }}
           ENABLED: ${{ vars.LAB_ENABLED }}
           CONFLICT: ${{ inputs.live_test || inputs.trial || inputs.credential_rotation || inputs.receipt || '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           [[ $GITHUB_ACTOR == "$GITHUB_REPOSITORY_OWNER" && $GITHUB_RUN_ATTEMPT == 1 &&
              $ATTEMPT =~ ^[0-9a-f]{24}$ && $GITHUB_SHA == "$REVISION" && $ENABLED != true && -z $CONFLICT ]] || {
             echo 'Run homelab activate as the owner against the approved commit on main.' >&2
+            exit 1
+          }
+          # One approval publishes once. Queued duplicates run after the original.
+          earlier=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&event=workflow_dispatch&per_page=100" |
+            jq --arg title "First deployment $ATTEMPT" --argjson run "$GITHUB_RUN_ID" '[.workflow_runs[] |
+              select(.display_title == $title and .id < $run and .conclusion != "cancelled")] | length')
+          [[ $earlier == 0 ]] || {
+            echo 'An earlier run already used this approval. Run homelab activate to follow it.' >&2
             exit 1
           }
           jq -e 'type == "object" and length == 1 and all(.[]; .generation == 1 and .replace_generation == null)' hosts.json >/dev/null
@@ -229,14 +238,22 @@ jobs:
           DISPATCH_TOKEN: op://${{ env.VAULT }}/github/actions-token
           RECOVERY_SSH_KEY: op://${{ env.VAULT }}/recovery/public-key
 
-      - name: Read the private monitoring settings
-        if: ${{ !inputs.live_test && !inputs.trial && vars.LAB_MONITORING == 'true' }}
+      - name: Read the private operations login
+        if: ${{ !inputs.live_test && !inputs.trial }}
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           OPERATIONS_TOKEN: op://${{ env.VAULT }}/monitoring/password
+
+      - name: Read the alert destination
+        if: ${{ !inputs.live_test && !inputs.trial && vars.LAB_MONITORING == 'true' }}
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           ALERT_TO: op://${{ env.VAULT }}/monitoring/email
 
       - name: Publish enrollment and deploy

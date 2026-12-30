@@ -97,8 +97,15 @@ test('operations sees only current, verified connection details and never the en
     { name: 'third', generation: 1, state: 'joined' },
   ] })
   expect((await call('GET', 'hosts', ops)).status).toBe(401)
+  // A lab can list its hosts and history without turning monitoring on.
   await session(store => { store.env.MONITORING = 'false' })
-  expect((await call('GET', 'inventory', ops)).status).toBe(401)
+  for (const path of ['inventory', 'history']) {
+    expect((await call('GET', path, ops)).status).toBe(200)
+    expect((await call('GET', path, 'wrong')).status).toBe(401)
+  }
+  await session(store => { delete store.env.OPERATIONS_TOKEN })
+  for (const path of ['inventory', 'history'])
+    expect((await call('GET', path, 'undefined')).status).toBe(401)
 })
 
 test('background storage failures survive retry until a successful pass', async () => {
@@ -443,6 +450,6 @@ test('unknown update data cannot clear security issues, opt-out blocks old secre
   expect((await status()).active).toEqual(['first/updates-unknown', 'first/security'])
   await session(store => { store.env.MONITORING = 'false' })
   expect((await report(normal)).status).toBe(401)
-  expect((await call('GET', 'alerts', ops)).status).toBe(401)
+  expect((await call('GET', 'alerts', ops)).status).toBe(409)
   expect(await deliver()).toEqual([])
 })

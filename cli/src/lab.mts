@@ -133,8 +133,8 @@ export class Lab {
         headers: { Accept: 'application/json', Authorization: status },
         reason: 'Could not reach the enrollment Worker. Check the deployed Worker, login and lab DNS.',
       }),
-      set: (open: boolean) => this.io.request(host, open ? '/open' : '/close', {
-        method: 'POST', bearer: token, headers: { Accept: 'application/json' },
+      set: (open: boolean, approved?: Data[]) => this.io.request(host, open ? '/open' : '/close', {
+        method: 'POST', bearer: token, headers: { Accept: 'application/json' }, ...(open && { data: { approved } }),
         reason: 'Enrollment change unconfirmed. Run homelab enrollment status before retrying.',
       }),
     }
@@ -150,7 +150,8 @@ export class Lab {
     check(token && !/\s/.test(token), 'Missing monitoring credential.')
     return this.io.request('enroll.' + this.domain, '/' + path, {
       method: data === undefined ? 'GET' : path === 'alerts' ? 'PUT' : 'POST', data, bearer: token,
-      reason: 'Could not reach the enrollment Worker. Check LAB_MONITORING, the deployed Worker and your token.',
+      reason: path === 'alerts' ? 'Could not read alerts. Check LAB_MONITORING, the deployed Worker and your token.' :
+        'Could not reach the enrollment Worker. Check the deployed Worker and your token.',
     })
   }
 

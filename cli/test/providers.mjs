@@ -206,6 +206,12 @@ export class Providers extends IO {
       }).join('\n')
       return json(Object.values(rows).find(row => [row.title, row.id].includes(key)))
     }
+    if (action === 'delete') {
+      assert.ok(rows[key])
+      delete rows[key]
+      this.writes.push('delete ' + key)
+      return ''
+    }
     assert.ok(['create', 'edit'].includes(action))
     const entry = structuredClone(data)
     if (action === 'create') {

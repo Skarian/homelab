@@ -505,6 +505,8 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
   chmod +x deploy/hosts.sh
   export INSTALLER_OTP=otpauth://totp/Homelab?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
   export RECOVERY_SSH_KEY=fake GITHUB_EVENT_NAME=push
+  # Monitoring is off here. Operations access must still reach the Worker.
+  export OPERATIONS_TOKEN=fixture-operations ALERT_TO=owner@example.invalid
   export RECOVERY_HASHES=$tmp/recovery.json
   jq 'map_values({generation, hash: "fixture-hash"})' hosts.json > "$RECOVERY_HASHES"
   if INSTALLER_OTP=123456 bash deploy/run.sh > rollout 2>&1; then exit 1; fi
@@ -512,7 +514,7 @@ if jq -se -f config/validate-hosts.jq <<< '{"home":{"generation":1}}'; then exit
   unlink enroll/node_modules/.bin/wrangler
   cat > enroll/node_modules/.bin/wrangler <<'SH'
 #!/bin/bash
-jq -e '.INSTALL_TOTP == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" and (has("USB_TOKEN_SHA256") | not)
+jq -e '.INSTALL_TOTP == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" and (has("USB_TOKEN_SHA256") | not) and .OPERATIONS_TOKEN == "fixture-operations" and (has("ALERT_TO") | not)
        and ((.ROOT_HASHES | fromjson).first == {generation: 1, hash: "fixture-hash"})' "$5" >/dev/null
 ! grep -Fq fixture-hash "$3"
 SH

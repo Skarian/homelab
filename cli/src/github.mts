@@ -169,8 +169,32 @@ export class GitHub {
   async findDispatch(workflow: string, title: string): Promise<number | undefined> {
     const recent = await this.api(`actions/workflows/${workflow}.yml/runs?branch=main&event=workflow_dispatch&per_page=100`)
     const matches = recent.workflow_runs.filter((row: Data) => row.display_title === title)
-    check(matches.length <= 1, 'Multiple matching workflow runs found. Review GitHub Actions before continuing.')
-    return matches[0]?.id
+    // Queued duplicates start in order and the first deployment lets only the
+    // earliest one proceed. Follow that run, unless it was cancelled.
+    const usable = matches.filter((row: Data) => row.conclusion !== 'cancelled')
+    const ids = (usable.length ? usable : matches).map((row: Data) => row.id)
+    return ids.length ? Math.min(...ids) : undefined
+  }
+
+  // GitHub can accept a dispatch, lose the reply and list the run late. A
+  // missing run proves nothing until its listing has had time to catch up.
+  async findSent(workflow: string, title: string, sent?: string) {
+    const deadline = sent ? Math.min(Date.now(), Date.parse(sent)) + this.io.listingDelay : 0
+    for (;;) {
+      const run = await this.findDispatch(workflow, title)
+      if (run || !(Date.now() < deadline)) return run
+      await this.io.working('Waiting for GitHub to list the earlier request...', () => delay(5000))
+    }
+  }
+
+  // Record the request durably before sending it, so another session can tell
+  // an unsent request from one whose reply was lost.
+  async dispatchOnce(record: Data, key: string, save: () => Promise<void>, workflow: string, title: string, inputs: Data) {
+    const run = await this.findSent(workflow, title, record[key])
+    if (run) return run
+    record[key] = new Date().toISOString()
+    await save()
+    return this.dispatch(workflow, inputs)
   }
 
   async failedLog(id: number, attempt: number) {

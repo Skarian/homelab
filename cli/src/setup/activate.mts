@@ -48,7 +48,7 @@ export async function activate(journal: Journal, env: Environment, domain: strin
     'Check the first deployment receipt in 1Password.')
   check(!saved?.completed || enabled, 'This lab was disabled after activation. Check its deployment history before re-enabling it.')
   const label = 'First deployment'
-  let run = saved && await gh.findDispatch('deploy', label + ' ' + saved.attempt)
+  let run = saved && await gh.findSent('deploy', label + ' ' + saved.attempt, saved.sent)
   if (saved && (saved.binding !== binding || saved.host !== host || saved.revision !== revision)) {
     check(!enabled && !saved.completed, 'This lab is already active. Check homelab enrollment status.')
     if (run) {
@@ -83,11 +83,9 @@ export async function activate(journal: Journal, env: Environment, domain: strin
     await current()
   }
   if (!run) {
-    if (!saved) {
-      state.activation = { binding, host, revision, attempt }
-      await journal.save()
-    }
-    run = await gh.dispatch('deploy', { activate_revision: revision, reason: attempt })
+    if (!saved) state.activation = { binding, host, revision, attempt }
+    run = await gh.dispatchOnce(state.activation, 'sent', () => journal.save(), 'deploy', title,
+      { activate_revision: revision, reason: attempt })
   }
   io.cancelHint = `Run homelab activate --repo ${gh.repo} to resume checking the enrollment service.`
   try {
@@ -96,6 +94,7 @@ export async function activate(journal: Journal, env: Environment, domain: strin
     if (error instanceof Failed && !enabled) {
       io.diagnostics.capture(label, error)
       state.activation.attempt = hex(12)
+      delete state.activation.sent
       await journal.save()
     }
     throw error

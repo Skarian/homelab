@@ -256,6 +256,8 @@ export function readDomain(root: string) {
 }
 
 export class IO {
+  // Time GitHub gets to list a dispatched run before we send it again.
+  listingDelay = 120_000
   diagnostics = new Diagnostics()
   private activeSpinner?: SpinnerHandle
   private pending = new Map<symbol, string>()

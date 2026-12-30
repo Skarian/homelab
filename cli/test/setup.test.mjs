@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { IO } from '../dist/io.mjs'
+import { IO, Stop } from '../dist/io.mjs'
 import { Providers, domain, id, zone } from './providers.mjs'
 import { Vault, readField, batch } from '../dist/vault.mjs'
 import { options } from '../dist/setup/wizard.mjs'
@@ -199,6 +199,58 @@ test('an unsaved one-time token is reclaimed only after confirmation and a fresh
   await p.execute()
   assert.deepEqual(revoked(p), ['revoke ' + orphan])
   assert.equal(Object.keys(p.tokens).length, 4)
+})
+
+test('two computers finishing the same setup never leave a saved credential that was revoked', async t => {
+  const saves = (args, opts) => args[0] === 'item' && ['create', 'edit'].includes(args[1]) &&
+    opts?.data?.fields?.some(f => /^homelab-(?!setup|check)/.test(f.label))
+  // Pause the first computer before or after it saves a new token while a
+  // second one takes over, optionally stopping that one partway through.
+  for (const after of [false, true]) for (const stop of [0, 1, 2, 3]) {
+    const p = new Providers(t)
+    p.listingDelay = 0
+    const run = p.run.bind(p)
+    let raced = false
+    const other = Object.assign(Object.create(p), { run })
+    let seen = 0
+    other.request = async (...args) => {
+      const deleting = args[2]?.method === 'DELETE'
+      if (deleting && stop === 1) throw new Stop('second computer stopped before revoking')
+      const issuing = args[2]?.method === 'POST' && /\/tokens$|\/keys$/.test(args[1])
+      const result = await p.constructor.prototype.request.apply(p, args)
+      if (deleting && stop === 2) throw new Stop('second computer stopped after revoking')
+      if (issuing && stop === 3 && ++seen === 1) throw new Stop('second computer stopped after issuing')
+      return result
+    }
+    p.run = async (tool, args, opts) => {
+      if (raced || tool !== 'op' || !saves(args, opts)) return run(tool, args, opts)
+      raced = true
+      const result = after ? run(tool, args, opts) : undefined
+      try { await other.execute() } catch (error) { assert.ok(error instanceof Stop, error.stack) }
+      return after ? result : run(tool, args, opts)
+    }
+    try { await p.execute() } catch (error) { assert.ok(error instanceof Stop, error.stack) }
+    assert.ok(raced)
+    p.run = run
+    await p.execute()
+    await p.proof()
+    const label = JSON.stringify({ after, stop })
+    const live = new Set([...Object.keys(p.tokens), ...Object.keys(p.keys)])
+    let checked = 0
+    for (const item of Object.values(p.items[p.vaults[0].id])) for (const f of item.fields) {
+      if (!/^homelab-(?!setup|check)/.test(f.label) || !f.value.startsWith('{')) continue
+      const { id } = JSON.parse(f.value)
+      assert.ok(live.has(id), label + ' ' + item.title + ' was revoked')
+      checked++
+    }
+    assert.ok(checked >= 5, label + ' checked ' + checked)
+    assert.equal(p.state().replacing, undefined, label)
+    const names = [...Object.values(p.tokens).map(v => v.name), ...Object.values(p.keys).map(v => v.description)]
+    assert.equal(new Set(names).size, names.length)
+    const settled = p.snapshot()
+    await p.execute()
+    assert.deepEqual(p.snapshot(), settled, label)
+  }
 })
 
 test('a missing or changed vault, domain or protected branch never silently rebinds', async t => {
