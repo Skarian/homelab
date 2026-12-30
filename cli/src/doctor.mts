@@ -136,7 +136,7 @@ export async function doctor(io: IO, args: Data, available = executable): Promis
         message: detail,
         resolution: copy.switchRepoHint,
         effect: 'Checks the saved repository and optional local checkout.',
-        retry: 'homelab doctor',
+        retry: 'homelab doctor' + io.repoFlag,
       })
     }
   }
@@ -162,9 +162,9 @@ export async function doctor(io: IO, args: Data, available = executable): Promis
   const issues = diagnostics.map(d => d.message)
   // Keep data.next strictly plain text (no ANSI escapes) for --json consumers.
   const nextData = issues.length
-    ? 'Fix the items above, then run homelab doctor' + (args.providers ? ' --providers' : '') + ' again.'
+    ? 'Fix the items above, then run homelab doctor' + io.repoFlag + (args.providers ? ' --providers' : '') + ' again.'
     : !repo && !args['tools-only'] ? copy.doctorNoRepo
-      : 'Run homelab init to review your setup plan.'
+      : 'Run homelab init' + io.repoFlag + ' to review your setup plan.'
   const nextText = issues.length || args.providers || args['tools-only'] || !repo
     ? nextData
     : section('Next steps', [

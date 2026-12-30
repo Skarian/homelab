@@ -19,7 +19,7 @@ export const policyCopy = {
   conflict: 'Someone edited your Tailscale policy while you were reviewing it, so nothing was overwritten. Run setup again to see a fresh preview.',
   external: 'Your Tailscale policy is managed outside Tailscale. Add the proposed rules to your policy source of truth, then run setup again.',
   missingVersion: 'Tailscale did not return a policy version, so setup cannot guard against simultaneous edits. Try again in a moment.',
-  tester: 'Staging tester Tailscale email (press Enter to use your own login)',
+  tester: 'Staging tester Tailscale login (press Enter to use your own login)',
   ownerAccess: (owner: string) => `Allow ${owner} root SSH and Proxmox UI access (TCP 22, 8006) to production hosts`,
   ciAccess: 'Allow GitHub Actions root SSH and Proxmox API access (TCP 22, 8006) to production and test hosts',
   dashboards: (owner: string) => `Allow ${owner} and GitHub Actions HTTPS access (TCP 443) to dashboards`,

@@ -14,11 +14,12 @@ import { badge, fields, heading, section, type Result } from '../output.mts'
 import { dedicated, Journal, metadata, op, stable, Vault } from '../vault.mts'
 import { chooseDomain, Cloudflare, slots as cfSlots } from './cloudflare.mts'
 import { clientFields, federation, slots as tsSlots, Tailnet, trustBinding, verifyClient } from './tailnet.mts'
-import { collectOwner, email, generate, otp, terms, verifyKey } from './access.mts'
+import { collectOwner, email, generate, isLogin, otp, terms, verifyKey } from './access.mts'
 import { drive, driveConnections, savedDriveProjects } from './drive.mts'
 import { savedCredential } from './issuance.mts'
 import { staging } from './staging.mts'
 import { production, trial, type Schema } from './proof.mts'
+import { confirmMove, finishMove, moveRecord, moveSteps, newRecord, refused, reviewMove, staleToken, type Move } from './move.mts'
 import { accounts, verifyBinding, workflow } from './rollout.mts'
 import { setupCopy } from './setup-copy.mts'
 import { activate } from './activate.mts'
@@ -144,7 +145,7 @@ function cloudflareReader(io: IO, opts: Options) {
 
 // A new lab binds its vault to its repository. Find a vault that already
 // belongs to another lab while there is still nothing to clean up.
-async function checkDestination(io: IO, opts: Options, repo: string): Promise<string> {
+async function checkDestination(io: IO, opts: Options, repo: string): Promise<{ domain: string, move?: Move }> {
   await reviewReads(io, 'providers', [copy.cloudIntro, '', copy.cloudScope].join('\n'), opts.providers,
     opts.retry, copy.cloudConfirm, copy.cloudTitle)
   const read = cloudflareReader(io, opts)
@@ -153,22 +154,22 @@ async function checkDestination(io: IO, opts: Options, repo: string): Promise<st
   const name = dedicated(domain)
   await reviewReads(io, 'vaults', copy.vaultIntro(name, domain + '-recovery', opts.stage ? domain + '-staging' : undefined),
     opts.vaults, opts.retry + ' --allow-providers', copy.vaultConfirm, copy.vaultTitle)
-  await io.working(copy.vaultChecking, async () => {
+  const { vault, state, owner, list } = await io.working(copy.vaultChecking, async () => {
     await signIns.op(io)
-    const vault = await Vault.open(io, name, await op(io, ['vault', 'list']), [metadata])
+    const list = await op(io, ['vault', 'list'])
+    const vault = await Vault.open(io, name, list, [metadata, 'github'])
     const raw = vault.get(metadata, 'receipts')
     const owner = raw && decode(raw, 'Invalid setup receipt.').target?.repo
-    if (owner && owner !== repo) throw new Stop(copy.vaultInUse(name, owner), 'vault_in_use', 1, {
-      resolution: 'Continue with that lab, or choose a different domain for a new one.',
-      effect: 'Your existing lab and its saved credentials are unchanged.', retry: 'homelab init --repo ' + owner,
-    })
     // Also reject a damaged receipt here instead of after creation.
-    new Journal(vault, repo, domain)
+    return { vault, list, owner, state: new Journal(vault, owner || repo, domain).state }
   })
-  return domain
+  if (!owner || owner === repo) return { domain }
+  const move = await reviewMove(io, vault, state, repo, domain, list)
+  await confirmMove(io, move, repo, !!vault.get('github', 'actions-token'))
+  return { domain, move }
 }
 
-async function inspect(io: IO, opts: Options, target: Target, started?: Started) {
+async function inspect(io: IO, opts: Options, target: Target, started?: Started, approved?: Move) {
   const previous = target.local ? readDomain(io.cwd) : undefined
   if (io.interactive && !started) io.intro(introTitle(opts))
   const setup = opts.command === 'init' && !opts.preview && io.interactive
@@ -264,7 +265,22 @@ async function inspect(io: IO, opts: Options, target: Target, started?: Started)
   for (const selected of [name, recovery.name])
     check(![legacyStage, domain + '-staging'].includes(selected.toLowerCase()), 'The staging vault cannot be used for production.')
   const vault = await io.working('Reading saved lab credentials...', () => Vault.open(io, name, list, [...Object.keys(production), metadata]))
-  const journal = new Journal(vault, github.repo, domain)
+  const receipt = vault.get(metadata, 'receipts')
+  const owner = receipt && decode(receipt, 'Invalid setup receipt.').target?.repo
+  let move: Move | undefined
+  if (owner && owner !== github.repo) {
+    // The repository can already exist when setup stopped before the move was
+    // saved. Never move a lab back into the shared source repository.
+    if (opts.command !== 'init' || target.local || github.repo.toLowerCase() === source.toLowerCase() ||
+      github.variables.LAB_ENABLED === 'true' || env.secrets.OP_SERVICE_ACCOUNT_TOKEN) throw refused(vault.name, owner, '')
+    const { state } = new Journal(vault, owner, domain)
+    move = await reviewMove(io, vault, state, github.repo, domain, list)
+    if (!opts.preview && stable(approved) !== stable(move)) await confirmMove(io, move, github.repo, !!vault.get('github', 'actions-token'))
+  }
+  const journal = new Journal(vault, github.repo, domain, move && moveRecord(move, vault, github.repo))
+  // A vault from before setup records has no owner to compare. Its GitHub
+  // token cannot be assumed to cover a repository that was never set up.
+  if (!receipt && vault.get('github', 'actions-token') && !env.secrets.OP_SERVICE_ACCOUNT_TOKEN) journal.state.moved = newRecord(vault)
   const binding = journal.state.binding ?? {}
   check(!binding.staging || (vault.id !== binding.staging && recovery.id !== binding.staging),
     'The staging vault cannot be used for production.')
@@ -307,7 +323,7 @@ async function inspect(io: IO, opts: Options, target: Target, started?: Started)
   const groups = opts.resume && !journal.state.rotation ? new Set<string>() : selectGroups(opts, active, journal.state.rotation)
   const fleet = [...groups].some(g => !['staging', 'certificate'].includes(g))
   return { io, github, env, stage, previous, sync, domain, cf, tenant, vault, recovery, test, vaults, disabled,
-    journal, identity, active, protectBackup, targets, groups, fleet, review: opts.review }
+    move, journal, identity, active, protectBackup, targets, groups, fleet, review: opts.review }
 }
 
 type Setup = Awaited<ReturnType<typeof inspect>>
@@ -355,6 +371,14 @@ function plan(lab: Setup, available: typeof executable) {
     gaps.push(change)
     displayGaps.push(copy.planEnableWorkflows(lab.disabled.map(name => name + '.yml')))
   }
+  const moved = journal.state.moved
+  if (moved && !moved.done) {
+    const steps = moveSteps({ ...moved, token: staleToken(journal) ? moved.token : undefined }, !!lab.move?.account, github.repo)
+    if (moved.token) steps.push('Ask you to revoke the old GitHub token')
+    if (lab.move) steps.unshift(`Move the unfinished lab from ${lab.move.from} to ${github.repo}`)
+    gaps.push(...steps)
+    displayGaps.push(...steps)
+  }
   const needed: string[] = [], prepare: string[] = []
   const newClients: string[] = []
   for (const { vault, title, label } of driveConnections(lab.vault, lab.test)) {
@@ -385,7 +409,7 @@ function plan(lab: Setup, available: typeof executable) {
   const needsKey = !vault.get('recovery', 'public-key')
   if (needsKey) prepare.push(setupCopy.ssh)
   if (!env.get('ACME_TERMS')) prepare.push(setupCopy.agreement)
-  if (!vault.get('github', 'actions-token') || groups.has('github'))
+  if (!vault.get('github', 'actions-token') || staleToken(journal) || groups.has('github'))
     prepare.push(setupCopy.github)
   if (groups.has('tailscale') || (!groups.size && (lab.review || tenant.needsKey(journal, env, lab.stage)))) {
     prepare.push(setupCopy.tailscale)
@@ -544,6 +568,8 @@ async function validate(lab: Setup, gaps: string[]) {
     check(raw || !journal.state.checks?.[target.name]?.passed, 'Restore the missing ' + target.name + ' verification record from 1Password.')
     if (!raw) continue
     const proof = decode(raw, 'Invalid credential verification record.')
+    // A move keeps the old result until the new repository has its own.
+    if (journal.state.moved?.from && proof.repo === journal.state.moved.from) continue
     check(proof.repo === github.repo && proof.vault === v.id && (proof.domain ?? domain) === domain &&
       proof.environment === target.name, 'The verification record belongs to a different lab.')
     for (const [title, [id]] of Object.entries(proof.items as Record<string, [string, number]>))
@@ -567,7 +593,7 @@ async function validate(lab: Setup, gaps: string[]) {
     savedDriveProjects(vault, lab.test, lab.stage, error => problems.add(error.message))
   for (const [title, label] of [['dashboards', 'owner'], ['dashboards', 'email'], ['monitoring', 'email']]) {
     const address = vault.get(title, label)
-    if (address && !email.test(address)) problems.add('Check the email address in ' + title + '/' + label + ' in 1Password.')
+    if (address && !(label === 'owner' ? isLogin : (value: string) => email.test(value))(address)) problems.add('Check the ' + (label === 'owner' ? 'Tailscale login' : 'email address') + ' in ' + title + '/' + label + ' in 1Password.')
   }
   for (const [slot, [title, keys]] of Object.entries(cfSlots)) await inspectValue(() => {
     const { existing } = savedCredential(vault, slot, title, keys)
@@ -670,6 +696,7 @@ async function reconcile(lab: Setup) {
     await journal.save()
   }
   await accounts(journal, lab.targets.map(([env]) => env))
+  if (init) await finishMove(journal, github.repo)
   if (rotation) {
     try { await journal.finish() }
     catch (error) {
@@ -692,16 +719,17 @@ export async function credentials(io: IO, opts: Options, available = executable)
       retry: opts.retry + ' --dry-run' + (io.json ? ' --json' : ' --no-input'),
     })
   let target = opts.name ? undefined : await selection(io, opts.repo)
-  let started: Started | undefined
+  let started: Started | undefined, approved: Move | undefined
   if (opts.command === 'init' && (!target ||
       (io.interactive && target.local && target.repo.toLowerCase() === source.toLowerCase()))) {
-    let requested: string | undefined
+    let requested: string | undefined, move: Move | undefined
     const choice = await start(io, { ...opts, command: 'init',
-      before: async repo => { requested = await checkDestination(io, opts, repo) } }, available)
+      before: async repo => { ({ domain: requested, move } = await checkDestination(io, opts, repo)) } }, available)
     if ('result' in choice) return choice.result
     // Those approvals already covered the same accounts, domain and vaults.
     if (requested) opts = { ...opts, requested, providers: true, vaults: true }
     started = choice
+    approved = move
     target = choice.target
     if (!choice.saved || process.env.HOMELAB_REPO) {
       const next = { ...opts, repo: target.repo, name: undefined }
@@ -710,7 +738,7 @@ export async function credentials(io: IO, opts: Options, available = executable)
   }
   if (!target) throw new Stop(copy.missingRepoError, 'input_required', 3)
   if (!started?.created) await io.working('Checking local setup tools...', () => requireTools(io, available, opts.preview))
-  const lab = await inspect(io, opts, target, started)
+  const lab = await inspect(io, opts, target, started, approved)
   if (opts.resume && !lab.journal.state.rotation)
     return { data: { repo: lab.github.repo, domain: lab.domain, rotated: [], alreadyFinished: true },
       text: 'This rotation already finished. No changes were made.' }

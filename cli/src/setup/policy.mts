@@ -1,7 +1,7 @@
 import { check, decode, Stop, type Data } from '../io.mts'
 import { providerMessage } from '../diagnostics.mts'
 import { stable } from '../vault.mts'
-import { email } from './access.mts'
+import { isLogin } from './access.mts'
 import { policyDocument } from './hujson.mts'
 import { ownerCopy, policyCopy as copy } from './setup-copy.mts'
 import type { Tailnet } from './tailnet.mts'
@@ -25,7 +25,7 @@ function array<T>(parent: Data, key: string): T[] {
 }
 
 function matches(sources: string[], source: string) {
-  return sources.includes(source) || (email.test(source) && sources.includes('autogroup:member'))
+  return sources.includes(source) || (isLogin(source) && sources.includes('autogroup:member'))
 }
 
 function includesPort(spec: string, port: number) {
@@ -40,7 +40,7 @@ function includesPort(spec: string, port: number) {
 // Check the explicit paths independently. A wildcard isn't a substitute for
 // a lab rule when the owner later removes the tailnet's broad default.
 export async function planPolicy(tenant: Tailnet, document: ReturnType<typeof policyDocument>, owner: string, staging: boolean) {
-  check(email.test(owner), 'Check the Tailscale owner email in 1Password before granting access.')
+  check(isLogin(owner), 'Check the Tailscale owner login in 1Password before granting access.')
   const { policy } = document
   for (const key of ['tagOwners', 'grants', 'acls', 'ssh', 'autoApprovers']) {
     check(!Object.keys(policy).some(k => k !== key && k.toLowerCase() === key.toLowerCase()),
@@ -129,10 +129,10 @@ export async function planPolicy(tenant: Tailnet, document: ReturnType<typeof po
       changes.push(copy.approveService)
     }
     const existing = [...grants, ...legacy].some(rule => rule.src.some((user: string) =>
-      email.test(user) && covered(user, service, 443)))
+      isLogin(user) && covered(user, service, 443)))
     if (!existing) {
       const tester = await tenant.io.ask(copy.tester, { defaultValue: owner, placeholder: owner }) || owner
-      check(email.test(tester), 'Use the Tailscale login email of an authorized staging tester.')
+      check(isLogin(tester), 'Use the Tailscale login of an authorized staging tester.')
       allow(copy.staging(tester), [tester], [service], [443])
     }
   }

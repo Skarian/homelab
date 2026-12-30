@@ -73,7 +73,22 @@ export const standaloneCopy = {
   resumeAccept: 'Yes, resume',
   newRepoCancelled: 'Cancelled before creating a GitHub repository. Nothing changed.',
   vaultInUse: (vault: string, repo: string) =>
-    `Your 1Password vault ${vault} already belongs to the lab in ${repo}. No repository was created.`,
+    `Your 1Password vault ${vault} already belongs to the lab in ${repo}.`,
+  moveChecking: (repo: string) => `Checking whether ${repo} has been used...`,
+  moveRefused: (reason: string) => `Setup can only move a lab that was never deployed. This one can’t move because ${reason}`,
+  moveTitle: 'Move your unfinished lab',
+  movePlan: (from: string, repo: string, steps: string[]) => [
+    `The unfinished lab in ${from} was never deployed, so ${repo} can take it over.`,
+    '',
+    '  - Keep your vault, Cloudflare tokens and buckets, Google Drive access, recovery key and contact details',
+    ...steps.map(step => '  - ' + step),
+    `  - Leave the files, variables and secrets in ${from} as they are. Setup stops working from there`,
+  ].join('\n'),
+  moveConfirm: (from: string, repo: string) => `Move this lab from ${from} to ${repo}?`,
+  moveCancelled: (from: string) => `Cancelled. The lab still belongs to ${from}.`,
+  moveToken: (from: string | undefined, repo: string) => from
+    ? `The new token for ${repo} works. Revoke only the older Homelab enrollment token, which was for ${from}.`
+    : `The new token for ${repo} works. Revoke the older Homelab enrollment token.`,
   newRepoInterrupted: (repo: string) =>
     `Setup stopped while creating ${repo} before its GitHub ID could be saved. Check ${repo} on GitHub before trying again. If it exists with only the automatically created README, that name is taken, so pick a different name with homelab init --new NAME. If it already has Homelab workflows, run homelab connect ${repo}.`,
   interruptedAfterCreation: (repo: string) => `${repo} is ready on GitHub. Run homelab init --repo ${repo} to continue setup.`,
@@ -232,6 +247,8 @@ export const standaloneCopy = {
   revisionChangedError: (repo: string, source: string) => `The contents of ${repo} changed while setting it up for ${source}. Check ${repo} on GitHub before continuing.`,
   missingWorkflowsError: (repo: string, workflows: string[]) => `${repo} is missing required workflows on main (${workflows.join(', ')}). Check the starter caller workflows in your repository, then try again.`,
   actionsDisabledError: (repo: string) => `GitHub Actions is disabled on ${repo}. Enable Actions at https://github.com/${repo}/actions, then run homelab init again.`,
+  actionsLocalOnlyError: (repo: string, link: string) => `GitHub only lets ${repo} run its own actions, so the Homelab workflows cannot start. Choose “Allow all actions and reusable workflows” at ${link}, then run homelab init again.`,
+  actionsSelectedWarning: (source: string, link: string) => `This repository only runs selected actions. Allow GitHub’s own actions and ${source}/* at ${link}, plus any other action a failed run names.`,
   invalidRepoNameError: 'Use letters, numbers, hyphens, underscores or periods for the repository name.',
   invalidRepoFormatError: 'Use owner/name for the GitHub repository, for example maya/homelab-config.',
   repoNotFoundError: (repo: string) => `Could not find ${repo} on GitHub. Check the repository name and your GitHub sign-in, then try again.`,

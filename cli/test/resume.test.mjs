@@ -116,12 +116,14 @@ async function rehearse(t, mode, denyAccess) {
       assert.equal(p.writes.length, prior)
       p.ownerReviewed = true
     }
+    // A token saved before its test run was confirmed is tested again.
+    const retested = p.vaults.length && p.item(0, 'github')?.fields.some(f => f.label === 'homelab-test' && f.value === 'pending')
     await run(p)
     await p.proof()
     if (staging) await p.proof('staging')
     for (const k of ['vaults', 'tokens', 'keys', 'access', 'services', 'records', 'buckets'])
       assert.equal(Object.keys(p[k]).length, Object.keys(complete[k]).length, k + ' after write ' + i)
-    assert.equal(p.jobs.length, complete.jobs.length + Number(!!p.lostCheck))
+    assert.equal(p.jobs.length, complete.jobs.length + Number(!!p.lostCheck || !!retested))
     assert.equal(p.jobs.filter(j => j.conclusion === 'success').length, staging ? 2 : 1)
     const before = p.snapshot()
     await run(p)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { GitHub, subjectPrefix } from '../dist/github.mjs'
@@ -168,6 +168,26 @@ for (const interrupt of ['seed', 'reply']) test('resume after lost ' + interrupt
   assert.equal(p.calls.filter(s => s === 'POST /user/repos').length, 1)
   assert.equal(p.calls.filter(s => s === 'PATCH git/refs/heads/main').length, 1)
   assert.equal(remembered(p).repo, repo)
+})
+
+test('linking a finished lab still honours options that ask for a change', async t => {
+  const p = new Standalone(t)
+  await p.execute('init', { new: name })
+  const choose = p.choose.bind(p)
+  p.choose = (message, choices) => {
+    const existing = choices.find(c => c.value === 'existing' || c.value === repo)
+    return existing ? existing.value : choose(message, choices)
+  }
+  const link = args => {
+    rmSync(join(p.home, '.config/homelab/repository.json'), { force: true })
+    return p.execute('init', args)
+  }
+  const linked = await link({})
+  assert.equal(linked.data.verified, undefined)
+  assert.equal(p.envs.staging, undefined)
+  await assert.rejects(link({ domain: 'other.example' }), /LAB_DOMAIN|domain/)
+  assert.equal((await link({ staging: true })).data.verified, true)
+  assert.ok(p.envs.staging)
 })
 
 test('a second computer connects through GitHub alone, including preview, ID verification and explicit overrides', async t => {

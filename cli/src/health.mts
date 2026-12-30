@@ -1,9 +1,12 @@
 import { providerMessage } from './diagnostics.mts'
-import { allReads, check, safe, type Data } from './io.mts'
+import { allReads, check, safe, Stop, type Data } from './io.mts'
 import { Lab } from './lab.mts'
 import { badge, fields, heading, percent, relative, section, table, utc, type Result } from './output.mts'
 
+const off = 'Monitoring is off for this lab. To collect reports and alerts, set LAB_MONITORING to true in the GitHub repository variables and run Deploy on main.'
+
 function monitoring(state: Data) {
+  if (state === null) throw new Stop(off, 'disabled')
   check(typeof state.enabled === 'boolean' && Array.isArray(state.active) &&
     state.active.every((a: unknown) => typeof a === 'string') && Array.isArray(state.history) &&
     state.jobs && state.reports && state.backups, 'Invalid Worker health response.')
@@ -20,6 +23,7 @@ const jobIncidents: Record<string, string> = {
 
 const hostIncidents: Record<string, string> = {
   offline: 'offline',
+  collection: 'health checks failing on the host',
   enrollment: 'enrollment waiting',
   'device-key': 'Tailscale key expires soon',
   'backup-failed': 'backup failed',
@@ -54,7 +58,7 @@ export function describeIncident(id: string): string {
 }
 
 function statusBadge(status: string) {
-  if (status === 'healthy') return badge(status, 'good')
+  if (status === 'healthy' || status === 'online') return badge(status, 'good')
   if (status === 'degraded' || status === 'stale' || status === 'waiting') return badge(status, 'warn')
   if (status === 'unreachable') return badge(status, 'bad')
   return badge(status, 'muted')
@@ -99,15 +103,23 @@ export async function alerts(lab: Lab, command: string): Promise<Result> {
 
 export async function health(lab: Lab, command: string, live: boolean, name?: string): Promise<Result> {
   const spin = lab.io.spin(live ? `Checking ${lab.domain} and live host status...` : `Checking ${lab.domain}...`)
-  let all: Awaited<ReturnType<Lab['hosts']>>, state: Data, resources: Data[]
+  let all: Awaited<ReturnType<Lab['hosts']>>, state: Data, resources: Data[] | undefined
   try {
     all = await lab.hosts()
     const hosts = all.filter(h => !name || h.name === name)
-    check(!name || hosts.length, 'Unknown host. Run homelab host list to see available hosts.')
-    state = monitoring(await lab.worker('alerts'))
+    check(!name || hosts.length, 'Unknown host. Run homelab host list' + lab.io.repoFlag + ' to see available hosts.')
+    const reply = await lab.worker('alerts')
+    const monitored = reply !== null
+    state = monitored ? monitoring(reply) : { active: [], reports: {}, backups: {}, jobs: {} }
     // PDM can serve an old aggregate during a disconnect. Query each remote
     // directly as well, and make incomplete live coverage visible.
-    resources = live ? await lab.pdm('resources/list?max-age=0') : []
+    let liveIssue = ''
+    if (live) try { resources = await lab.pdm('resources/list?max-age=0') }
+    catch (error) {
+      if (error instanceof Stop && ['cancelled', 'input_required'].includes(error.code)) throw error
+      // Reports from the Worker are still worth showing.
+      liveIssue = 'Live check unavailable. ' + lab.io.diagnostics.capture('Read Proxmox Datacenter Manager', error)
+    }
     const active = state.active.filter((id: string) => !name || id.startsWith(name + '/'))
     const rows = await allReads(hosts.map(async h => {
       const report = state.reports[h.name]
@@ -115,7 +127,7 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
       const fresh = !!current && report.at <= Date.now() && Date.now() - report.at < 15 * 60_000
       const incidents = active.filter((id: string) => id.startsWith(h.name + '/'))
       let online: boolean | undefined
-      if (live && h.state === 'verified') {
+      if (resources && h.state === 'verified') {
         const matches = resources.filter(r => r.remote === h.name)
         const action = 'Read Proxmox Datacenter Manager status for ' + h.name
         for (const match of matches) if (match.error)
@@ -134,16 +146,21 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
           online = false
         }
       }
-      const status = h.state !== 'verified' ? h.state : !current ? 'waiting' : !fresh ? 'stale' :
+      const status = h.state !== 'verified' ? h.state : !monitored ? online === undefined ? 'unmonitored' :
+        online ? 'online' : 'unreachable' : !current ? 'waiting' : !fresh ? 'stale' :
         online === false ? 'unreachable' : incidents.length ? 'degraded' : 'healthy'
       return { name: h.name, generation: h.generation, status, online, incidents,
         report: current ? report : null, backup: state.backups[h.name] ?? null }
     }))
     spin.clear()
-    const healthy = !!rows.length && !active.length && rows.every(row => row.status === 'healthy')
+    const good = ['healthy', ...(monitored ? [] : ['unmonitored', 'online'])]
+    const passed = !!rows.length && !active.length && !liveIssue && rows.every(row => good.includes(row.status))
+    // Without monitoring there is no evidence either way.
+    const healthy = monitored || !passed ? passed : null
     const issues = [
       ...(!rows.length ? ['No hosts are enrolled.'] : []),
-      ...rows.filter(h => h.status !== 'healthy').map(h => h.name + ' is ' + h.status +
+      ...(liveIssue ? [liveIssue] : []),
+      ...rows.filter(h => !good.includes(h.status)).map(h => h.name + ' is ' + h.status +
         (h.report?.at ? '. Last report ' + utc(h.report.at) : '')),
       ...active.map(describeIncident),
     ]
@@ -152,12 +169,12 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
       backup: 'https://backup.' + lab.domain,
       enrollment: 'https://enroll.' + lab.domain + '/status',
     }
-    const summaryBadge = healthy
+    const summaryBadge = healthy === null ? badge('not monitored', 'muted') : healthy
       ? badge('healthy', 'good')
       : rows.length
         ? badge('needs attention', 'warn')
         : badge('no hosts enrolled yet', 'muted')
-    const emailState = state.enabled ? 'Alert emails on' : 'Alert emails muted'
+    const emailState = !monitored ? 'Monitoring off' : state.enabled ? 'Alert emails on' : 'Alert emails muted'
     const lines: string[] = [
       heading(`${safe(lab.domain)}  ${summaryBadge.text}`, emailState),
       table(
@@ -169,6 +186,8 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
         'No machines are listed in hosts.json yet. Once you add a host and deploy, its status will appear here.',
       ),
     ]
+    if (!monitored) lines.push(off)
+    if (liveIssue) lines.push(liveIssue)
     if (active.length) lines.push(section('Active alerts', active.map((id: string) => '  ! ' + describeIncident(id))))
     if (command === 'status') {
       const jobs = Object.entries(state.jobs as Record<string, Data>)
@@ -177,10 +196,10 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
       lines.push(section('Links', [fields({ Management: urls.management, Backups: urls.backup, Enrollment: urls.enrollment }, '  ')]))
     }
     return {
-      data: { domain: lab.domain, healthy, emailEnabled: state.enabled, hosts: rows, active, issues,
+      data: { domain: lab.domain, healthy, monitoring: monitored, emailEnabled: state.enabled ?? null, hosts: rows, active, issues,
         ...(name ? {} : { jobs: state.jobs }), ...(command === 'status' && { urls }) },
       text: lines.join('\n\n'),
-      exit: command === 'health' && !healthy ? 4 : 0,
+      exit: command === 'health' && !passed ? 4 : 0,
     }
   } catch (err) {
     spin.fail('Could not check lab status')

@@ -11,6 +11,30 @@ repository, and progress is saved in your lab's 1Password vault. There is no
 setup server or bootstrap vault. Run setup only from a released CLI or
 reviewed code because it uses your provider permissions.
 
+## Move an unfinished lab
+
+A lab vault belongs to one repository. If setup stopped before the lab was
+ever deployed, for example in a combined `homelab` checkout, run
+`homelab init --new homelab-config` to move it to its own repository.
+
+Setup first checks that the old lab is unused. It refuses if `LAB_ENABLED` is
+true, a first deployment was requested, the enrollment Worker is published,
+`hosts.json` on `main` lists a host, a credential rotation is unfinished, a
+staging environment exists or a workflow could still be running. Nothing is
+created until those checks pass and you confirm the move.
+
+| Kept | Replaced for the new repository |
+| --- | --- |
+| Vaults, Cloudflare tokens and buckets | GitHub token. The saved one is never used again. You paste a new one and revoke the old one. |
+| Google Drive access | Tailscale trust for GitHub Actions. Setup removes the old one if it still matches the old repository, otherwise it tells you which ID to review. |
+| Recovery key, installer code, passwords and contacts | 1Password service account. Setup creates a new one and asks you to revoke the old one. |
+| | Saved credential check and preflight results |
+
+The old repository's files, variables and secrets stay as they are. Setup no
+longer works from there. After an interruption, use the command setup printed.
+Until the move is saved in 1Password the lab still belongs to the old
+repository, and setup checks and asks again.
+
 ## Start with a local check
 
 Run `homelab doctor` on macOS, Linux or Windows from any folder. It works

@@ -13,6 +13,8 @@ async function dispatched(gh: GitHub, workflow: string, inputs: Data, label: str
   }
 }
 
+const powerSwitches = ['LAB_ENABLED', 'LAB_PLATFORM', 'LAB_POWER']
+
 // deploy/power.py uses Python's default JSON separators. The inputs here
 // contain only validated ASCII identifiers, numeric strings and timestamps.
 export function confirmation(request: string[], guests: string[], issued: number) {
@@ -20,6 +22,7 @@ export function confirmation(request: string[], guests: string[], issued: number
 }
 
 export async function power(lab: Lab, kind: string, verb: string, selector: string, args: Data): Promise<Result> {
+  await lab.requireFeature('Power commands are', powerSwitches)
   const whole = kind === 'host'
   const action = verb === 'stop' ? 'shutdown' : verb
   const vm = whole ? undefined : await lab.vm(selector, args.host)
@@ -94,7 +97,7 @@ export async function power(lab: Lab, kind: string, verb: string, selector: stri
     lab.io.note(preview, 'Power change')
     await lab.io.confirm(`Send this ${action} request now?`, { active: `Yes, ${action}`, inactive: 'No, cancel' })
   }
-  const gh = await lab.owner('power', ['LAB_ENABLED', 'LAB_PLATFORM', 'LAB_POWER'])
+  const gh = await lab.owner('power', powerSwitches)
   const label = whole
     ? `${action === 'shutdown' ? 'Shutdown' : 'Reboot'} request sent for host ${host.name}.`
     : `${action === 'shutdown' ? 'Stop' : action === 'start' ? 'Start' : 'Reboot'} request sent for VM ${vm!.name} (${vm!.id}).`
@@ -113,6 +116,22 @@ async function history(lab: Lab): Promise<Data[]> {
   check(Array.isArray(events) && events.every(e => isId(e.at) && hostName.test(e.source) &&
     (!e.snapshot || snapshotPattern.test(e.snapshot))), 'Invalid backup history.')
   return events.reverse()
+}
+
+// A retired VM's last backup is recorded with its retirement, whatever
+// happened to the VM afterwards.
+const restorable = (e: Data) => !!e.snapshot && (e.kind === 'retire' ||
+  (e.kind === 'backup' && e.result === 'success'))
+
+function points(events: Data[]) {
+  const unique = new Map<string, Data>()
+  for (const e of events) {
+    if (!restorable(e)) continue
+    const key = e.source + '/' + e.snapshot
+    unique.set(key, { source: e.source, generation: e.generation, snapshot: e.snapshot, at: unique.get(key)?.at ?? e.at,
+      final: e.kind === 'retire' || !!unique.get(key)?.final })
+  }
+  return [...unique.values()]
 }
 
 async function sourceVm(lab: Lab, selector?: string, source?: string) {
@@ -135,25 +154,21 @@ export async function backups(lab: Lab, command: string, args: Data): Promise<Re
       ),
     }
   }
-  const unique = new Map<string, Data>()
-  for (const e of rows) {
-    if (!e.snapshot || e.result !== 'success' || e.kind !== 'backup') continue
-    unique.set(e.source + '/' + e.snapshot, { source: e.source, generation: e.generation, snapshot: e.snapshot })
-  }
-  const points = [...unique.values()]
+  const saved = points(rows).map(({ at, ...point }) => point)
   const note = 'Pruned snapshots may still appear in history. Proxmox Backup Server checks availability during restore.'
   return {
-    data: { points, note },
+    data: { points: saved, note },
     text: [
       heading('Backup snapshots'),
       note,
-      table(['SOURCE', 'GEN', 'SNAPSHOT'], points.map(p => [p.source, p.generation, p.snapshot]), 'No successful backups recorded yet.'),
+      table(['SOURCE', 'GEN', 'SNAPSHOT', 'TYPE'], saved.map(p => [p.source, p.generation, p.snapshot, p.final ? 'final, VM retired' : 'scheduled']), 'No successful backups recorded yet.'),
     ].join('\n\n'),
   }
 }
 
 export async function restore(lab: Lab, selector: string, args: Data): Promise<Result> {
   usage(!args.prepare || !args['dry-run'], 'Use either --prepare or --dry-run, not both.')
+  await lab.requireFeature('VM backups and restores are', restoreSwitches)
   let toHost = args.to as string | undefined
   if (!toHost && lab.io.interactive) {
     const verified = (await lab.hosts()).filter(h => h.state === 'verified')
@@ -169,19 +184,19 @@ export async function restore(lab: Lab, selector: string, args: Data): Promise<R
   check(id && vmId.test(id) && !reserved.has(Number(id)), 'Choose a workload VM name or numeric ID.')
   let snapshot = args.snapshot, from = source
   if (!snapshot || !from) {
-    const points = (await history(lab)).filter(r => r.snapshot?.split('/')[1] === id &&
-      (!from || from === r.source) && (!snapshot || snapshot === r.snapshot) && r.kind === 'backup' && r.result === 'success')
-    check(points.length && new Set(points.map(p => p.source)).size === 1,
+    const found = points(await history(lab)).filter(r => r.snapshot.split('/')[1] === id &&
+      (!from || from === r.source) && (!snapshot || snapshot === r.snapshot))
+    check(found.length || (args.snapshot && args.source), 'No backup of VM ' + id + ' is recorded yet. Check homelab backup list' + lab.io.repoFlag +
+      ', or supply both --source and --snapshot for an older one.')
+    check(new Set(found.map(p => p.source)).size === 1,
       'Supply --source and --snapshot to identify the original host namespace and backup point.')
-    from = points[0].source
+    from = found[0].source as string
     if (!snapshot) {
-      const seen = new Map<string, number>()
-      for (const p of points) if (!seen.has(p.snapshot)) seen.set(p.snapshot, p.at)
-      const recent = [...seen.entries()].slice(0, 12)
+      const recent = found.slice(0, 12)
       const picked = await lab.io.choose(
         'Choose a backup snapshot to restore',
         [
-          ...recent.map(([snap, at]) => ({ value: snap, label: snap, hint: utc(at) })),
+          ...recent.map(p => ({ value: p.snapshot as string, label: p.snapshot as string, hint: (p.final ? 'final backup before retirement, ' : '') + utc(p.at) })),
           { value: '__custom__', label: 'Paste another snapshot ID' },
         ],
       )
@@ -224,7 +239,7 @@ export async function restore(lab: Lab, selector: string, args: Data): Promise<R
   )
   const gh = args.prepare ? undefined : await lab.owner('restore', restoreSwitches)
   const ticket = await lab.worker('request-restore', job)
-  check(typeof ticket.id === 'string' && requestId.test(ticket.id), 'No valid restore receipt was returned. Check homelab backup history.')
+  check(typeof ticket.id === 'string' && requestId.test(ticket.id), 'No valid restore receipt was returned. Check homelab backup history' + lab.io.repoFlag + '.')
   if (!gh) {
     return {
       data: { request: ticket.id, status: 'prepared', ...job },
@@ -240,7 +255,7 @@ export async function approve(lab: Lab, request: string): Promise<Result> {
   const matches = (await history(lab)).filter(row => row.kind === 'restore' && row.id === request)
   const row = matches[0]
   check(matches.length === 1 && row.result === 'requested' && row.at <= Date.now() && Date.now() - row.at < 3600_000,
-    'No current unclaimed restore request found. Check homelab backup history before preparing another.')
+    'No current unclaimed restore request found. Check homelab backup history' + lab.io.repoFlag + ' before preparing another.')
   const { source, snapshot, destination, generation, target, storage } = row
   const host = await lab.host(destination)
   check(host.generation === generation, 'The destination host generation changed. Review the host before preparing a new restore.')
@@ -284,7 +299,7 @@ export async function staging(lab: Lab, command: string, args: Data): Promise<Re
       )
       matches = matches.filter(r => String(r.id) === picked)
     }
-    check(matches.length === 1 && isId(matches[0].id), 'Choose one active session with --run ID. Check homelab staging status.')
+    check(matches.length === 1 && isId(matches[0].id), 'Choose one active session with --run ID. Check homelab staging status' + lab.io.repoFlag + '.')
     const run = matches[0].id
     await lab.io.confirm(`Stop staging run ${run} early and start cleanup?`, {
       allowYes: true, active: 'Yes, stop', inactive: 'No, cancel',
@@ -298,7 +313,7 @@ export async function staging(lab: Lab, command: string, args: Data): Promise<Re
   const minutes = Number(args.minutes ?? 300)
   usage(Number.isInteger(minutes) && minutes > 0 && minutes <= 300, 'Use --minutes between 1 and 300.')
   usage(args.revision === undefined || /^[0-9a-f]{40}$/.test(args.revision), 'Use a full 40-character commit SHA from main.')
-  check(!active.length, 'A staging rehearsal is already active. Check homelab staging status.')
+  check(!active.length, 'A staging rehearsal is already active. Check homelab staging status' + lab.io.repoFlag + '.')
   await lab.io.confirm(`Start a backup staging rehearsal for up to ${minutes} minutes?`, {
     allowYes: true, active: 'Yes, start', inactive: 'No, cancel',
   })

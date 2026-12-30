@@ -1,7 +1,8 @@
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { setTimeout as delay } from 'node:timers/promises'
 import { join } from 'node:path'
-import { check, decode, IO, localFile, outsideCheckout, Stop, type Strings } from '../io.mts'
+import { check, decode, IO, localFile, outsideCheckout, retried, Stop, transient, type Strings } from '../io.mts'
 import { Environment } from '../github.mts'
 import { bytes, fields } from '../output.mts'
 import { Journal, Vault } from '../vault.mts'
@@ -174,37 +175,46 @@ async function authorize(io: IO, label: string, step: string, projects: Set<stri
 
 async function grant(io: IO, config: string) {
   const { client, secret, refresh, project } = parseDrive(config)
-  const result = await io.request('oauth2.googleapis.com', '/token', {
+  // A renewal or an account check can be repeated without another sign-in.
+  const read = <T,>(task: () => Promise<T>) => retried(io, task, 3)
+  const result = await read(() => io.request('oauth2.googleapis.com', '/token', {
     method: 'POST', headers: form, accept: [200, 400], data: new URLSearchParams({ client_id: client, client_secret: secret,
       grant_type: 'refresh_token', refresh_token: refresh }).toString(),
     reason: 'Google could not renew Drive access. Check the original Google app and try again.',
-  })
+  }))
   // Only a rejected refresh token warrants new consent. Don't turn network
   // or client errors into repeated browser prompts or expose Google's reply.
   if (result?.error === 'invalid_grant' && !result.access_token) return null
   const bearer = result?.access_token
   check(!result?.error && typeof bearer === 'string' && bearer,
     'Google could not renew Drive access. Check the original Google app and its saved credentials.')
-  const info = await io.request('oauth2.googleapis.com', '/tokeninfo', {
+  const info = await read(() => io.request('oauth2.googleapis.com', '/tokeninfo', {
     method: 'POST', headers: form, bearer, data: '', reason: 'Could not verify the Google OAuth grant.',
-  })
+  }))
   check(info.aud === client && (info.azp ?? client) === client && info.scope === scope,
     'Google granted the wrong app or extra scopes. Revoke the unintended grant before retrying.')
   const api = (route: string, data?: unknown, accept?: number[]) => io.request('www.googleapis.com', '/drive/v3/' + route, {
     bearer, method: data ? 'POST' : 'GET', data, accept, reason: 'Could not verify Google Drive ownership or isolation.',
   })
-  const about = () => api('about?fields=user(permissionId,emailAddress),storageQuota(limit,usage)', undefined, [200, 403])
+  const about = () => read(() => api('about?fields=user(permissionId,emailAddress),storageQuota(limit,usage)', undefined, [200, 403]))
   let details = await about()
   // A project can be created even when Google's automatic API activation fails.
   // Keep the browser grant in memory and retry without making another client.
-  const disabled = (entries: unknown, reason: string) =>
+  const has = (entries: unknown, reason: string) =>
     Array.isArray(entries) && entries.some(entry => entry?.reason === reason)
-  if (disabled(details?.error?.errors, 'accessNotConfigured') || disabled(details?.error?.details, 'SERVICE_DISABLED')) {
+  const disabled = () => has(details?.error?.errors, 'accessNotConfigured') || has(details?.error?.details, 'SERVICE_DISABLED')
+  if (disabled()) {
     io.guide('https://console.cloud.google.com/apis/library/drive.googleapis.com?project=' + project,
       'Click Enable, then return here to finish connecting this account.', 'Enable the Google Drive API')
     await io.confirm('Ready to check Drive again?', { active: 'Yes, retry', inactive: 'Stop setup' })
-    details = await about()
-    check(!details?.error, 'Google could not open My Drive. Allow a few minutes for the Drive API to activate, then retry.')
+    await io.stage('Waiting for Google to turn on the Drive API...', async () => {
+      details = await about()
+      for (let tries = 1; disabled() && tries < 12; tries++) {
+        await delay(io.pollDelay)
+        details = await about()
+      }
+    })
+    if (disabled()) throw new Stop('Google has not turned on the Drive API yet. Allow a few minutes, then run the same command again.', 'provider')
   }
   check(!details?.error, 'Google could not open My Drive. Check your Drive access and Google API quota, then retry.')
   const owner = details?.user?.permissionId
@@ -301,7 +311,18 @@ export async function drive(journal: Journal, live: boolean, staging?: Vault, en
     let config = saved, access: DriveAccess
     do {
       if (!current) config = await authorize(io, label, progress, projects, stage, saved ? parseDrive(saved) : undefined)
-      const verified = current ?? await grant(io, config)
+      let verified = current
+      try { verified ??= await grant(io, config) }
+      catch (error) {
+        // Keep a finished sign-in when Google is only slow to answer. Without
+        // an account ID, the next run checks and confirms it before use.
+        // Staging must first prove its isolation, so it signs in again.
+        if (!saved && !stage && transient(error)) {
+          await vault.put(title, { [field]: config })
+          ;(error as Stop).message += '\nThe ' + label + ' sign-in is saved in 1Password. Run the same command to continue without signing in again.'
+        }
+        throw error
+      }
       check(verified, 'Google rejected the new sign-in for ' + label + '. Check access to the original app before retrying.')
       access = verified
       if (stage) checkStaging(stage, access.client, access.owner)

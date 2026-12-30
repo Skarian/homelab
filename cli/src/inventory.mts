@@ -79,7 +79,7 @@ export async function inspectVm(lab: Lab, selector: string, name?: string): Prom
 export async function ssh(lab: Lab, selector: string, args: Data): Promise<Result> {
   usage(lab.io.interactive, 'vm ssh requires an interactive terminal. Use vm inspect --json for scripts.')
   const vm = await lab.vm(selector, args.host)
-  check(vm.status === 'running', `VM ${vm.name} is stopped. Start it first with homelab vm start ${vm.name}.`)
+  check(vm.status === 'running', `VM ${vm.name} is stopped. Start it first with homelab vm start ${vm.name}${lab.io.repoFlag}.`)
   const alias = args.alias ?? vm.name
   usage(vmName.test(alias) && (args.user === undefined || /^[a-z_][a-z0-9_-]{0,31}$/i.test(args.user)),
     'Use an SSH config alias and optional username without extra SSH flags.')

@@ -22,6 +22,14 @@ export function starter(): Starter {
 export async function actions(gh: GitHub, approved: boolean) {
   const path = 'actions/permissions'
   const policy = await gh.api(path)
+  // A personal account has no readable default before its first repository, so
+  // this is the earliest point to notice a restriction.
+  const link = `https://github.com/${gh.repo}/settings/actions`
+  check(policy.allowed_actions !== 'local_only', copy.actionsLocalOnlyError(gh.repo, link))
+  if (policy.allowed_actions === 'selected') {
+    gh.io.warn(copy.actionsSelectedWarning(source, link))
+    gh.io.diagnostics.event('actions-policy', { allowed: 'selected' })
+  }
   if (policy.enabled === true) return
   check(policy.enabled === false, copy.actionsDisabledError(gh.repo))
   if (!approved) {

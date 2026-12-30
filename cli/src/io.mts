@@ -3,6 +3,7 @@ import { randomBytes, createHash } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { request as https } from 'node:https'
 import { homedir } from 'node:os'
+import { setTimeout as delay } from 'node:timers/promises'
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { createUI } from './ui.mts'
 import { Diagnostics, operation, providerMessage } from './diagnostics.mts'
@@ -35,6 +36,22 @@ export function check(ok: unknown, reason: string): asserts ok {
 }
 export function usage(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Stop(reason, 'usage', 2)
+}
+
+// A lost connection, rate limit or server error can pass by itself. A refusal
+// or a missing sign-in cannot.
+export const transient = (error: unknown) => error instanceof Stop && error.code === 'provider' &&
+  !/\bHTTP 4(?!08|29)\d\d\b|gh auth login/.test(error.message)
+
+// Only for requests that are safe to repeat.
+export async function retried<T>(io: IO, task: () => Promise<T>, tries: number): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await task() }
+    catch (error) {
+      if (attempt >= tries || !transient(error)) throw error
+      await delay(io.pollDelay)
+    }
+  }
 }
 
 // Wait for all reads before closing the log. A fast failure must not hide a
@@ -213,6 +230,8 @@ export interface HttpOptions {
   headers?: Strings
   data?: unknown
   accept?: number[]
+  // Statuses that mean the feature is off. Return null, like a missing page.
+  absent?: number[]
   reason: string
   address?: string
   ca?: string
@@ -258,6 +277,10 @@ export function readDomain(root: string) {
 export class IO {
   // Time GitHub gets to list a dispatched run before we send it again.
   listingDelay = 120_000
+  // Pause between checks of a remote job or service.
+  pollDelay = 10_000
+  // Keeps a suggested command on the lab chosen for this one.
+  repoFlag = ''
   diagnostics = new Diagnostics()
   private activeSpinner?: SpinnerHandle
   private pending = new Map<symbol, string>()
@@ -511,6 +534,8 @@ export class IO {
   private async send(host: string, path: string, opts: HttpOptions, name: string, started: number): Promise<any> {
     const { data, reason, bearer, ca, address } = opts
     const headers = { 'User-Agent': 'homelab', ...opts.headers,
+      // Only the lab's own Worker gets this ID, never another provider.
+      ...(host.startsWith('enroll.') && { 'X-Homelab-Command': this.diagnostics.id }),
       ...(bearer && { Authorization: 'Bearer ' + bearer }),
       ...(data !== undefined && typeof data !== 'string' && { 'Content-Type': 'application/json' }) }
     return new Promise((resolve, reject) => {
@@ -519,7 +544,8 @@ export class IO {
         headers: { ...headers, Host: host + (opts.port ? ':' + opts.port : '') },
         signal: AbortSignal.timeout(30_000) }, response => {
         const status = response.statusCode ?? 0
-        const accepted = (opts.accept ?? [200]).includes(status)
+        const absent = status === 404 || !!opts.absent?.includes(status)
+        const accepted = (opts.accept ?? [200]).includes(status) || !!opts.absent?.includes(status)
         const header = (key: string) => String(response.headers[key] ?? '')
         const requestId = header('x-request-id') || header('x-tailscale-request-id') || header('x-github-request-id') || header('cf-ray')
         const reference = header('x-homelab-error')
@@ -545,12 +571,12 @@ export class IO {
             // interpretation to the caller, including the request reference.
             return resolve({ text: raw, etag: header('etag'), status, context, requestId })
           }
-          if (!accepted || (status >= 400 && status !== 404)) {
+          if (!accepted || (status >= 400 && !absent)) {
             const message = providerMessage(raw, trace) || response.statusMessage || 'Empty error response'
             const detail = trace.failure(name, [message, context].filter(Boolean).join('\n'), fields)
             if (!accepted) return reject(new Stop(`${reason} (HTTP ${status})\n${name}\n${detail}`, 'provider'))
           }
-          if (status === 404) return resolve(null)
+          if (absent) return resolve(null)
           try {
             const value = size ? JSON.parse(raw) : {}
             trace.protectFields(value)
@@ -588,6 +614,8 @@ export class IO {
     const opts: AskOptions = typeof hiddenOrOpts === 'boolean' ? { hidden: hiddenOrOpts } : hiddenOrOpts
     if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
     this.activeSpinner?.clear()
+    // Record which question is waiting, never the answer.
+    this.diagnostics.event('prompt', { message })
     const ui = this.ui()
     const answer = opts.hidden ? await ui.password(safe(message), opts) : await ui.text(safe(message), opts)
     if (ui.isCancel(answer)) throw new Stop(this.cancelHint ?? 'Cancelled. No changes were made.', 'cancelled', 130)
@@ -601,6 +629,7 @@ export class IO {
     if (opts.allowYes && this.yes) return
     if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
     this.activeSpinner?.clear()
+    this.diagnostics.event('prompt', { message })
     const ui = this.ui()
     const ok = await ui.confirm(safe(message), { active: opts.active ? safe(opts.active) : undefined, inactive: opts.inactive ? safe(opts.inactive) : undefined })
     if (ui.isCancel(ok) || ok !== true)
@@ -610,6 +639,7 @@ export class IO {
   async choose<T extends string>(message: string, choices: Choice<T>[], initialValue?: T): Promise<T> {
     if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
     this.activeSpinner?.clear()
+    this.diagnostics.event('prompt', { message })
     const ui = this.ui()
     const clean = choices.map(c => ({ value: c.value, label: safe(c.label), ...(c.hint ? { hint: safe(c.hint) } : {}) }))
     const selected = await ui.select<T>(safe(message), clean, initialValue)

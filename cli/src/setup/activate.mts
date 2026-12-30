@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { Environment, Failed } from '../github.mts'
-import { check, hex, sha256, Stop } from '../io.mts'
+import { Environment, Failed, type GitHub } from '../github.mts'
+import { check, hex, safe, sha256, Stop, type Data } from '../io.mts'
 import type { Result } from '../output.mts'
 import { Journal } from '../vault.mts'
 import { Cloudflare } from './cloudflare.mts'
@@ -8,12 +8,28 @@ import { firstHost } from './host.mts'
 import { launchCopy as copy } from './launch-copy.mts'
 import { verifiedPreflight } from './preflight.mts'
 
+const statusHeaders = (token: string) => ({ Accept: 'application/json',
+  Authorization: 'Basic ' + Buffer.from('lab:' + sha256(token + ':status')).toString('base64') })
+
+// The first-install checks no longer apply once activation has finished. Report
+// where the lab stands and change nothing.
+async function alreadyActive(journal: Journal, gh: GitHub, domain: string): Promise<Result> {
+  const status = await gh.io.request('enroll.' + domain, '/status', {
+    headers: statusHeaders(journal.vault.get('deploy-token', 'password')),
+    reason: 'This lab is already activated, but its enrollment service did not answer. Check the latest Deploy run on main.',
+  })
+  check(status?.domain === domain && Array.isArray(status.hosts), 'Unexpected enrollment service response.')
+  const hosts: { name: string, state: string }[] = status.hosts.map((h: Data) => ({ name: String(h.name), state: String(h.state) }))
+  return { data: { repo: gh.repo, domain, enabled: true, alreadyActive: true, open: status.open === true, hosts },
+    text: safe(copy.alreadyActive(domain, status.open === true, hosts, gh.repo)) }
+}
+
 async function verifyGate(journal: Journal, domain: string, revision: string, name: string) {
   const io = journal.vault.io
   const token = journal.vault.get('deploy-token', 'password')
   const address = 'enroll.' + domain
-  const reason = 'Could not check the new Worker. Run homelab activate again after DNS and TLS are ready.'
-  const headers = { Accept: 'application/json', Authorization: 'Basic ' + Buffer.from('lab:' + sha256(token + ':status')).toString('base64') }
+  const reason = 'Could not check the new Worker. Run homelab activate' + io.repoFlag + ' again after DNS and TLS are ready.'
+  const headers = statusHeaders(token)
   for (let retry = 0; ; retry++) {
     try {
       const status = await io.request(address, '/status', { headers, reason })
@@ -41,6 +57,7 @@ export async function activate(journal: Journal, env: Environment, domain: strin
   check(!Object.hasOwn(env.variables, 'LAB_ENABLED'), 'LAB_ENABLED must be a repository variable. Remove the production environment override first.')
   const enabled = gh.variables.LAB_ENABLED === 'true'
   check(!enabled || state.activation, 'Live deployments are already enabled. Check homelab enrollment status.')
+  if (enabled && state.activation.completed) return alreadyActive(journal, gh, domain)
   const { revision, binding, recheck } = await verifiedPreflight(journal, env, domain)
   const host = await firstHost(gh, revision)
   let saved = state.activation

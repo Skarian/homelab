@@ -40,6 +40,11 @@ test('update download rejects other hosts and oversized release responses', asyn
 test('install, update --check, bad digest, rollback and upgrade through the actual global command', { timeout: 180000 }, async t => {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'homelab install ')))
   t.after(() => rmSync(tmp, { force: true, recursive: true, maxRetries: 4 }))
+  // The update check starts the new CLI without HOMELAB_ settings. Keep its
+  // log out of the real folder.
+  const real = { ...process.env }
+  Object.assign(process.env, { LOCALAPPDATA: tmp, XDG_STATE_HOME: tmp })
+  t.after(() => { for (const key of ['LOCALAPPDATA', 'XDG_STATE_HOME']) if (real[key] === undefined) delete process.env[key]; else process.env[key] = real[key] })
   const io = new IO()
   io.cwd = tmp
   io.json = true
@@ -54,7 +59,7 @@ test('install, update --check, bad digest, rollback and upgrade through the actu
   function invoke(...args) {
     const result = spawnSync(win ? 'powershell.exe' : 'homelab', win ?
       ['-NoProfile', '-NonInteractive', '-Command', '& homelab.cmd ' + args.join(' ') + ' --json; exit $LASTEXITCODE'] :
-      [...args, '--json'], { cwd: tmp, env: { ...childEnv('node'), HOME: tmp, USERPROFILE: tmp,
+      [...args, '--json'], { cwd: tmp, env: { ...childEnv('node'), HOME: tmp, USERPROFILE: tmp, HOMELAB_LOG_DIR: join(tmp, 'logs'),
         PATH: bin + delimiter + process.env.PATH }, encoding: 'utf8' })
     assert.equal(result.stderr, '')
     const response = JSON.parse(result.stdout)

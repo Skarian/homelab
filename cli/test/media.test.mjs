@@ -175,6 +175,18 @@ test('enrollment consent and private binding precede every deployment login read
   assert.deepEqual(io.network, [])
 })
 
+test('enrollment status shows a stalled install, and approval sends only the reviewed host fields', async t => {
+  const io = owner(t)
+  io.yes = true
+  Object.assign(io.gate.hosts[0], { recorded: 2, state: 'joined', phase: 'confirm', last_seen: '2026-12-30T12:00:00.000Z',
+    retry: { phase: 'connect', code: 143, count: 3 }, dispatch: 'refused' })
+  const status = await enrollment(io, 'status', approved)
+  assert.match(status.text, /first: step confirm, last contact 2026-12-30 12:00 UTC, failed 3 times at connect \(exit 143\), GitHub refused/)
+  assert.deepEqual(status.data.hosts[0].retries, { step: 'connect', count: 3, exit: 143 })
+  assert.doesNotMatch(JSON.stringify(status), /do-not-log/)
+  assert.equal((await enrollment(io, 'open', approved)).data.open, true)
+})
+
 test('a host that changes during approval is never left open, including on an older Worker', async t => {
   for (const oldWorker of [false, true]) {
     const io = owner(t)

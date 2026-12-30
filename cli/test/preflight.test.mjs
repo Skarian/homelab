@@ -213,6 +213,14 @@ test('activation verifies the same five checks and a pending host before enablin
   const done = p.snapshot()
   await p.execute('activate')
   assert.deepEqual(p.snapshot(), done)
+  // Later hosts and a new revision no longer match the first-install checks.
+  const gate = structuredClone(p.gate)
+  p.gate = { ...gate, open: true, hosts: [{ ...gate.hosts[0], state: 'verified', recorded: 1 }, { name: 'second', generation: 1, state: 'pending' }] }
+  const again = await p.execute('activate')
+  assert.equal(again.data.alreadyActive, true)
+  assert.match(again.text, /already active[\s\S]*first  verified[\s\S]*second  pending/)
+  assert.deepEqual(p.snapshot(), done)
+  p.gate = gate
   p.repoVars.LAB_ENABLED = 'false'
   await assert.rejects(p.execute('activate'), /disabled after activation/)
   assert.equal(p.repoVars.LAB_ENABLED, 'false')

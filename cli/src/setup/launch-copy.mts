@@ -26,5 +26,14 @@ export const launchCopy = {
     `Enrollment service ready at enroll.${domain} with ${host} pending and the gate closed.`,
     `Run homelab usb download. After checking the target machine, run homelab enrollment open --repo ${repo}. Confirm the exact disk at the installer before erasing anything.`,
   ].join('\n'),
+  alreadyActive: (domain: string, open: boolean, hosts: { name: string, state: string }[], repo: string) => [
+    `This lab is already active. Enrollment at enroll.${domain} is ${open ? 'open' : 'closed'}. Nothing was changed.`,
+    '',
+    ...hosts.map(h => `  ${h.name}  ${h.state}`),
+    '',
+    hosts.some(h => h.state === 'pending')
+      ? `For a pending host, run homelab usb download, then homelab enrollment open --repo ${repo} when you are at the machine.`
+      : `Run homelab status --repo ${repo} to check your hosts.`,
+  ].join('\n'),
   beforeActivation: (repo: string) => `Run homelab activate --repo ${repo} to deploy enrollment for the first host on this commit.`,
 }

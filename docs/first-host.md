@@ -35,7 +35,9 @@ one command. Keep `LAB_ENABLED` off until first-time activation.
    retried automatically. Review the
    [Tailscale changes](operations.md#one-time-setup) and follow the provider
    consent prompts. Rerun `homelab init` from any folder to resume or check a
-   linked lab. Keep the private LAN recovery key outside Git.
+   linked lab. If an earlier setup stopped in another repository, `init --new`
+   offers to [move that lab](credentials.md#move-an-unfinished-lab). Keep the
+   private LAN recovery key outside Git.
 3. **Choose the first host.** If the inventory is empty, run
    `homelab host add node01` with your preferred permanent name. This opens
    a public pull request for one host at generation 1 with no VMs against
@@ -105,23 +107,23 @@ one command. Keep `LAB_ENABLED` off until first-time activation.
 
 ## Bring up management and backups
 
-Place the two [platform VMs](../platform/README.md) on verified hosts in
-`terraform/placement.tf` by replacing `management = null` and `backup = null`
-under `locals` `placement` with enrolled host names such as `"kitchen"`. All
-current labs use `terraform/placement.tf`, while older pre-split versions with
-inline `node =` settings remain untouched. Check the RAM, CPU, storage and
-cache budget first. Both can start on one machine and be rebuilt elsewhere.
-Changing their placement alone cannot migrate a running service.
+Run `homelab feature list`, then turn on one feature at a time with
+[`homelab feature enable NAME`](cli.md#turn-on-features). If a feature needs
+one of the [platform VMs](../platform/README.md) and it has no host yet, the
+command opens a pull request that assigns one in `terraform/placement.tf`.
+Merge it, wait for Deploy and run the command again. Both VMs can start on
+one machine and be rebuilt elsewhere. Changing their placement alone cannot
+migrate a running service. After each feature, check it.
 
-| Step | What to verify |
+| Switch | What to verify |
 | --- | --- |
 | `LAB_DASHBOARDS` | Both private URLs open over Tailscale with valid certificates. Direct LAN access to the native ports stays closed. |
 | `LAB_PLATFORM` | `https://home.<domain>` lists each expected host. Check a VM against its host directly. The agent's reader must be refused writes. |
 | `LAB_SSO` | The owner's login works, a second identity is refused and independent emergency logins still work. |
-| `LAB_VM_BACKUP` | Follow [first datastore setup](../platform/README.md#encrypted-vm-backups) once. Test a restore from `https://backup.<domain>` before trusting the schedule. |
+| `LAB_VM_BACKUP` | `homelab feature enable vm-backup` sets up the empty [datastore](../platform/README.md#encrypted-vm-backups). Test a restore from `https://backup.<domain>` before trusting the schedule. |
 | `LAB_MONITORING` | Check [reports and mail controls](monitoring.md) from outside the host. Mail starts muted. Test an incident and its recovery using an approved recipient. |
 
-Use a full Deploy for commissioning. Power actions have a
+The command runs the full Deploy each feature needs. Power actions have a
 [separate switch and confirmation](../platform/README.md#owner-requested-power).
 A deliberate shutdown can still trigger alerts.
 

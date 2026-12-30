@@ -409,10 +409,9 @@ test('an unexpected production marker stops staging rotation before it changes t
 test('Drive API activation can be retried using the same client and consent, without opening a page for other errors', async t => {
   for (const reason of ['accessNotConfigured', 'SERVICE_DISABLED', 'quotaExceeded']) {
     const p = new Providers(t)
-    let first = true
+    let left = 4
     driveReply(p, data => {
-      if (!first) return data
-      first = false
+      if (!left--) { left = 0; return data }
       return { error: { message: secret, [reason === 'SERVICE_DISABLED' ? 'details' : 'errors']: [{ reason }] } }
     })
     if (reason === 'quotaExceeded') {

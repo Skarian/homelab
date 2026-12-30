@@ -47,6 +47,8 @@ export async function selection(io: IO, explicit?: string): Promise<Target | und
   const override = explicit ?? process.env.HOMELAB_REPO
   if (override !== undefined) {
     usage(repoPattern.test(override), copy.invalidRepoFormatError)
+    io.repoFlag = ' --repo ' + override
+    io.diagnostics.event('lab', { repo: override, source: explicit === undefined ? 'HOMELAB_REPO' : '--repo' })
     // Copying a suggested --repo command must not bypass the saved ID
     // check for that same lab. A different name is a one-off selection.
     try {
@@ -60,9 +62,13 @@ export async function selection(io: IO, explicit?: string): Promise<Target | und
     return { repo: override }
   }
   const saved = remembered(io)
-  if (saved) return saved
+  if (saved) {
+    io.diagnostics.event('lab', { repo: saved.repo, source: 'saved repository' })
+    return saved
+  }
   const repo = await io.checkout()
   if (!repo) return
+  io.diagnostics.event('lab', { repo, source: 'local checkout' })
   // Only legacy combined roots synchronize a local domain file. In config
   // repositories the neutral placeholder must stay neutral, even in a clone.
   const configOnly = existsSync(join(io.cwd, 'terraform/placement.tf')) &&

@@ -1,8 +1,9 @@
 # Finding the cause of a failure
 
 Start on the computer that ran the command. In a private terminal, run
-`homelab logs`. It reads the latest local error file without opening a vault
-or contacting a provider. A CLI that predates this feature cannot recover a
+`homelab logs`. It reads the latest command that failed or never finished,
+otherwise the latest command, without opening a vault or contacting a
+provider. A CLI that predates this feature cannot recover a
 response it discarded.
 
 Look for the **first failed operation**. A successful device check means
@@ -25,7 +26,8 @@ also supply `--repo owner/repository` for remote reads.
 
 | What failed | Command | What it reads |
 | --- | --- | --- |
-| Local setup, doctor or another CLI command | `homelab logs` | Latest local failure and the operations leading up to it |
+| Local setup, doctor or another CLI command | `homelab logs` | Latest failed or unfinished command and the operations leading up to it |
+| One particular command | `homelab logs --command 3f9a0c51be27` | That command's local log. Add `--lab` for the Worker's entries about it |
 | A workflow | `homelab logs --run 12345` | Workflow, jobs, failed steps and their available output using your GitHub login |
 | Enrollment, scheduled checks or native host services | `homelab logs --lab` | Recent private errors held by the enrollment Worker |
 | A protected workflow | `homelab logs --run 12345 --lab --r2` | GitHub results, matching Worker events and private Cloudflare R2 files |
@@ -54,14 +56,20 @@ storage layout and provider messages can be sensitive even after redaction.
 
 ## Where the evidence lives
 
-- **CLI.** The command keeps the lead-up in memory and starts a private JSON
-  Lines file when it encounters an error. This includes some recovered
-  failures. Each line has a UTC timestamp. Look for the CLI version, last
+- **CLI.** Every command writes a private JSON Lines file as it runs, apart
+  from help, shell completion and a plain `homelab logs`. A `finish` line
+  holds the exit code. A log without one means the command crashed, was
+  killed or is still running. Usage mistakes, missing input and
+  cancellations appear as `stopped`, not as failures. Questions are recorded
+  by their text only, never the answer. Each line has a UTC timestamp. Look for the CLI version, last
   completed stage, provider or executable, response status, request ID,
   retry interval, exit code, signal, timing and underlying error where
-  available. The terminal prints the file path. JSON output includes a
-  top-level `diagnostics` object when a log exists or logging failed.
-  Routine input prompts, cancellations and usage help do not need a file.
+  available. After a failure the terminal prints the file path and JSON output
+  includes a top-level `diagnostics` object.
+- **Command ID.** The 12 characters at the end of a log's filename identify
+  one command. The CLI sends them to your own Worker and to the workflows it
+  starts, and to no other service. Worker errors caused by that command carry
+  the same `command` value.
 - **Worker.** The enrollment Durable Object keeps authenticated refusals,
   provider and dispatch errors, first-boot failures, monitoring and backup
   reports and protected job failures. Its separate history retains up to
@@ -90,8 +98,9 @@ storage layout and provider messages can be sensitive even after redaction.
 | Linux | `$XDG_STATE_HOME/homelab/logs` or `~/.local/state/homelab/logs` |
 
 An absolute `HOMELAB_LOG_DIR` overrides the directory. Keep it private and
-outside Git. Local files and R2 objects persist until removed or expired by
-a storage policy. Review and remove them after the incident.
+outside Git. The CLI removes a local log only once it is over 90 days old and not
+among the newest 200. R2 objects persist until removed or expired by a
+storage policy.
 
 | Bucket | Keys for one run and attempt |
 | --- | --- |

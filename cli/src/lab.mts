@@ -1,5 +1,5 @@
 import { isIPv4 } from 'node:net'
-import { allReads, check, decode, domainPattern, IO, isId, readDomain, repoPattern, sha256, type Data } from './io.mts'
+import { allReads, check, decode, domainPattern, IO, isId, readDomain, repoPattern, sha256, Stop, type Data } from './io.mts'
 import { GitHub } from './github.mts'
 import { requireTarget } from './repository.mts'
 import { dedicated, metadata, op, opId, readField } from './vault.mts'
@@ -43,6 +43,7 @@ export class Lab {
   private github?: GitHub
   private binding?: Promise<{ vault: string, recovery: string }>
   private readerItems?: Promise<Data[]>
+  private pdmReader = 0
   private readerCache = new Map<string, Promise<string>>()
 
   static async open(io: IO, repo?: string) {
@@ -51,7 +52,10 @@ export class Lab {
     const scoped = injected || process.env.HOMELAB_PVE_READERS || process.env.HOMELAB_PDM_READER
     check(!scoped || domain, 'Set HOMELAB_DOMAIN explicitly when supplying operations or reader credentials.')
     repo ||= process.env.HOMELAB_REPO
-    if (repo) check(repoPattern.test(repo), 'Use owner/repository for --repo.')
+    if (repo) {
+      check(repoPattern.test(repo), 'Use owner/repository for --repo.')
+      io.repoFlag = ' --repo ' + repo
+    }
     let selected = domain, github: GitHub | undefined
     if (!selected) {
       const target = await requireTarget(io, repo)
@@ -60,12 +64,13 @@ export class Lab {
       try { selected = (await github.api('actions/variables/LAB_DOMAIN')).value }
       catch (error) {
         const detail = io.diagnostics.capture('Read LAB_DOMAIN', error)
-        check(false, 'Could not read LAB_DOMAIN from GitHub. Run homelab doctor or homelab init first.\n' + detail)
+        check(false, 'Could not read LAB_DOMAIN from GitHub. Run homelab doctor' + io.repoFlag + ' or homelab init' + io.repoFlag + ' first.\n' + detail)
       }
       check(!target.local || readDomain(io.cwd).trim() === selected,
         'Local config/domain does not match GitHub LAB_DOMAIN. Check your repository and run homelab init.')
     }
     check(typeof selected === 'string' && domainPattern.test(selected), 'Invalid lab domain. Run homelab init to configure it.')
+    io.diagnostics.event('lab', { domain: selected, source: domain ? 'HOMELAB_DOMAIN' : 'GitHub LAB_DOMAIN' })
     const lab = new Lab(io, selected, repo, !!scoped, injected)
     lab.github = github
     return lab
@@ -81,6 +86,16 @@ export class Lab {
 
   private async repository() {
     return this.github ??= new GitHub(this.io, await requireTarget(this.io, this.repo))
+  }
+
+  // Explain a feature that is off before looking up logins it would have
+  // created. Scoped agents have no GitHub access, so owner() checks later.
+  async requireFeature(feature: string, switches: string[]) {
+    if (this.scoped) return
+    const rows = await (await this.repository()).list('actions/variables', 'variables')
+    const off = switches.filter(flag => !rows.some(row => row.name === flag && row.value === 'true'))
+    check(!off.length, `${feature} disabled for this lab. GitHub repository variable${off.length > 1 ? 's' : ''} ${off.join(' and ')} must be true, ` +
+      'followed by a Deploy on main.')
   }
 
   async owner(workflow: string, switches: string[]) {
@@ -135,7 +150,7 @@ export class Lab {
       }),
       set: (open: boolean, approved?: Data[]) => this.io.request(host, open ? '/open' : '/close', {
         method: 'POST', bearer: token, headers: { Accept: 'application/json' }, ...(open && { data: { approved } }),
-        reason: 'Enrollment change unconfirmed. Run homelab enrollment status before retrying.',
+        reason: 'Enrollment change unconfirmed. Run homelab enrollment status' + this.io.repoFlag + ' before retrying.',
       }),
     }
   }
@@ -150,7 +165,9 @@ export class Lab {
     check(token && !/\s/.test(token), 'Missing monitoring credential.')
     return this.io.request('enroll.' + this.domain, '/' + path, {
       method: data === undefined ? 'GET' : path === 'alerts' ? 'PUT' : 'POST', data, bearer: token,
-      reason: path === 'alerts' ? 'Could not read alerts. Check LAB_MONITORING, the deployed Worker and your token.' :
+      // The Worker answers 409 to every read while monitoring is off.
+      ...(path === 'alerts' && data === undefined && { absent: [409] }),
+      reason: path === 'alerts' ? 'Could not read alerts. Check the deployed Worker and your token.' :
         'Could not reach the enrollment Worker. Check the deployed Worker and your token.',
     })
   }
@@ -169,17 +186,19 @@ export class Lab {
 
   async host(name: string) {
     const host = (await this.hosts()).find(row => row.name === name)
-    check(host, 'Unknown host. Run homelab host list to see available hosts.')
+    check(host, 'Unknown host. Run homelab host list' + this.io.repoFlag + ' to see available hosts.')
     check(host.state === 'verified', 'This host has not finished enrollment for its current generation.')
     return host
   }
 
-  private reader(host?: Host) {
+  // Rebuilding the management VM issues a new login and leaves the old one in
+  // the vault. Number them from the newest, so pdm() can skip a retired login.
+  private reader(host?: Host, index = 0) {
     const user = host ? 'homelab-agent@pve!g' + host.generation : 'operations@pdm!agent'
-    const key = host ? host.name + ':g' + host.generation : 'pdm'
+    const key = host ? host.name + ':g' + host.generation : 'pdm' + (index ? '#' + index : '')
     const cached = this.readerCache.get(key)
     if (cached) return cached
-    const auth = this.readCredential(key, user, host).catch(error => {
+    const auth = this.readCredential(key, user, host, index).catch(error => {
       this.readerCache.delete(key)
       throw error
     })
@@ -187,7 +206,7 @@ export class Lab {
     return auth
   }
 
-  private async readCredential(key: string, user: string, host?: Host) {
+  private async readCredential(key: string, user: string, host?: Host, index = 0) {
     const supplied = host ? process.env.HOMELAB_PVE_READERS : process.env.HOMELAB_PDM_READER
     let value: string
     if (supplied !== undefined) {
@@ -195,12 +214,21 @@ export class Lab {
     } else {
       const { recovery: vault } = await this.ownerVaults()
       const rows = await (this.readerItems ??= op(this.io, ['item', 'list', '--vault', vault, '--include-archive']))
-      const matches = rows.filter((r: Data) => host ? r.title === `Proxmox ${host.name} ${user}` :
+      const found = rows.filter((r: Data) => host ? r.title === `Proxmox ${host.name} ${user}` :
         /^Proxmox management reader [a-f0-9]{32}$/.test(r.title))
-      check(matches.length === 1 && opId.test(matches[0].id) && (matches[0].state ?? 'ACTIVE') === 'ACTIVE',
-        'No unique active Proxmox reader found. Supply the current read-only token or check host setup.')
-      const item = await op(this.io, ['item', 'get', matches[0].id, '--vault', vault, '--reveal'])
-      check(item.id === matches[0].id && item.title === matches[0].title && item.vault.id === vault &&
+      const matches = found.filter((r: Data) => (r.state ?? 'ACTIVE') === 'ACTIVE')
+        .sort((a: Data, b: Data) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
+      if (index && index >= matches.length) throw new Stop('Datacenter Manager refused every saved read-only login. Run Deploy on main to issue a new one.')
+      const subject = host ? 'read-only Proxmox login for ' + host.name + ' generation ' + host.generation : 'read-only Datacenter Manager login'
+      if (!matches.length) throw new Stop(found.length ?
+        `The ${subject} is archived in the recovery vault. Restore it in 1Password, then retry.` :
+        `The recovery vault has no ${subject}. ` + (host ? 'Deploy creates it on a verified host. Check the latest Deploy run on main, then retry.' :
+          'Deploy creates it with the management VM once LAB_PLATFORM is on.'))
+      check(!host || matches.length === 1, `The recovery vault has ${matches.length} copies of the ${subject}. Keep only the current one in 1Password.`)
+      const row = matches[index]
+      check(opId.test(row.id), 'Unexpected Proxmox reader identity.')
+      const item = await op(this.io, ['item', 'get', row.id, '--vault', vault, '--reveal'])
+      check(item.id === row.id && item.title === row.title && item.vault.id === vault &&
         (item.state ?? 'ACTIVE') === 'ACTIVE' && readField(item, 'username') === user,
         'Unexpected Proxmox reader identity.')
       value = readField(item, 'password')
@@ -210,11 +238,20 @@ export class Lab {
   }
 
   async pdm(path: string) {
-    const result = await this.io.request('home.' + this.domain, '/api2/json/' + path, {
-      headers: { Authorization: await this.reader() }, reason: 'Could not reach Proxmox Datacenter Manager. Check the tailnet, dashboard and reader token.',
-    })
-    check(Array.isArray(result.data), 'Invalid Datacenter Manager response.')
-    return result.data as Data[]
+    for (;;) {
+      const index = this.pdmReader
+      const result = await this.io.request('home.' + this.domain, '/api2/json/' + path, {
+        headers: { Authorization: await this.reader(undefined, index) },
+        ...(process.env.HOMELAB_PDM_READER === undefined && { absent: [401] }),
+        reason: 'Could not reach Proxmox Datacenter Manager. Check the tailnet, dashboard and reader token.',
+      })
+      if (result) {
+        check(Array.isArray(result.data), 'Invalid Datacenter Manager response.')
+        return result.data as Data[]
+      }
+      // A concurrent request may have moved on already.
+      if (this.pdmReader === index) this.pdmReader++
+    }
   }
 
   async pve(host: Host, path: string) {
@@ -250,7 +287,7 @@ export class Lab {
 
   async vm(selector: string, name?: string) {
     const rows = (await this.vms(name)).filter(vm => vm.name === selector || String(vm.id) === selector)
-    check(rows.length, 'VM not found. Run homelab vm list or pass --host.')
+    check(rows.length, 'VM not found. Run homelab vm list' + this.io.repoFlag + ' or pass --host.')
     check(rows.length === 1, 'Ambiguous VM. Pass --host and a numeric VM ID.')
     return rows[0]
   }

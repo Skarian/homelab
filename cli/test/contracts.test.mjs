@@ -50,12 +50,13 @@ test('GitHub request fields and dispatch inputs agree with the API and both work
   const repo = '/repos/owner/lab'
   const send = (file, inputs) => checkRequest('github', 'POST', repo + '/actions/workflows/' + file + '.yml/dispatches',
     { ref: 'main', inputs })
-  const inputs = { target: 'production', ticket: 'synthetic', receipt: 'attempt' }
+  const inputs = { target: 'production', ticket: 'synthetic', receipt: 'attempt', command: 'a'.repeat(12) }
   send('credentials', inputs)
   assert.throws(() => send('credentials', { ...inputs, target: 'other' }), /Invalid choice/)
   assert.throws(() => send('credentials', { ...inputs, extra: true }), /Unknown workflow input/)
-  assert.throws(() => send('credentials', { target: 'staging' }), /Missing workflow input/)
-  assert.throws(() => send('deploy', { check_dispatch: 'false', trial: '' }), /skip every job/)
+  assert.throws(() => send('credentials', { target: 'staging', command: inputs.command }), /Missing workflow input/)
+  assert.throws(() => send('credentials', { ...inputs, command: undefined }))
+  assert.throws(() => send('deploy', { check_dispatch: 'false', trial: '', command: inputs.command }), /skip every job/)
   assert.throws(() => checkRequest('github', 'PUT', repo + '/environments/production',
     { deployment_branch_policy: { protected_branches: 'false', custom_branch_policies: true } }), /boolean/)
   assert.throws(() => checkRequest('github', 'POST', repo + '/actions/variables', { name: 'LAB_DOMAIN' }), /value/)

@@ -44,6 +44,7 @@ const options: Record<string, [string, string]> = {
   attempt: ['N', 'Read an earlier workflow attempt'],
   lab: ['', 'Include private lab errors from the enrollment service'],
   r2: ['', 'Read private Cloudflare R2 logs for this run'],
+  command: ['ID', 'Show one command by its 12-character log ID'],
   check: ['', 'Check for a newer CLI without installing'],
   'tools-only': ['', 'Check installed tools from any folder'],
   providers: ['', 'Check GitHub, Cloudflare, Tailscale and 1Password'],
@@ -64,7 +65,7 @@ export const commands: Command[] = [
   { name: 'preflight', summary: preflightCopy.summary, flags: [...common, 'dry-run', ...reads] },
   { name: 'activate', summary: launchCopy.activateSummary, flags: [...common, 'dry-run', ...reads] },
   { name: 'doctor', summary: 'Check local tools, repo and optional sign-ins', flags: ['repo', 'tools-only', 'providers', 'allow-providers'] },
-  { name: 'logs', summary: 'Read the latest CLI failure or trace a lab incident', flags: [...common, 'run', 'attempt', 'lab', 'r2', ...reads] },
+  { name: 'logs', summary: 'Read the latest CLI failure or trace a lab incident', flags: [...common, 'command', 'run', 'attempt', 'lab', 'r2', ...reads] },
   { name: 'usb download', summary: 'Download and verify the installer ISO', flags: ['dry-run', 'yes'], positional: '[FILE.iso]' },
   { name: 'usb verify', summary: 'Verify an ISO against the latest release', flags: [], positional: '[FILE.iso]' },
   { name: 'enrollment status', summary: 'Check enrollment gate, USB URL and hosts', flags: [...common, ...reads] },
@@ -96,6 +97,8 @@ export const commands: Command[] = [
   { name: 'credentials status', summary: 'Preview missing settings or pending rotation', flags: [...common, 'staging', 'domain', ...reads] },
   { name: 'credentials rotate', summary: 'Rotate lab credentials and verify access', positional: '[GROUP ...]',
     flags: [...common, 'staging', 'all', 'resume', 'dry-run', 'yes', ...reads] },
+  { name: 'feature list', summary: 'Show optional features and what each one needs', flags: common },
+  { name: 'feature enable', summary: 'Turn on a feature and run Deploy', positional: 'NAME', flags: [...common, 'host', 'dry-run', 'allow-vaults'] },
   { name: 'staging start', summary: 'Start a temporary backup rehearsal', flags: [...write, 'minutes', 'revision'] },
   { name: 'staging status', summary: 'List active staging rehearsals and run URLs', flags: common },
   { name: 'staging stop', summary: 'Stop a staging rehearsal early', flags: [...write, 'run'] },
@@ -105,6 +108,7 @@ export const commands: Command[] = [
 ]
 
 export const rotationGroups = ['access', 'cloudflare', 'tailscale', 'platform', 'github', 'vault', 'drive', 'staging', 'certificate']
+export const featureNames = ['dashboards', 'platform', 'sso', 'power', 'vm-backup', 'monitoring', 'staging']
 const flagsFor = (c: Command) => [...(c.name === 'vm ssh' ? ['help'] : globalOptions), ...c.flags]
 const usageFor = (c: Command) => c.name + (c.positional ? ' ' + c.positional : '')
 const groups = [...new Set(commands.map(c => c.name.split(' ')[0]))]
@@ -112,6 +116,7 @@ const groups = [...new Set(commands.map(c => c.name.split(' ')[0]))]
 const sections = [
   ['Set up your lab', ['init', 'connect', 'doctor', 'preflight', 'activate', 'credentials']],
   ['Install and enroll a host', ['usb', 'enrollment']],
+  ['Turn on features', ['feature']],
   ['Monitor your lab', ['status', 'health', 'alerts', 'logs']],
   ['Hosts', ['host']],
   ['Virtual machines', ['vm']],
@@ -129,6 +134,7 @@ const aliases: Record<string, string> = {
   'vm restart': 'vm reboot',
   'host stop': 'host shutdown',
   'host restart': 'host reboot',
+  features: 'feature list',
   setup: 'init',
   check: 'doctor',
 }
@@ -177,7 +183,8 @@ export function help(name: string): Result {
   const entries = commands.filter(c => !name || c === match || c.name.startsWith(name + ' '))
   usage(entries.length, 'Unknown command. Run homelab --help to see available commands.')
   const flags = match ? flagsFor(match) : globalOptions
-  const description = flags.map(f => ['--' + f + (options[f][0] ? ' ' + options[f][0] : ''), options[f][1]])
+  const description = flags.map(f => ['--' + f + (options[f][0] ? ' ' + options[f][0] : ''),
+    name === 'feature enable' && f === 'host' ? 'Enrolled host for a new platform VM' : options[f][1]])
   const text: string[] = []
   if (match) {
     text.push(heading('homelab ' + usageFor(match) + ' [options]', match.summary + '.'))
@@ -198,11 +205,14 @@ export function help(name: string): Result {
     '',
     wrap('With no group, rotates routine credentials or resumes an unfinished rotation. Add --staging to include staging.', 80, '  '),
   ]))
+  if (name === 'feature enable') text.push(section('Features', [wrap(featureNames.join(', '), 80, '  '), '',
+    wrap('Also turns on the features it needs. If a management or backup VM has no host yet, opens a pull request that assigns one and stops. Merge it, wait for Deploy, then run the same command again.', 80, '  '), '',
+    wrap('Run it again after any interruption. If Deploy fails, the new switches go back to off.', 80, '  ')]))
   if (name === 'doctor') text.push(wrap('Checks local tools and your lab selection. Add --providers to also test GitHub, Cloudflare, Tailscale and 1Password sign-ins.', 80))
   if (name === 'init' || name === 'connect') text.push(wrap(copy.switchRepoHint, 80))
   if (name === 'update') text.push(wrap(copy.updateCliOnlyHint, 80))
   if (name === 'health') text.push(wrap('Exits with code 4 if any host is unhealthy, stale, pending enrollment, or if no hosts are declared yet.', 80))
-  if (name === 'logs') text.push(wrap('Read the latest local error. Use --lab for recent private errors or --run ID for the GitHub jobs and failed steps. Add --r2 to read private files for that run with your Cloudflare login. Defaults to the latest attempt.', 80))
+  if (name === 'logs') text.push(wrap('Every command keeps a private local log. Shows the latest one that failed or did not finish, otherwise the latest. Use --command ID for a specific one. Use --lab for recent private errors or --run ID for the GitHub jobs and failed steps. Add --r2 to read private files for that run with your Cloudflare login. Defaults to the latest attempt.', 80))
   if (name.startsWith('usb ')) text.push(wrap('Defaults to homelab-installer.iso in this folder and checks it against the public GitHub release. Flashing a USB drive is separate.', 80))
   if (name.startsWith('enrollment ')) text.push(wrap('Review the USB address and host generations before opening enrollment. Enter the rotating code directly on the machine.', 80))
   else if (match?.flags.includes('allow-vaults')) text.push(wrap('Asks separately before checking cloud accounts, reading managed 1Password items, and applying changes. A preview stops before writes.', 80))
@@ -277,7 +287,7 @@ export function completion(shell: string): Result {
   const words = (name: string) => commands.filter(c => c.name.startsWith(name + ' ')).map(c => c.name.split(' ')[1])
   const spec: Record<string, string[]> = { '': groups }
   for (const group of groups) if (words(group).length) spec[group] = words(group)
-  for (const c of commands) spec[c.name] = [...flagsFor(c).map(k => '--' + k), ...(c.name === 'credentials rotate' ? rotationGroups : [])]
+  for (const c of commands) spec[c.name] = [...flagsFor(c).map(k => '--' + k), ...(c.name === 'credentials rotate' ? rotationGroups : c.name === 'feature enable' ? featureNames : [])]
   const subcommands = groups.filter(group => words(group).length)
   spec.completion.push('bash', 'zsh', 'fish', 'powershell')
   let script = ''

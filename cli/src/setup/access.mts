@@ -2,13 +2,16 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { ownerCopy } from './setup-copy.mts'
 import { preflightCopy } from './preflight-copy.mts'
 import { join } from 'node:path'
-import { check, IO, localFile, outsideCheckout, type Data } from '../io.mts'
+import { check, IO, localFile, outsideCheckout, transient, type Data, type Strings } from '../io.mts'
 import { Environment, GitHub } from '../github.mts'
 import { Journal, password, Vault } from '../vault.mts'
+import { staleToken } from './move.mts'
 import type { Tailnet } from './tailnet.mts'
 import { randomInt } from 'node:crypto'
 
 export const email = /^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/
+// Tailscale identifies GitHub and passkey sign-ins this way.
+export const isLogin = (value: string) => email.test(value) || /^[\w.-]+@(?:github|passkey)$/.test(value)
 export const terms = /^https:\/\/letsencrypt\.org\/documents\/[A-Za-z0-9._-]+\.pdf$/
 export const otp = /^(?:otpauth:\/\/totp\/[^?]*\?secret=)?[A-Za-z2-7]{32}$/
 const installer = () => 'otpauth://totp/Homelab?secret=' +
@@ -119,24 +122,25 @@ export async function agreement(io: IO) {
 export async function collectOwner(vault: Vault, tenant: Tailnet, env: Environment) {
   const io = vault.io
   const saved = vault.get('dashboards', 'owner')
-  const defaultOwner = saved || (email.test(tenant.login) ? tenant.login : '')
+  const defaultOwner = saved || (isLogin(tenant.login) ? tenant.login : '')
   const bothNew = !vault.get('dashboards', 'email') && !vault.get('monitoring', 'email')
   let useDefault = false
-  if (defaultOwner && bothNew) {
+  if (email.test(defaultOwner) && bothNew) {
     io.step(preflightCopy.contactsNote)
     useDefault = await io.choose(ownerCopy.contacts(defaultOwner), [
       { value: 'same', label: ownerCopy.sameEmail }, { value: 'edit', label: ownerCopy.editEmails },
     ]) === 'same'
   }
-  const login = saved || (useDefault ? defaultOwner : await io.ask('Tailscale owner email', {
+  const login = saved || (useDefault ? defaultOwner : await io.ask('Tailscale owner login', {
     placeholder: defaultOwner || 'you@example.com', defaultValue: defaultOwner || undefined,
   }))
-  check(email.test(login), 'Enter a valid email address for the Tailscale owner.')
+  check(isLogin(login), 'Enter the Tailscale owner login, such as you@example.com or you@github.')
   async function address(title: string, label: string) {
     const existing = vault.get(title, 'email')
     if (existing) return existing
     if (useDefault) return login
-    const contact = (await io.ask(`Email for ${label}`, { placeholder: login, defaultValue: login })) || login
+    const suggested = email.test(login) ? login : undefined
+    const contact = (await io.ask(`Email for ${label}`, { placeholder: suggested ?? 'you@example.com', defaultValue: suggested })) || suggested || ''
     check(email.test(contact), 'Enter a valid email address.')
     return contact
   }
@@ -158,21 +162,57 @@ export async function collectOwner(vault: Vault, tenant: Tailnet, env: Environme
   }
 }
 
+// Save the pasted token as soon as GitHub accepts it. A failed check of the
+// test run must not cost the owner a token GitHub shows only once.
+const untested = (vault: Vault) => vault.get('github', 'homelab-test') === 'pending'
+async function enrollmentToken(vault: Vault, github: GitHub, extra: Strings, replaced?: string) {
+  let token = !replaced && untested(vault) ? vault.get('github', 'actions-token') : ''
+  let run: number | undefined
+  if (token) {
+    vault.io.step('Testing the GitHub token saved by the last attempt.')
+    try { run = await github.testToken(token) }
+    catch (error) {
+      if (transient(error)) throw error
+      vault.io.warn(vault.io.diagnostics.capture('Test the saved GitHub token', error))
+      token = ''
+    }
+  }
+  if (!token) {
+    token = await github.askToken()
+    check(!replaced || token !== replaced, 'Provide a fresh github credential.')
+    let lost: unknown
+    try { run = await github.testToken(token) }
+    catch (error) {
+      if (!transient(error)) throw error
+      lost = error
+    }
+    await vault.put('github', { 'actions-token': token, 'homelab-test': 'pending', ...extra })
+    if (lost) throw lost
+  }
+  await github.wait(run!, 'deploy')
+  await vault.put('github', { 'homelab-test': 'passed' })
+}
+
 export async function generate(journal: Journal, github: GitHub, rotation?: Data) {
   const vault = journal.vault
   for (const [title, key, factory, group] of [
     ['deploy-token', 'password', password, 'access'], ['monitoring', 'password', password, 'access'],
-    ['installer', 'otp', installer, 'access'], ['github', 'actions-token', () => github.dispatchToken(), 'github'],
+    ['installer', 'otp', installer, 'access'], ['github', 'actions-token', undefined, 'github'],
   ] as const) {
     const changing = rotation?.groups.includes(group)
     if (changing && vault.get(title, 'homelab-rotation') === rotation!.id) {
       check(vault.get(title, key), 'Restore the rotated ' + title + ' credential from 1Password history.')
+      if (title === 'github' && untested(vault)) await enrollmentToken(vault, github, {})
       continue
     }
-    if (changing || !vault.get(title, key)) {
-      const value = await factory()
-      check(!changing || value !== vault.get(title, key), 'Provide a fresh ' + title + ' credential.')
-      await vault.put(title, { [key]: value, ...(changing && { 'homelab-rotation': rotation!.id }) })
+    const saved = vault.get(title, key), extra: Strings = changing ? { 'homelab-rotation': rotation!.id } : {}
+    if (!factory) {
+      const replace = changing || staleToken(journal)
+      if (replace || !saved || untested(vault)) await enrollmentToken(vault, github, extra, replace ? saved : undefined)
+    } else if (changing || !saved) {
+      const value = factory()
+      check(!changing || value !== saved, 'Provide a fresh ' + title + ' credential.')
+      await vault.put(title, { [key]: value, ...extra })
     }
   }
 }

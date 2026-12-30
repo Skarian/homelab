@@ -68,6 +68,7 @@ Choose the next command based on what you want to review.
 | `homelab doctor --providers` | Check provider access. 1Password may ask you to authorize this terminal to read your own profile. No vault listing or item access. |
 | `homelab init` | When unlinked, choose a new public `github.com` personal config repository (default `homelab-config`, containing neutral `config/domain`, trial-only `config/tunnels.json`, `terraform/placement.tf`, empty `{}` `hosts.json`, `README.md` and 13 thin caller workflows pinned to one exact upstream Git SHA) or connect an existing owned repository. Approves GitHub CLI OAuth `workflow` scope if needed, repository creation, local remember, provider reads, 1Password vault reads and the setup plan separately. Rerunning resumes or checks a linked lab. |
 | `homelab init --new NAME --dry-run` | Preview only creating a new public config repository under your `github.com` account with no changes. Supports `--allow-providers --json`. |
+| `homelab init --new NAME` with an unfinished lab | Offer to [move that lab](credentials.md#move-an-unfinished-lab) to the new repository. Refused if the old one was ever deployed. |
 | `homelab connect [OWNER/REPO]` | On a second computer, use `gh` alone to verify ownership of an existing lab repository and optionally save `{repo, id}` locally in `~/.config/homelab/repository.json`. Ready for normal commands once their own prerequisites are present. |
 | `homelab init --dry-run` or `homelab credentials status` | Check providers and 1Password vaults, then stop after showing the plan. |
 | `homelab init --review-policy` | Recheck the saved Tailscale setup with a fresh temporary key, even when no credentials are missing. Review the proposed rules before applying them. |
@@ -116,7 +117,7 @@ any folder, for example your Downloads directory.
 | --- | --- |
 | `homelab usb download --dry-run` | Read public release metadata and show the file path, size and checksum. |
 | `homelab usb download` | Ask before saving `homelab-installer.iso`. Verify its size and SHA-256 from disk. An existing file is checked and never replaced. |
-| `homelab usb verify "my installer.iso"` | Check a named file against the current public installer. Use another filename to keep a previous version. |
+| `homelab usb verify "my installer.iso"` | Check a named file against the current public installer. Use another filename to keep a previous version. An older official installer is named as such, not reported as damaged. |
 
 If no installer release exists, the CLI stops. The CLI and USB have
 separate releases. A release checksum checks the download against GitHub.
@@ -170,7 +171,10 @@ dashboard URLs. `health` fails if the inventory is empty, enrollment is
 incomplete, a current report is missing or at least 15 minutes old, or
 an incident is open. `--host` limits this to one host's incidents.
 `--live` adds a PDM inventory check and a separate query to each verified
-remote over Tailscale. Muting affects email only. See [monitoring](monitoring.md).
+remote over Tailscale. If that check is unavailable, the monitoring results
+still appear and `health` exits with 4. While `LAB_MONITORING` is off, both
+commands list the hosts and say that monitoring is off. JSON output then has
+`monitoring: false` and `healthy: null`. Muting affects email only. See [monitoring](monitoring.md).
 
 ```sh
 homelab host list
@@ -191,9 +195,57 @@ use a numeric VM ID to resolve ambiguous names. `vm ssh` runs interactive
 OpenSSH with strict host-key checking. Configure the trusted alias and
 known host key first. The default alias is the VM name.
 
+## Turn on features
+
+An active lab starts with every optional feature off. `homelab feature list`
+shows which are on, what each one unlocks and what it still needs. It reads
+GitHub only.
+
+```sh
+homelab feature list
+homelab feature enable vm-backup --dry-run
+homelab feature enable vm-backup --host first
+```
+
+| Feature | Also turns on | Needs a VM | Runs Deploy |
+| --- | --- | --- | --- |
+| `dashboards` | | management or backup | yes |
+| `platform` | `dashboards` | management | yes |
+| `sso` | `dashboards` | management | yes, after a Tailscale rules review |
+| `power` | `dashboards`, `platform` | management | only if `platform` was off |
+| `vm-backup` | `dashboards` | backup | yes |
+| `monitoring` | | | yes |
+| `staging` | | | no, but run `homelab init --staging` first |
+
+`feature enable` asks before it reads the lab vault, then shows its plan and
+asks again before it changes anything. There is no `--yes`. An agent can
+preview with `--dry-run --allow-vaults --json`.
+
+If the feature needs a VM without a host, the command opens a pull request
+that changes only `terraform/placement.tf`, then stops. It checks free RAM and
+storage first when it can reach the host. Merging starts a Deploy that creates
+the VM. Wait for that Deploy, then run the same command again. Moving a VM to
+another host later is not supported here.
+
+Otherwise it sets the GitHub variables and follows a full Deploy. Run the same
+command again after any interruption. It picks up a Deploy that is still
+running and changes nothing once the feature is on.
+
+- **Deploy failed.** The new switches go back to `false`, so other deploys
+  work as before. Anything already installed stays for the next attempt.
+- **Result unknown.** A lost connection leaves the switches on. The command
+  says which ones. If that Deploy fails, later deploys can fail too, so run
+  the command again to settle it.
+
+The first `vm-backup` run sets up the empty backup location. This never
+replaces existing backups. If you rebuilt the backup VM, Deploy refuses and
+you need the [recovery steps](../platform/README.md#encrypted-vm-backups).
+Alert emails start muted after `monitoring`. Use `homelab alerts resume`.
+
 ## Diagnose a failure
 
-Run `homelab logs` for the latest local failure. It works offline. Look for
+Every command keeps a private local log. Run `homelab logs` for the latest
+one that failed or did not finish. It works offline. Look for
 the operation that failed and the provider's explanation before repeating
 a command. Use `homelab logs --run 12345` for failed GitHub Actions steps.
 The [diagnostics guide](diagnostics.md) covers private Worker history,
@@ -227,7 +279,8 @@ homelab backup restore delphi --to second
 ```
 
 The Worker keeps the latest 512 private backup, retirement and restore
-events. Reported points may have been pruned. PBS verifies availability
+events. `backup list` and the restore picker include the final backup of a
+retired VM and label it. Reported points may have been pruned. PBS verifies availability
 during recovery. For a lost source use the numeric VM ID, original
 `--source` namespace and exact `--snapshot`. Use `--dry-run` to preview
 or `--prepare` to save a private request for one hour. The owner reviews

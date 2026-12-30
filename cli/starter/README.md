@@ -9,8 +9,8 @@ environment secrets, outside repository files.
 - `hosts.json` begins as `{}` and lists your enrolled Proxmox hosts and
   install generations as you add them.
 - `terraform/placement.tf` defines `locals` `placement` with `management = null`
-  and `backup = null`. Replace each `null` with an enrolled host name such as
-  `"kitchen"` when you are ready to place the platform VMs.
+  and `backup = null`. `homelab feature enable` opens a pull request that puts
+  an enrolled host name here when a feature needs one of these VMs.
 - `config/tunnels.json` starts with the dedicated `trial` entry for managed
   Cloudflare tunnels.
 - `config/domain` stays neutral because GitHub repository variable
@@ -42,6 +42,8 @@ enroll hosts.
 - Add another host on day two with `homelab host add NAME`, merge the pull
   request, wait for Deploy on `main`, check `homelab enrollment status`, and
   run `homelab enrollment open` when ready.
+- See optional features with `homelab feature list` and turn one on with
+  `homelab feature enable NAME`.
 - `homelab update` updates only the CLI. To update your workflows later, pick
   a trusted release commit from `Skarian/homelab` `main`, check all 13 caller
   files plus workflow input and event compatibility, and update the pins

@@ -21,6 +21,7 @@ const listing = (key, rows) => ({ [key]: rows, total_count: rows.length })
 // Simulate the provider protocols, including the exact CLI arguments. No
 // external command is run except local generation of a disposable TLS pair.
 export class Providers extends IO {
+  pollDelay = 0
   repo = 'owner/homelab'
   zones = [{ name: domain, id: zone, status: 'active', account: { id: account } }]
   vaults = []

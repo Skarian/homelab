@@ -1,13 +1,14 @@
 import { randomBytes } from 'node:crypto'
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 
-const sensitive = /^(?:(?:.*[-_])?(?:password|passwd|secret|token|otp|authorization|credential|cookie|private[-_]?key|api[-_]?key|authkey|bearer|refresh|accessToken|refreshToken|clientSecret|rclone[-_]config|key-base64|value|access_key_id|secret_access_key)|OP_SESSION.*|HOMELAB_PVE_READERS|HOMELAB_PDM_READER)$/i
+const sensitive = /^(?:(?:.*[-_])?(?:password|passwd|secret|token|otp|authorization|credential|cookie|private[-_]?key|api[-_]?key|authkey|bearer|refresh|accessToken|refreshToken|clientSecret|rclone[-_]config|key-base64|value|access_key_id|secret_access_key)|cipassword|OP_SESSION.*|HOMELAB_PVE_READERS|HOMELAB_PDM_READER)$/i
 const controls = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g
 const marker = '[redacted]'
-const filePattern = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[\da-f]{12}\.jsonl$/
+const filePattern = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-([\da-f]{12})\.jsonl$/
+export const commandId = /^[\da-f]{12}$/
 
 export function logDirectory() {
   const { HOMELAB_LOG_DIR, LOCALAPPDATA, XDG_STATE_HOME } = process.env
@@ -17,12 +18,43 @@ export function logDirectory() {
   return join(XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'homelab', 'logs')
 }
 
-export function latestLog(dir = logDirectory()) {
-  let name
-  try { name = readdirSync(dir).filter(f => filePattern.test(f)).sort().at(-1) }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-  if (!name) return
-  const path = join(dir, name)
+function logFiles(dir: string) {
+  try { return readdirSync(dir).filter(f => filePattern.test(f)).sort() }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return []
+  }
+}
+
+// Keep the newest 200 logs, and every log from the last 90 days.
+function prune(dir: string) {
+  const cutoff = new Date(Date.now() - 90 * 86400_000).toISOString().slice(0, 10)
+  for (const name of logFiles(dir).slice(0, -200)) {
+    if (name.slice(0, 10) >= cutoff) break
+    try { unlinkSync(join(dir, name)) } catch { /* another command removed it, or it is in use */ }
+  }
+}
+
+// Prefer the newest command that failed or never finished. A failed attempt
+// to read other logs must not hide the failure being investigated.
+export function latestLog(dir = logDirectory(), id?: string) {
+  const names = logFiles(dir).filter(name => !id || filePattern.exec(name)![1] === id).reverse()
+  let first
+  for (const name of names) {
+    let log
+    try { log = readLog(join(dir, name)) }
+    catch (error) {
+      if (id || names.length === 1) throw error
+      continue
+    }
+    first ??= log
+    if (log.events[0]?.command !== 'logs' &&
+      (log.unfinished || log.issues || log.events.some(e => e.event === 'failure'))) return log
+  }
+  return first
+}
+
+function readLog(path: string) {
   const stat = lstatSync(path)
   if (!stat.isFile() || stat.size > 64 * 1024 * 1024) throw new Error('Open the diagnostic file directly to inspect it.')
   const events = [], issues: string[] = []
@@ -38,7 +70,8 @@ export function latestLog(dir = logDirectory()) {
     } catch (error) { if (!(error instanceof SyntaxError)) throw error }
     issues.push('Incomplete or invalid diagnostic record on line ' + (i + 1) + '.')
   }
-  return { path, events, ...(issues.length && { issues }) }
+  const unfinished = !events.some(e => e.event === 'finish' || e.event === 'failure')
+  return { path, events, ...(unfinished && { unfinished }), ...(issues.length && { issues }) }
 }
 
 // Keep the provider's wording, including nested field and validation errors.
@@ -92,14 +125,15 @@ export function operation(tool: string, args: string[]) {
 
 type Entry = { at: string, event: string, [key: string]: unknown }
 
-// Each command owns its trace. Buffer the lead-up to the first failure so
-// successful previews leave no log. Never mask a failure with a logging error.
+// Each command owns its trace. Write every event at once, so a hang, a closed
+// terminal or a crash leaves its last step on disk. Never mask a failure with
+// a logging error.
 export class Diagnostics {
+  // Also sent to the enrollment Worker and GitHub to match their records.
+  readonly id = randomBytes(6).toString('hex')
   private dir?: string
-  private pending: Entry[] = []
   private fd?: number
   private secrets = new Set<string>()
-  private failed = false
   readonly failures: string[] = []
   publicStatus = ''
   path?: string
@@ -107,13 +141,14 @@ export class Diagnostics {
 
   start(command: string, version: string, dir = logDirectory()) {
     this.dir = dir
+    try { prune(dir) } catch { /* an unreadable folder is reported by the first write */ }
     this.protectEnvironment(process.env)
     this.protectProfile(homedir())
-    this.event('start', { command, version, node: process.version, platform: process.platform, arch: process.arch, pid: process.pid })
+    this.event('start', { command, id: this.id, version, node: process.version, platform: process.platform, arch: process.arch, pid: process.pid })
   }
 
   protect(value: unknown) {
-    if (typeof value !== 'string' || value.length < 4) return
+    if (typeof value !== 'string' || value.length < 4 || /^(?:true|false)$/i.test(value)) return
     if (this.secrets.has(value)) return
     this.secrets.add(value)
     if (value.length < 4096 && /[^a-zA-Z0-9_]/.test(value)) {
@@ -145,8 +180,16 @@ export class Diagnostics {
 
   protectFields(input: unknown, depth = 0) {
     if (!input || typeof input !== 'object' || depth > 16) return
+    // Proxmox settings and GitHub variables name the setting beside its value.
+    // Only that name can tell whether the value is private.
+    const row = input as Record<string, unknown>
+    const label = typeof row.key === 'string' && /^[a-z][\w.-]{0,63}$/i.test(row.key) &&
+      ['value', 'pending', 'delete'].some(name => name in row) ? row.key :
+      typeof row.name === 'string' && /^[A-Z][A-Z0-9_]*$/.test(row.name) && 'value' in row ? row.name : undefined
+    if (label !== undefined && !sensitive.test(label)) return
+    if (label !== undefined) for (const name of ['value', 'pending']) this.protect(row[name])
     for (const [name, field] of Object.entries(input)) {
-      if (sensitive.test(name) || name === 'key') this.protect(field)
+      if (sensitive.test(name) || (name === 'key' && label === undefined)) this.protect(field)
       if (typeof field === 'object') this.protectFields(field, depth + 1)
     }
   }
@@ -194,16 +237,13 @@ export class Diagnostics {
     if (!this.dir || this.problem) return
     const entry: Entry = { at: new Date().toISOString(), event }
     for (const [key, value] of Object.entries(fields)) entry[key] = typeof value === 'string' ? this.clean(value) : value
-    if (!this.failed) { this.pending.push(entry); return }
     try {
       if (this.fd === undefined) {
         mkdirSync(this.dir, { recursive: true, mode: 0o700 })
-        const location = join(this.dir, entry.at.replace(/[:.]/g, '-') + '-' + randomBytes(6).toString('hex') + '.jsonl')
+        const location = join(this.dir, entry.at.replace(/[:.]/g, '-') + '-' + this.id + '.jsonl')
         this.fd = openSync(location, 'wx', 0o600)
         if (!fstatSync(this.fd).isFile()) throw new Error('Not a regular file')
         this.path = location
-        for (const buffered of this.pending) writeFileSync(this.fd, JSON.stringify(buffered) + '\n')
-        this.pending = []
       }
       writeFileSync(this.fd, JSON.stringify(entry) + '\n')
     } catch (error) {
@@ -212,7 +252,6 @@ export class Diagnostics {
   }
 
   failure(action: string, message: string, fields: Record<string, string | number | undefined> = {}) {
-    this.failed = true
     if (typeof fields.status === 'number') this.publicStatus = ' HTTP ' + fields.status + '.'
     else if (typeof fields.code === 'number') this.publicStatus = ' Exit ' + fields.code + '.'
     else if (fields.code === 'ETIMEDOUT') this.publicStatus = ' Timed out.'
@@ -229,6 +268,18 @@ export class Diagnostics {
       this.failure(action, reason)
     return reason
   }
+
+  // Usage errors, missing input and cancellations are normal endings.
+  stopped(message: string, fields: Record<string, string | number | undefined> = {}) {
+    this.event('stopped', { message, ...fields })
+  }
+
+  finish(exit: number) {
+    this.event('finish', { exit, failures: this.failures.length })
+    this.close()
+  }
+
+  get open() { return this.dir !== undefined }
 
   close() {
     this.dir = undefined

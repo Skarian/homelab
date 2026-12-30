@@ -5,7 +5,7 @@ import { opAccessError } from './sessions.mts'
 export const metadata = 'homelab-setup'
 export const opId = /^[a-z0-9]{26}$/
 export const vaultName = /^[A-Za-z0-9][A-Za-z0-9_. -]{0,79}$/
-const visible = new Set(['email', 'owner', 'client-id', 'public-key', 'access-key-id'])
+const visible = new Set(['email', 'owner', 'client-id', 'public-key', 'access-key-id', 'homelab-test'])
 const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 export const password = () => Array.from({ length: 48 }, () => alphabet[randomInt(alphabet.length)]).join('')
 
@@ -238,12 +238,13 @@ export class Vault {
 export class Journal {
   vault: Vault
   state: Data
-  constructor(vault: Vault, repo: string, domain: string) {
+  constructor(vault: Vault, repo: string, domain: string, move?: (state: Data) => void) {
     this.vault = vault
     const raw = vault.get(metadata, 'receipts')
     check(raw || !vault.items[metadata], 'The setup receipt is missing. Recover the original item.')
     const target = { repo, domain }
     this.state = raw ? decode(raw, 'Invalid setup receipt.') : { target }
+    move?.(this.state)
     check(stable(this.state.target) === stable(target), 'This vault belongs to a different lab or repository.')
   }
 

@@ -107,6 +107,7 @@ async function link(gh: GitHub, preview: boolean) {
 export type Started = { target: Target, github: GitHub, env: Environment, created: boolean, saved: boolean }
 type Start = { result: Result } | Started
 type StartOptions = { command: 'init' | 'connect', retry: string, preview: boolean, providers: boolean, repo?: string, name?: string,
+  stage?: boolean, review?: boolean, requested?: string,
   before?: (repo: string) => Promise<void> }
 
 export async function start(io: IO, opts: StartOptions, available = executable): Promise<Start> {
@@ -162,7 +163,8 @@ export async function start(io: IO, opts: StartOptions, available = executable):
   if (!setup) return done
   if (!createLab && !preview) {
     const ready = !!(domain && env.secrets.OP_SERVICE_ACCOUNT_TOKEN && env.get('OP_VAULT') && env.get('RECOVERY_VAULT_ID'))
-    if (ready) return done
+    // These options ask for changes to a lab that is already set up.
+    if (ready && !opts.stage && !opts.review && !opts.requested) return done
     const choice = await io.choose(copy.connectedContinuePrompt(gh.repo), [
       { value: 'yes', label: copy.connectedContinueAccept }, { value: 'no', label: copy.connectedContinueDecline },
     ])

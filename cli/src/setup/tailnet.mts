@@ -74,7 +74,7 @@ export class Tailnet implements Issuer {
     const complete = Object.values(slots).every(([title]) => clientFields.every(k => journal.vault.get(title, k)))
     const binding = this.policyBinding(journal.vault.get('dashboards', 'owner'))
     const targets = staging ? [env, staging] : [env]
-    return !complete || !!(staging && !staging.get('STAGING_VIP')) || targets.some(target => {
+    return !complete || !!journal.state.moved?.trust || !!(staging && !staging.get('STAGING_VIP')) || targets.some(target => {
       const pair = trustBinding(target)
       return !pair.every(Boolean) || stable(journal.state.trust?.[target.name]) !== stable(pair) ||
         journal.state.policy?.[target.name] !== binding
@@ -203,10 +203,30 @@ export class Tailnet implements Issuer {
         saved[target.name] = trustBinding(target)
         policy[target.name] = this.policyBinding(owner)
       }
+      await this.retireMoved(journal)
     }
     await this.io.working('Checking Tailscale clients and saving credentials...', () =>
       issue(journal, this, Object.entries(slots).map(([slot, [title]]) => [slot, title, clientFields]), rotate))
     await env.setVariable('PLATFORM_TAILNET', this.suffix)
+  }
+
+  // After a move, remove the trust for the old repository. Delete only the
+  // recorded credential, and only if it still belongs to that repository.
+  private async retireMoved(journal: Journal) {
+    const old = journal.state.moved?.trust
+    if (!old) return
+    // Save the new trust first, so an interruption cannot lose both.
+    await journal.save()
+    const rows = (await this.api('list existing trust credentials', 'tailnet/-/keys?all=true'))?.keys
+    check(Array.isArray(rows), 'Tailscale returned an invalid credential list. Check trust credentials before retrying.')
+    if (rows.some(row => row?.id === old.id && !row.invalid)) {
+      const key = await this.details(old.id, 'the old GitHub trust')
+      if (key?.id === old.id && key.keyType === 'federated' && key.subject === old.subject)
+        await this.api('revoke the old GitHub trust', 'tailnet/-/keys/' + old.id, 'DELETE')
+      else this.io.warn(`Tailscale credential ${old.id} no longer matches ${old.subject}. Setup left it alone. Review it at ${this.console}.`)
+    }
+    delete journal.state.moved.trust
+    await journal.save()
   }
 
   async finalize(journal: Journal) {

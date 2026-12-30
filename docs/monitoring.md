@@ -15,8 +15,10 @@ report time unchanged.
 Monitoring is opt-in. Before enabling it, verify a destination address and a
 sending domain in [Cloudflare Email Service](https://developers.cloudflare.com/email-service/get-started/send-emails/).
 Use a unique random operations token in the dedicated vault's `monitoring`
-Login and put the verified destination in its `email` field. Set the repository
-variable `LAB_MONITORING` to `true` and run Deploy manually on main. The Worker
+Login and put the verified destination in its `email` field. `homelab init`
+saves both. Then run [`homelab feature enable monitoring`](cli.md#turn-on-features),
+which sets the repository variable `LAB_MONITORING` to `true` and runs Deploy.
+Alert emails start muted. Run `homelab alerts resume` to turn them on. The Worker
 takes the sending domain from `config/domain` or its normal deployment override.
 Disposable enrollment trials never load these credentials.
 

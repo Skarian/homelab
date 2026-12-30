@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:https'
@@ -17,8 +17,10 @@ import { pair } from './providers.mjs'
 const bin = fileURLToPath(new URL('../dist/main.mjs', import.meta.url))
 const host = 'backup.staging.example.test'
 const forbidden = 'secret-never-printed'
+const logs = mkdtempSync(join(tmpdir(), 'homelab-cli-logs-'))
+after(() => rmSync(logs, { recursive: true, force: true, maxRetries: 4 }))
 const cli = (...args) => spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8', timeout: 10_000,
-  env: { ...childEnv('node'), HOMELAB_OPERATIONS_TOKEN: forbidden } })
+  env: { ...childEnv('node'), HOMELAB_OPERATIONS_TOKEN: forbidden, HOMELAB_LOG_DIR: logs } })
 
 function temporary(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lab fixture ')))

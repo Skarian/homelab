@@ -1,4 +1,4 @@
-import { latestLog } from './diagnostics.mts'
+import { commandId, latestLog } from './diagnostics.mts'
 import { reviewReads } from './doctor.mts'
 import { GitHub } from './github.mts'
 import { requireTarget } from './repository.mts'
@@ -30,7 +30,7 @@ async function objects(gh: GitHub, attempt: string, files: Data[], unavailable: 
     'Cloudflare zone or account differs from the production environment. Check cf auth whoami.')
   const sources = [
     ['homelab-recovery', 'diagnostics/' + attempt + '/',
-      /^(?:(?:deploy|nodes|enrollment)\.log|trial-events\.json|gen-[12]-(?:register|download|install|network|connect|confirm)-\d{1,3}\.json)$/],
+      /^(?:(?:deploy|nodes|enrollment)\.log|trial-events\.json|gen-[12]-(?:installer|prepare|register|download|install|network|connect|confirm)-\d{1,3}\.json)$/],
     ['homelab-state', 'diagnostics/jobs/' + attempt + '/', /^[\w.-]+\.json$/],
     ['homelab-state', 'diagnostics/capacity/' + attempt, /^$/],
   ] as const
@@ -57,17 +57,20 @@ async function objects(gh: GitHub, attempt: string, files: Data[], unavailable: 
 export async function logs(io: IO, args: Data): Promise<Result> {
   usage(args.run || !(args.r2 || args.attempt), 'Supply --run ID with --r2 or --attempt.')
   usage(!args.attempt || /^[1-9]\d{0,7}$/.test(args.attempt), 'Use a positive number for --attempt.')
+  usage(!args.command || commandId.test(args.command), 'Use the 12-character command ID from a log or workflow run.')
+  usage(!args.command || !args.run || args.lab, 'Add --lab to use --command with --run.')
   if (!args.run && !args.lab) {
-    const local = latestLog()
-    if (!local) return { data: { events: [] }, text: 'No local error logs yet.' }
-    return { data: local, text: [local.path, ...local.events.map(render), ...(local.issues ?? [])].join('\n'),
+    const local = latestLog(undefined, args.command)
+    check(local || !args.command, 'No local log for command ' + args.command + '. Add --lab to search the private lab history.')
+    if (!local) return { data: { events: [] }, text: 'No local logs yet.' }
+    return { data: local, text: [local.path, ...(local.unfinished ? ['This command did not finish.'] : []), ...local.events.map(render), ...(local.issues ?? [])].join('\n'),
       exit: local.issues ? 1 : 0 }
   }
   usage(!args.repo || repoPattern.test(args.repo), 'Use owner/repository for --repo.')
   const id = Number(args.run)
   usage(!args.run || (isId(id) && String(id) === args.run), 'Use a numeric GitHub run ID.')
   const command = ['homelab logs', args.run && '--run ' + id, args.attempt && '--attempt ' + args.attempt,
-    args.lab && '--lab', args.r2 && '--r2',
+    args.lab && '--lab', args.command && '--command ' + args.command, args.r2 && '--r2',
     args.repo && '--repo ' + args.repo].filter(Boolean).join(' ')
   await reviewReads(io, 'providers', 'Read the GitHub ' + (args.run ? 'workflow, job results and logs from failed steps.' : 'lab settings.') +
     (args.r2 ? '\nConfirm the owner and zone, then use your signed-in Cloudflare CLI to read this attempt’s private R2 logs.' : ''),
@@ -124,8 +127,8 @@ export async function logs(io: IO, args: Data): Promise<Result> {
       const response = await (await lab.enrollmentClient()).diagnostics()
       check(Array.isArray(response?.events), 'The enrollment service returned an invalid diagnostic history.')
       const attempt = data.run?.attempt ?? args.attempt
-      const events = response.events.filter((entry: Data) => !args.run || (String(entry.run) === args.run &&
-        (!entry.attempt || !attempt || String(entry.attempt) === String(attempt))))
+      const events = response.events.filter((entry: Data) => (!args.command || entry.command === args.command) && (!args.run || (String(entry.run) === args.run &&
+        (!entry.attempt || !attempt || String(entry.attempt) === String(attempt)))))
       data.events = events
       lines.push(...events.map(render))
       if (!events.length) lines.push('No matching errors in the private lab history.')
