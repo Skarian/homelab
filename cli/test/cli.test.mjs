@@ -195,6 +195,9 @@ test('a real clone keeps local edits, Git index and unrelated files intact durin
   await git('add', 'config/domain')
   await git('-c', 'user.name=fixture', '-c', 'user.email=cli@example.test', '-c', 'commit.gpgsign=false',
     'commit', '-qm', 'fixture')
+  // Git for Windows can normalize drive casing and expand the short name
+  // used by the runner's temporary folder.
+  if (process.platform === 'win32') io.cwd = io.cwd.replace(/^[A-Z]:/, drive => drive.toLowerCase())
   assert.equal(await io.checkout(), 'owner/lab')
   writeFileSync(join(io.cwd, 'other'), 'keep')
   await git('add', 'other')
@@ -207,6 +210,23 @@ test('a real clone keeps local edits, Git index and unrelated files intact durin
   assert.equal(await git('show', ':other'), 'keep')
   await git('remote', 'set-url', 'origin', 'https://wrong.invalid/owner/lab')
   await assert.rejects(io.checkout(), /github.com/)
+})
+
+test('checkout refuses a different Git root before changing folders or reading its remote', async t => {
+  const io = new IO()
+  const folder = temporary(t)
+  const other = temporary(t)
+  mkdirSync(join(folder, '.git'))
+  mkdirSync(join(folder, 'config'))
+  writeFileSync(join(folder, 'config/domain'), 'example.test\n')
+  io.cwd = folder
+  io.run = async (tool, args) => {
+    assert.equal(tool, 'git')
+    assert.deepEqual(args, ['rev-parse', '--show-toplevel'])
+    return other
+  }
+  await assert.rejects(io.checkout(), /different project folder/)
+  assert.equal(io.cwd, folder)
 })
 
 test('GitHub variables can span pages and an incomplete result cannot hide a binding', async () => {

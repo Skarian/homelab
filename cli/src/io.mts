@@ -565,10 +565,13 @@ export class IO {
   }
 
   async checkout() {
-    const root = gitRoot(realpathSync(this.cwd))
+    // Native resolution expands Windows short paths and drive-letter aliases
+    // without folding distinct case-sensitive directory names together.
+    const root = gitRoot(realpathSync.native(this.cwd))
     if (!root || !existsSync(join(root, 'config/domain'))) return
-    this.cwd = realpathSync(await this.run('git', ['rev-parse', '--show-toplevel']))
-    check(this.cwd === root, 'Git reported a different project folder. Run homelab connect.')
+    const reported = realpathSync.native(await this.run('git', ['rev-parse', '--show-toplevel']))
+    check(reported === root, 'Git reported a different project folder. Run homelab connect.')
+    this.cwd = root
     const origin = await this.run('git', ['remote', 'get-url', 'origin'])
     const repo = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(origin)?.[1]
     check(repo && repoPattern.test(repo), 'Expected a github.com origin for this checkout. Run homelab connect to choose a lab.')
