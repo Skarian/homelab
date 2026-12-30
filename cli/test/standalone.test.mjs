@@ -130,9 +130,10 @@ for (const interrupt of ['seed', 'reply']) test('resume after lost ' + interrupt
   assert.deepEqual(remembered(p, true), { repo, id: 172 })
   p.repoId = 395
   await assert.rejects(p.execute('init', { new: name }), /remembers/)
+  await assert.rejects(p.execute('init', { new: name.toUpperCase() }), /remembers/)
   p.repoId = 172
   p.interrupt = undefined
-  await p.execute('init', { new: name })
+  await p.execute('init', { new: name.toUpperCase() })
   assert.equal(p.calls.filter(s => s === 'POST /user/repos').length, 1)
   assert.equal(p.calls.filter(s => s === 'PATCH git/refs/heads/main').length, 1)
   assert.equal(remembered(p).repo, repo)

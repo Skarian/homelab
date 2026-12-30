@@ -15,6 +15,8 @@ import { usb } from '../dist/usb.mjs'
 import { doctor } from '../dist/doctor.mjs'
 import { installRelease, releaseInfo } from '../dist/update.mjs'
 import { Providers, domain } from './providers.mjs'
+import { Standalone } from './rehearsal/github.mjs'
+import { remember } from '../dist/repository.mjs'
 
 const nativeEnv = process.env
 const fixtureKeys = [
@@ -131,6 +133,31 @@ test('real Clack prompts enforce default-deny confirm, arrow-key select, default
     assert.equal(token, secret)
     assert.equal(screen().includes(secret), false)
   })
+})
+
+test('repository prompt validates the name Enter will select for new, taken and interrupted labs', { timeout: 5000 }, async t => {
+  for (const scenario of ['new', 'taken', 'resume']) {
+    const p = new Standalone(t)
+    p.created = scenario !== 'new'
+    if (scenario === 'resume') {
+      p.repo = 'owner/second-lab'
+      remember(p, p.repo, p.repoId, true)
+    }
+    await withTTY(async ({ io, send, screen }) => {
+      p.ask = (message, options) => {
+        if (scenario === 'taken') send('\r', 'second-lab', '\r')
+        else send('\r')
+        return io.ask(message, options)
+      }
+      const { data } = await p.execute('init', { 'dry-run': true })
+      assert.equal(data.repo, scenario === 'new' ? 'owner/homelab-config' : 'owner/second-lab')
+      assert.equal(data.create, scenario !== 'resume')
+      const rendered = stripVTControlCharacters(screen())
+      assert.ok(rendered.includes(scenario === 'resume' ? '(default second-lab)' : '(default homelab-config)'))
+      assert.equal(rendered.includes('already exists'), scenario === 'taken')
+      assert.doesNotMatch(rendered, /Use letters, numbers/)
+    })
+  }
 })
 
 test('help groups commands by task and unknown commands suggest close matches without echoing secrets', () => {

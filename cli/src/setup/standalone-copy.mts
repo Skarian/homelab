@@ -42,7 +42,7 @@ export const standaloneCopy = {
   returningProvidersConfirm: 'Check GitHub, Cloudflare and Tailscale?',
 
   // New lab config repository setup
-  newRepoPrompt: (owner: string) => `Repository name under ${owner} (default homelab-config)`,
+  newRepoPrompt: (owner: string, suggested: string) => `Repository name under ${owner} (default ${suggested})`,
   newRepoTitle: (repo: string) => `Create public repository ${repo}`,
   newRepoPlan: (repo: string, source: string) => [
     `Create a public GitHub repository at ${repo} on main for your homelab configuration.`,

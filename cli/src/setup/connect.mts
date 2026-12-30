@@ -61,12 +61,14 @@ async function create(io: IO, login: string, names: Map<string, string>, name?: 
   const pending = remembered(io, true)
   const resume = pending?.repo.startsWith(prefix) ? pending : undefined
   if (resume) names.delete(resume.repo.toLowerCase())
-  name ??= await io.ask(copy.newRepoPrompt(login), {
-    defaultValue: resume?.repo.slice(prefix.length) ?? 'homelab-config', placeholder: 'homelab-config',
+  const suggested = resume?.repo.slice(prefix.length) ?? 'homelab-config'
+  name ??= await io.ask(copy.newRepoPrompt(login, suggested), {
+    defaultValue: suggested, placeholder: suggested,
     validate: value => validName(value) ? conflict(names, prefix + value) : copy.invalidRepoNameError,
   })
   usage(validName(name), copy.invalidRepoNameError)
-  const repo = prefix + name
+  const requested = prefix + name
+  const repo = resume?.repo.toLowerCase() === requested.toLowerCase() ? resume.repo : requested
   check(!names.has(repo.toLowerCase()), copy.newRepoConflict(repo))
   const continuing = resume?.repo === repo
   const plan = starter()
