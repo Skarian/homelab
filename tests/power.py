@@ -40,6 +40,19 @@ class Power(unittest.TestCase):
                          [("nodes/first/qemu/202/status/reboot", {})])
         self.assertIn("UPID%3Afirst%3Aexample", api.call_args_list[4].args[0])
 
+    @patch("power.time.sleep")
+    def test_a_booting_vm_gets_time_to_hear_the_request_and_is_checked_again(self, sleep):
+        request = ["first", "2", "202", "shutdown"]
+        api = Mock(side_effect=[{**VM, "uptime": 10}, {**VM, "uptime": 91}, [], [], TASK, OK, OFF])
+        power.execute(api, request, confirm(request, "202:delphi:running"), Mock())
+        sleep.assert_called_once_with(80)
+        api = Mock(side_effect=[{**VM, "uptime": 0}, OFF])
+        with self.assertRaisesRegex(RuntimeError, "Wrong VM or power state"):
+            power.execute(api, request, confirm(request, "202:delphi:running"), Mock())
+        api = Mock(side_effect=[{**VM, "uptime": 500}, [], [], TASK, OK, OFF])
+        power.execute(api, request, confirm(request, "202:delphi:running"), Mock())
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [80, 90])
+
     def test_start_and_graceful_shutdown_only(self):
         for action, before, after in (("start", OFF, VM), ("shutdown", VM, OFF)):
             request = ["first", "2", "202", action]

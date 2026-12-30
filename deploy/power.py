@@ -19,6 +19,10 @@ from enrollment import enrollment
 from diagnostics import http_error, protect, report
 
 
+# A booting guest ignores ACPI requests and has no agent yet.
+BOOT_SECONDS = 90
+
+
 class PowerSent(RuntimeError):
     """The native POST was attempted and must never be retried automatically."""
 
@@ -53,6 +57,13 @@ def execute(api, request, confirmed, reserve):
         machines = [(kind, m) for kind in ("qemu", "lxc") for m in api(f"{prefix}/{kind}") if not m.get("template")]
     else:
         before = api(path + "/current")
+        wait = 0
+        if action != "start" and before["status"] == "running":
+            wait = BOOT_SECONDS - before.get("uptime", BOOT_SECONDS)
+        if wait > 0:
+            print(f"The VM started recently. Waiting {wait} seconds for it to finish booting.", flush=True)
+            time.sleep(wait)
+            before = api(path + "/current")
         require(str(before["vmid"]) == target and not before.get("template") and
                 before["status"] == ("stopped" if action == "start" else "running"), "Wrong VM or power state")
         machines = [("qemu", before)]

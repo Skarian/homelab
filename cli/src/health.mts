@@ -3,7 +3,7 @@ import { allReads, check, safe, Stop, type Data } from './io.mts'
 import { Lab } from './lab.mts'
 import { badge, fields, heading, percent, relative, section, table, utc, type Result } from './output.mts'
 
-const off = 'Monitoring is off for this lab. To collect reports and alerts, set LAB_MONITORING to true in the GitHub repository variables and run Deploy on main.'
+const off = 'Monitoring is off for this lab. To collect reports and alerts, run homelab feature enable monitoring.'
 
 function monitoring(state: Data) {
   if (state === null) throw new Stop(off, 'disabled')
@@ -189,6 +189,11 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
     if (!monitored) lines.push(off)
     if (liveIssue) lines.push(liveIssue)
     if (active.length) lines.push(section('Active alerts', active.map((id: string) => '  ! ' + describeIncident(id))))
+    const updates = active.filter((id: string) => id.split('/').length === 2 && id.endsWith('/security')).map((id: string) => safe(id.split('/')[0]))
+    if (updates.length) lines.push(section('Install security updates', [
+      ...updates.map((host: string) => `  ssh root@${host}.${safe(lab.domain)} 'apt-get update && apt-get dist-upgrade'`),
+      '  Then reboot the host to load a new kernel. The alert clears after the next report.',
+    ]))
     if (command === 'status') {
       const jobs = Object.entries(state.jobs as Record<string, Data>)
         .map(([k, j]) => [k, j.ok ? badge('ok', 'good') : badge('failed', 'bad'), relative(j.at)])

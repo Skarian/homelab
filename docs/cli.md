@@ -190,7 +190,8 @@ Host and VM details use read-only Proxmox access. `host capacity` includes
 stopped guests and larger pending allocations, with one vCPU per host thread
 and 2 GiB reserved for the host. It reports physical free storage.
 Only Deploy can check the full volume commitments and storage reserves.
-Unavailable hardware categories are listed separately. Add `--host` and
+Unavailable hardware categories are listed separately. Only root can list USB
+devices, so `host devices` prints the command for that. Add `--host` and
 use a numeric VM ID to resolve ambiguous names. `vm ssh` runs interactive
 OpenSSH with strict host-key checking. Configure the trusted alias and
 known host key first. The default alias is the VM name.

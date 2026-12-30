@@ -95,7 +95,6 @@ class Fixture extends IO {
     assert.equal(opts.port, 8006)
     assert.equal(opts.headers.Authorization, 'PVEAPIToken=homelab-agent@pve!g' + row.generation + '=' + secret)
     const key = path.slice(('/api2/json/nodes/' + row.name + '/').length)
-    if (key === 'hardware/usb') throw new Stop('Forbidden')
     assert.ok(Object.hasOwn(this.pve, key), key)
     return { data: structuredClone(this.pve[key]) }
   }
@@ -211,6 +210,8 @@ test('host and VM output omit the CA and unselected config including pending sec
   assert.equal((await inspectHost(f.lab, 'first')).data.guests.length, 2)
   const hardware = await devices(f.lab, 'first')
   assert.deepEqual(hardware.data.unavailable, ['usb'])
+  assert.match(hardware.text, /ssh root@first\.\S+ pvesh get \/nodes\/first\/hardware\/usb/)
+  assert.doesNotMatch(hardware.text, /Unavailable/)
   assert.equal(hardware.data.pci[0].iommugroup, 5)
   const result = JSON.stringify([await hosts(f.lab), vm, hardware])
   assert.ok(!result.includes('CERTIFICATE') && !result.includes(secret))
@@ -381,7 +382,7 @@ test('without monitoring, health and status still list hosts and alerts explains
   const result = await health(f.lab, 'health', false)
   assert.equal(result.exit, 0)
   assert.deepEqual([result.data.healthy, result.data.monitoring, result.data.hosts[0].status], [null, false, 'unmonitored'])
-  assert.match(result.text, /Monitoring is off/)
+  assert.match(result.text, /Monitoring is off.*homelab feature enable monitoring/)
   assert.equal((await health(f.lab, 'health', true)).data.hosts[0].status, 'online')
   f.nodes[0].status = 'offline'
   assert.equal((await health(f.lab, 'health', true)).exit, 4)
@@ -391,6 +392,16 @@ test('without monitoring, health and status still list hosts and alerts explains
   assert.equal((await health(waiting.lab, 'health', false)).exit, 4)
   assert.equal((await health(waiting.lab, 'status', false)).exit, 0)
   await assert.rejects(alerts(f.lab, 'list'), /Monitoring is off/)
+})
+
+test('pending security updates on a host come with the command that installs them', async () => {
+  const f = new Fixture()
+  f.state.active = ['first/security', 'first/management/security']
+  const { text } = await health(f.lab, 'health', false)
+  assert.equal(text.match(/apt-get dist-upgrade/g).length, 1)
+  assert.match(text, /ssh root@first\.[\w.]+ 'apt-get update && apt-get dist-upgrade'/)
+  f.state.active = ['first/disk']
+  assert.doesNotMatch((await health(f.lab, 'health', false)).text, /apt-get/)
 })
 
 test('a missing live reader keeps the monitoring results', async () => {

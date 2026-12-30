@@ -583,7 +583,8 @@ Check the plan for a restart when changing virtual or physical hardware.
 Read the target node's native `hardware/usb` or `hardware/pci` inventory,
 network interfaces, cluster mappings and existing guest configurations first.
 Include stopped VMs. Check the current driver and IOMMU group for PCI devices
-on the node. USB discovery can require additional rights. Keep serial numbers
+on the node. Only root can list USB devices. `homelab host devices` prints the
+command. Keep serial numbers
 and private inventory out of Git. Use the native Terraform resource, for example
 
 ```hcl
@@ -675,6 +676,20 @@ Existing ext4 drives labeled `homelab-data` remain separate. Bootstrap remounts 
 by UUID after reinstall. Rebuild the USB before using this feature. Older images
 can erase a smaller data disk. Reinstalling still erases everything on the
 confirmed OS disk, including any guests on its local storage.
+
+## Host security updates
+
+Nothing installs Proxmox updates for you. A new machine usually has some pending,
+so `homelab health` reports `security updates pending` until you install them.
+It prints the command, for example
+
+```sh
+ssh root@first.example.com 'apt-get update && apt-get dist-upgrade'
+homelab host reboot first
+```
+
+The reboot loads a new kernel and needs the `power` feature. Without it, reboot
+from the Proxmox page or over SSH. VMs that start on boot come back by themselves.
 
 ## Watching progress
 
