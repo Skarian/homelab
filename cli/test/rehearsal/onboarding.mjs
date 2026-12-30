@@ -17,6 +17,9 @@ const approvals = [['Inspect GitHub, Cloudflare and Tailscale?', 'y'], ['Inspect
 const key = ['Paste the temporary Tailscale API key', 'tskey-api-' + 'a'.repeat(40) + '\r']
 const home = '/tmp/owner'
 const dummy = 'disposable-test-passphrase\r'
+// OpenSSH may include the key path or just print "Enter passphrase:".
+// Answer only at the expected point in the terminal conversation.
+const passphrase = ['Enter passphrase', dummy]
 const google = id => [['Waiting for the Google download', () => {
   const client_id = id + '-abc.apps.googleusercontent.com'
   writeFileSync(join(home, 'Downloads', 'client_secret_' + client_id + '.json'),
@@ -111,7 +114,7 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
   assert.deepEqual(lab.snapshot(), empty)
   const failure = await interactive(lab, env, [...approvals, ['Use owner@lab.test for the lab owner', '\r'],
     ['Choose a public SSH key', '\r'],
-    ['Enter passphrase', dummy], ['Enter same passphrase again', dummy], ['Enter passphrase for', dummy],
+    passphrase, ['Enter same passphrase again', dummy], passphrase,
     ['Encrypt agreement for your lab dashboards?', 'y'],
     ['Paste the new fine-grained GitHub token', 'github_pat_' + 'b'.repeat(40) + '\r'], key,
     ['Apply these Tailscale changes?', 'y']], 1)
@@ -142,7 +145,7 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
   assert.deepEqual(lab.snapshot(), before)
   withPreflight(lab)
   const confirmed = await interactive(lab, env, [...approvals.slice(0, 2),
-    ['Do you have access on both devices', 'y'], ['Recovery key', '\r'], ['Enter passphrase for', dummy]], 0, 'preflight')
+    ['Do you have access on both devices', 'y'], ['Recovery key', '\r'], passphrase], 0, 'preflight')
   assert.match(confirmed, /All preflight checks passed/)
   assert.equal(lab.jobs.filter(j => j.head_sha).length, 5)
   assert.equal(lab.repoVars.LAB_ENABLED, undefined)
