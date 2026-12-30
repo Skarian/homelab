@@ -50,5 +50,7 @@ jobs:
           bash deploy/changed-targets.sh "$(git rev-parse HEAD^)" | jq -e '. == ["kitchen"]'
           python3 -B tests/tunnels.py
           bash tests/preflight.sh
+          python3 -B tests/diagnostic_delivery.py
+          python3 -B tests/commission.py
           python3 -B maintenance/test_review.py
           PYTHONPATH=maintenance python3 -B -c 'import review; assert any(name=="Terraform" for name,_,_ in review.sources())'

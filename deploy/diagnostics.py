@@ -202,8 +202,6 @@ def send(action, message, *, state_only=False):
         return "No private upload for this job."
     body = {"action": action, "message": clean(message), "run": env["GITHUB_RUN_ID"],
             "attempt": env["GITHUB_RUN_ATTEMPT"], "job": env["GITHUB_JOB"], "commit": env["GITHUB_SHA"]}
-    if re.fullmatch("[0-9a-f]{12}", env.get("HOMELAB_COMMAND", "")):
-        body["command"] = env["HOMELAB_COMMAND"]
     if state_only:
         return save_state(body)
     if not env.get("DEPLOY_TOKEN"):
@@ -236,6 +234,9 @@ def send(action, message, *, state_only=False):
 
 def save_state(body):
     env = os.environ
+    # The Worker reads this from a request header and refuses it in the body.
+    if re.fullmatch("[0-9a-f]{12}", env.get("HOMELAB_COMMAND", "")):
+        body = {**body, "command": env["HOMELAB_COMMAND"]}
     private = {k: env[k] for k in ("PATH", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL_S3")}
     private.update(AWS_DEFAULT_REGION="auto", AWS_EC2_METADATA_DISABLED="true")
     key = f"diagnostics/jobs/{body['run']}-{body['attempt']}/{body['job']}-{body['action'].replace(' ', '-')}.json"

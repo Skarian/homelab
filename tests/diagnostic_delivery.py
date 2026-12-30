@@ -16,6 +16,8 @@ import dashboards
 import enrollment
 import recovery
 
+# Read before setUp clears the environment. A lab's own repository only holds callers.
+WORKFLOWS = Path(os.environ.get("HOMELAB_WORKFLOWS", Path(__file__).resolve().parents[1] / ".github/workflows"))
 REFERENCE = "42bced4d-4f19-4233-a9b0-21b95d0b7944"
 ENV = dict(HOMELAB_REPORT_ERRORS="true", GITHUB_ACTIONS="true", GITHUB_REF="refs/heads/main",
            GITHUB_RUN_ID="12345", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="deploy", DOMAIN="lab.test", GITHUB_SHA="a"*40,
@@ -173,11 +175,16 @@ subprocess.run([sys.executable, "-c", "import sys;print('hidden-stdout'); print(
                 diag.send("Deploy", "failed")
                 request = conn.return_value.request.call_args.kwargs
                 self.assertEqual(request["headers"].get("X-Homelab-Command"), expected)
-                self.assertEqual(json.loads(request["body"]).get("command"), expected)
+                # The Worker refuses any other field with HTTP 400.
+                self.assertEqual(set(json.loads(request["body"])), {"action", "message", "run", "attempt", "job", "commit"})
+                saved = {}
+                with patch("subprocess.run", side_effect=lambda args, **_: saved.update(json.loads(Path(args[-1]).read_text()))), \
+                        patch.dict(os.environ, AWS_ACCESS_KEY_ID="id", AWS_SECRET_ACCESS_KEY="key", AWS_ENDPOINT_URL_S3="https://r2.test"):
+                    diag.send("Deploy", "failed", state_only=True)
+                self.assertEqual(saved.get("command"), expected)
 
     def test_first_activation_and_tunnel_errors_have_a_private_destination(self):
-        workflows = Path(os.environ.get("HOMELAB_WORKFLOWS", Path(__file__).resolve().parents[1] / ".github/workflows"))
-        text = (workflows / "deploy.yml").read_text(encoding="utf-8")
+        text = (WORKFLOWS / "deploy.yml").read_text(encoding="utf-8")
         forward = text[text.index("- &reporting-step"):text.index("- name: Remove temporary recovery hashes")]
         for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL_S3"):
             self.assertIn(name + ": ", forward)

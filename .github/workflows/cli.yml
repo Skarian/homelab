@@ -10,6 +10,10 @@ on:
       - enroll/src/**
       - enroll/package*.json
       - enroll/wrangler.jsonc
+      - deploy/commission.py
+      - deploy/diagnostics.py
+      - terraform/platform.tf
+      - terraform/placement.tf
       - deploy/power.py
       - deploy/rotation.py
       - tests/test_credentials_rotation.py
@@ -64,6 +68,7 @@ jobs:
             backups/vm
             tests
             config
+            terraform
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
