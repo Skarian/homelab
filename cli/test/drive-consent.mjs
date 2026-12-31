@@ -13,6 +13,7 @@ assert.match(id, /^\d+-abc\.apps\.googleusercontent\.com$/)
 assert.equal(secret, 'NEVER_ECHO')
 const code = randomUUID()
 let exchanged = false
+let output = ''
 const server = createServer(async (req, res) => {
   assert.equal(req.method, 'POST')
   assert.equal(req.url, '/token')
@@ -38,6 +39,7 @@ const child = spawn(rclone, [...args, 'config_auth_no_browser', 'true'], {
 try {
   const closed = once(child, 'close')
   for await (const line of createInterface({ input: child.stderr })) {
+    output += line + '\n'
     const url = /http:\/\/127\.0\.0\.1:\d+\/auth\?state=[\w-]+/.exec(line)?.[0]
     if (!url) continue
     const start = await fetch(url, { redirect: 'manual' })
@@ -57,7 +59,7 @@ try {
       if (!['UND_ERR_SOCKET', 'ECONNRESET'].includes(err.cause?.code)) throw err
     }
   }
-  assert.equal((await closed)[0], 0)
+  assert.equal((await closed)[0], 0, output)
   assert.ok(exchanged)
 } finally {
   if (child.exitCode === null) child.kill()
