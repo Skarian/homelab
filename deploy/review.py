@@ -81,7 +81,7 @@ def read_host(host, record, work):
     known = work / "known_hosts"
     known.write_text("".join(address + " " + " ".join(k.split()[:2]) + "\n"
                              for k in record["host_keys"].splitlines() if k.strip()))
-    ssh = ["ssh", "-T", "-oConnectTimeout=20", "-F", "/dev/null", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+    ssh = ["ssh", "-T", "-oConnectTimeout=20", "-oConnectionAttempts=4", "-F", "/dev/null", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
            "-oUserKnownHostsFile=" + str(known), "-oControlMaster=auto", "-oControlPersist=30",
            "-oControlPath=" + str(work / "socket"), "root@" + address]
 

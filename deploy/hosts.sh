@@ -70,7 +70,8 @@ prepare_access() {
     .hosts[$h].host_keys | split("\n")[] | select(. != "") |
     $fqdn + " " + (split(" ")[0:2] | join(" "))' "$work/records.json" > "$dir/known_hosts"
   printf 'Host %s\n  HostName %s\n  HostKeyAlias %s.%s\n  User root\n' "$name" "$address" "$name" "$domain" > "$dir/ssh_config"
-  printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$dir/known_hosts" >> "$dir/ssh_config"
+  # One lost connection must not end a Deploy. This retries before any command runs.
+  printf 'Host *\n  ConnectTimeout 20\n  ConnectionAttempts 4\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$dir/known_hosts" >> "$dir/ssh_config"
 }
 
 check_access() {
