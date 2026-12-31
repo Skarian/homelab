@@ -26,9 +26,12 @@ ENV = {"LAB_VM_BACKUP": "true", "GITHUB_REF": "refs/heads/main", "HOMELAB_NODE":
 HOST = {"hosts": {"first": {"name": "first", "state": "verified", "generation": 1,
                             "backup": {"kind": "vm", "writerReady": True}}}}
 CONFIG = {"namespace": "first", "storage": "homelab-pbs", "recovery_fingerprint": "key"}
-CAPTURED = {**REQUEST, "snapshot": POINT, "digest": "same", "starts": ["UPID:1"]}
 START = {"upid": "UPID:1", "type": "qmstart"}
-LIVE = {"name": "delphi", "digest": "same", "scsi0": "homelab:vm-302-disk-0,size=20G"}
+LIVE = {"name": "delphi", "digest": "same", "scsi0": "homelab:vm-302-disk-0,size=20G",
+        "meta": "creation-qemu=11.0.0,ctime=1798719267"}
+# The first write after a Proxmox update adds to meta, also during a backup.
+UPDATED = {**LIVE, "digest": "new", "meta": LIVE["meta"] + ",rtime=1798721653773,uid=k3nqqalj62kjienf63s2"}
+CAPTURED = {**REQUEST, "snapshot": POINT, "settings": backup.settings(LIVE), "starts": ["UPID:1"]}
 
 
 class Retirement(unittest.TestCase):
@@ -39,8 +42,8 @@ class Retirement(unittest.TestCase):
     @patch("backup.subprocess.run")
     def test_graceful_stop_then_covered_point(self, run, capture, repository, get, hostname):
         get.side_effect = [LIVE, [{"name": "current"}], [], {"status": "running"}, {"status": "stopped"},
-                           LIVE, [START, {"upid": "UPID:2", "type": "vzdump"}], {"status": "stopped"}]
-        self.assertEqual(backup.retire(CONFIG, REQUEST), {"snapshot": POINT, "digest": "same", "starts": ["UPID:1"]})
+                           UPDATED, [START, {"upid": "UPID:2", "type": "vzdump"}], {"status": "stopped"}]
+        self.assertEqual(backup.retire(CONFIG, REQUEST), {key: CAPTURED[key] for key in ("snapshot", "settings", "starts")})
         self.assertEqual(run.call_args.args[0], ["qm", "shutdown", "302", "--timeout", "180"])
         capture.assert_called_once_with("/nodes/first", "homelab-pbs", "first", {}, "key", 302, backup.RETIRE_SECONDS)
         get.side_effect = [LIVE, [], [], {"status": "running"}, {"status": "running"}]
@@ -54,7 +57,9 @@ class Retirement(unittest.TestCase):
         stopped = {"status": "stopped"}
         get.side_effect = [LIVE, stopped, [START]]
         backup.unchanged(CAPTURED)
-        for replies in ([LIVE, {"status": "running"}], [{**LIVE, "digest": "new"}, stopped, [START]],
+        get.side_effect = [UPDATED, stopped, [START]]
+        backup.unchanged(CAPTURED)
+        for replies in ([LIVE, {"status": "running"}], [{**LIVE, "cores": 4}, stopped, [START]],
                         [{**LIVE, "lock": "backup"}, stopped, [START]],
                         # Started and stopped again after the final point.
                         [LIVE, stopped, [START, {"upid": "UPID:9", "type": "qmstart"}]]):

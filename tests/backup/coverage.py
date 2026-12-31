@@ -92,6 +92,20 @@ class Coverage(unittest.TestCase):
                 backup.backup("/nodes/first", "store", "first", {}, "key", 105, 60)
         self.assertEqual(dump.call_count, 2)
 
+    @patch("backup.check_files")
+    @patch("backup.subprocess.check_output", return_value=b"[]")
+    @patch("backup.vzdump")
+    @patch("backup.get")
+    def test_notes_from_proxmox_are_not_a_change(self, get, dump, files, check):
+        vm = {"scsi0": "local:disk", "digest": "old", "meta": "creation-qemu=11.0.0,ctime=1"}
+        updated = {**vm, "digest": "new", "meta": vm["meta"] + ",rtime=2,uid=abc"}
+        point = {"volid": "store:backup/vm/105/test", "format": "pbs-vm", "vmid": 105, "encrypted": "key"}
+        get.side_effect = [vm, [], [point], updated]
+        self.assertEqual(backup.backup("/nodes/first", "store", "first", {}, "key", 105, 60), "vm/105/test")
+        get.side_effect = [vm, [], [point], {**updated, "scsi1": "local:added"}]
+        with self.assertRaisesRegex(RuntimeError, "VM 105 changed during backup"):
+            backup.backup("/nodes/first", "store", "first", {}, "key", 105, 60)
+
     @unittest.skipIf(os.name == "nt", "Needs POSIX signals")
     def test_a_hung_vzdump_is_stopped_with_its_worker(self):
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as log:

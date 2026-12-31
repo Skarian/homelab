@@ -3,6 +3,7 @@
 
 import fcntl
 from contextlib import redirect_stdout
+import hashlib
 from http.client import HTTPSConnection
 import json
 import os
@@ -83,6 +84,12 @@ def disks(config):
         required.add(f"drive-{device}.img.fidx")
     require(required, "No VM disks to back up")
     return required
+
+
+def settings(config):
+    """Identify the VM's settings. Proxmox may add its own notes to meta at any write."""
+    kept = {key: value for key, value in config.items() if key not in ("digest", "meta")}
+    return hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
 
 
 def restorable(config):
@@ -181,7 +188,7 @@ def backup(node, storage, namespace, repo, fingerprint, vmid, limit):
         "proxmox-backup-client", "snapshot", "files", snapshot, "--ns", namespace, "--output-format", "json"
     ], env=repo, stderr=subprocess.PIPE, timeout=600))
     check_files(entries, expected)
-    require(get(path)["digest"] == config["digest"], f"VM {vmid} changed during backup")
+    require(settings(get(path)) == settings(config), f"VM {vmid} changed during backup")
     print(f"Confirmed encrypted configuration and {len(expected)} disk(s) in {snapshot}", flush=True)
     return snapshot
 
@@ -198,7 +205,7 @@ def unchanged(request):
     path = f"/nodes/{node}/qemu/{vmid}"
     current = get(path + "/config")
     require(get(path + "/status/current")["status"] == "stopped" and not current.get("lock") and
-            current["digest"] == request["digest"] and starts(node, vmid) <= set(request["starts"]),
+            settings(current) == request["settings"] and starts(node, vmid) <= set(request["starts"]),
             f"VM {vmid} was started or changed after its final backup")
 
 
@@ -227,12 +234,12 @@ def retire(config, request):
     status = lambda: get(path + "/status/current")["status"]
     if status() == "running":
         subprocess.run(["qm", "shutdown", str(vmid), "--timeout", "180"], stdout=sys.stdout, check=True)
-    require(status() == "stopped" and get(path + "/config")["digest"] == current["digest"],
+    require(status() == "stopped" and settings(get(path + "/config")) == settings(current),
             "VM is still running or its configuration changed")
     started = starts(node, vmid)
     point = backup("/nodes/" + node, storage, node, repo, fingerprint, vmid, RETIRE_SECONDS)
     require(status() == "stopped", "VM restarted during retirement")
-    return {"snapshot": point, "digest": current["digest"], "starts": sorted(started)}
+    return {"snapshot": point, "settings": settings(current), "starts": sorted(started)}
 
 
 def workloads(node, platform):
