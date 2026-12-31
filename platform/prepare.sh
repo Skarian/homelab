@@ -33,7 +33,7 @@ while read -r name id; do
     (( SECONDS < deadline )) || { echo "Guest agent unavailable on $name after 300 seconds" >&2; exit 1; }
     sleep 3
   done
-  guest_answer "$name (VM $id)" node qm guest exec "$id" --timeout 600 -- cloud-init status --wait --long |
+  guest_answer "$name (VM $id)" node qm guest exec "$id" --timeout 1800 -- cloud-init status --wait --long |
     jq -e 'if .exitcode == 0 then true else
       error(["cloud-init failed (exit \(.exitcode // "unknown"), signal \(.signal // "none"))",
         ."out-data", ."err-data"] | map(select(. != null)) | join("\n")) end'
