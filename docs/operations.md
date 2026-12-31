@@ -354,6 +354,11 @@ retrying. A `prepared` history entry confirms the backup only. `deleted`
 means the apply succeeded. On interruption or `unconfirmed` inspect Proxmox
 and Terraform before retrying. The final backup uses normal PBS retention.
 
+If a Deploy stops while it creates a VM, for example because the network
+drops, deploy again. The next Deploy deletes the half-made VM and creates
+it again, but only if Proxmox's history proves that it never started.
+Otherwise it stops, keeps the VM and names it in the private log.
+
 This applies only to direct workload deletes. Replacements, recreating
 the same name or ID during a removal, template and platform deletes, disk
 shrink, detach and moves still stop. Other destructive resource changes

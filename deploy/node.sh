@@ -17,6 +17,11 @@ progress "Issuing a temporary API token on $HOMELAB_NODE"
 pve_token "$HOMELAB_NODE"
 progress "Initializing Terraform state for $HOMELAB_NODE"
 terraform init -input=false -no-color -lockfile=readonly
+terraform show -json > "$work/state.json"
+if jq -e '[.. | objects | select(.tainted == true and .type == "proxmox_virtual_environment_vm")] | length > 0' "$work/state.json" >/dev/null; then
+  progress "Clearing a VM that was only partly created on $HOMELAB_NODE"
+  python3 -B "$repo/deploy/unfinished.py" "$work/state.json"
+fi
 progress "Planning guest changes on $HOMELAB_NODE"
 terraform plan -input=false -no-color -out="$work/plan"
 terraform show -json "$work/plan" > "$work/plan.json"
