@@ -26,8 +26,16 @@ with tempfile.TemporaryDirectory(dir='/run') as work:
         (Path(work) / (module + '.py')).write_text(data['modules'][module])
     sys.path.insert(0, work)
     import restore_guest
-    json.dump(restore_guest.restore(data['job'], data['access']), sys.stdout)
+    try:
+        result = restore_guest.restore(data['job'], data['access'])
+    except restore_guest.Refused as exc:
+        result = {'refused': str(exc)}
+    json.dump(result, sys.stdout)
 """
+
+
+class Refused(ValueError):
+    """The host stopped the restore before creating anything."""
 
 
 def require(ok, reason):
@@ -51,7 +59,10 @@ def deliver(ssh, job, access):
         for source, line in frames[-4:]:
             print(f"Restore stopped in {source.decode()}.py at line {line.decode()}", file=sys.stderr)
         raise
-    require(json.loads(result.stdout) == {"isolated": True, "target": job["target"]},
+    reply = json.loads(result.stdout)
+    if "refused" in reply:
+        raise Refused(reply["refused"])
+    require(reply == {"isolated": True, "target": job["target"]},
             "The guest did not confirm isolation at the requested target ID")
 
 
@@ -97,9 +108,21 @@ def execute(domain):
             access = access_for(env["RECOVERY_VAULT_ID"], job, ticket["writer"], domain)
             deliver(host.ssh, job, access)
         result = "isolated"
+    except Refused:
+        result = "refused"
+        raise
     finally:
         enrollment(domain, token, "/restore/finish", {**identity, "result": result})
     print("Confirmed a stopped, isolated recovery copy and removed the temporary PBS registration.")
+
+
+def advice(exc):
+    if not isinstance(exc, Refused):
+        return "Recovery unconfirmed. Check private history and the destination before issuing a new request."
+    if str(exc).startswith("Insufficient capacity"):
+        return ("Nothing was created. The destination host does not have enough free CPU, memory or storage for this VM. "
+                "Compare them with homelab host capacity, then make room or choose another host and request the restore again.")
+    return "Nothing was created. The destination host refused this backup or VM ID. Fix the reason in the private log, then request the restore again."
 
 
 if __name__ == "__main__":
@@ -108,4 +131,4 @@ if __name__ == "__main__":
     try:
         execute(os.environ["DOMAIN"])
     except Exception as exc:
-        sys.exit(report("Recover VM", exc, "Recovery unconfirmed. Check private history and the destination before issuing a new request."))
+        sys.exit(report("Recover VM", exc, advice(exc)))

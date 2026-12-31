@@ -19,6 +19,10 @@ RESERVED = {9101, 9102} | capacity.PINNED_TEMPLATES
 LINK = re.compile(r"(?:net|hostpci|usb|virtiofs|parallel)\d+")
 
 
+class Refused(ValueError):
+    """Checked and stopped before asking Proxmox to create anything."""
+
+
 def command(*args):
     return subprocess.check_output(args, stderr=subprocess.PIPE)
 
@@ -136,14 +140,17 @@ def restore(job, access):
     path = node + "/qemu/" + target
     with temporary_store(job, access) as (store, repo, fingerprint):
         volume = store + ":backup/" + job["snapshot"]
-        found = [s for s in backup.get(node + "/storage/" + store + "/content", "--vmid", str(vmid))
-                 if s["volid"] == volume and s.get("format") == "pbs-vm" and s.get("vmid") == vmid]
-        require(len(found) == 1 and found[0].get("encrypted") == fingerprint, "Missing point or wrong key")
-        entries = json.loads(subprocess.check_output([
-            "proxmox-backup-client", "snapshot", "files", job["snapshot"], "--ns", job["source"],
-            "--output-format", "json"], env=repo, stderr=subprocess.PIPE))
-        config = parse_config(command("pvesm", "extractconfig", volume).decode())
-        admit(job, config, entries)
+        try:
+            found = [s for s in backup.get(node + "/storage/" + store + "/content", "--vmid", str(vmid))
+                     if s["volid"] == volume and s.get("format") == "pbs-vm" and s.get("vmid") == vmid]
+            require(len(found) == 1 and found[0].get("encrypted") == fingerprint, "Missing point or wrong key")
+            entries = json.loads(subprocess.check_output([
+                "proxmox-backup-client", "snapshot", "files", job["snapshot"], "--ns", job["source"],
+                "--output-format", "json"], env=repo, stderr=subprocess.PIPE))
+            config = parse_config(command("pvesm", "extractconfig", volume).decode())
+            admit(job, config, entries)
+        except (RuntimeError, ValueError) as exc:
+            raise Refused(str(exc)) from exc
         # Native restore with overrides applied before the VM can autostart.
         # No force, live-restore, source ID or source network is ever used.
         args = []

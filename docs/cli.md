@@ -288,7 +288,9 @@ or `--prepare` to save a private request for one hour. The owner reviews
 and dispatches with `homelab backup approve REQUEST_ID`. Only a random ID
 goes to the public workflow. The [restore flow](../backups/vm/README.md)
 leaves the copy stopped and disconnected. Confirm the private history
-reports `isolated` before using it.
+reports `isolated` before using it. `refused` means the host stopped before
+creating a VM, for example because it is too full. Each request works once, so
+ask again after fixing the cause.
 
 ```sh
 homelab staging start --minutes 30

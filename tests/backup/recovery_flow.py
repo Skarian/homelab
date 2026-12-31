@@ -74,10 +74,15 @@ class Flow(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             run(RuntimeError("interrupted"))
         self.assertEqual(worker.call_args.args[3]["result"], "unconfirmed")
+        with self.assertRaises(restore.Refused) as refused:
+            run(restore.Refused("Insufficient capacity. Short by 1 vCPU(s)"))
+        self.assertEqual(worker.call_args.args[3]["result"], "refused")
+        self.assertIn("Nothing was created", restore.advice(refused.exception))
+        self.assertNotIn("1 vCPU", restore.advice(refused.exception))
         manifest.return_value = '{"second":{"generation":3}}'
         with self.assertRaises(ValueError):
             run(None)
-        self.assertEqual(credentials.call_count, 2)
+        self.assertEqual(credentials.call_count, 3)
 
     def test_credentials_never_created_or_in_argv(self):
         with patch("restore.recovery.find", return_value=None), patch("restore.recovery.op") as op:
@@ -92,6 +97,9 @@ class Flow(unittest.TestCase):
                 self.assertNotIn(secret, argv)
             self.assertNotIn("OP_SERVICE_ACCOUNT_TOKEN", run.call_args.kwargs["env"])
             self.assertEqual(json.loads(run.call_args.kwargs["input"])["access"], ACCESS)
+            run.return_value.stdout = b'{"refused":"Target ID in use"}'
+            with self.assertRaisesRegex(restore.Refused, "Target ID in use"):
+                restore.deliver(["ssh", "destination"], JOB, ACCESS)
             run.side_effect = subprocess.CalledProcessError(1, "private", stderr=(
                 b'  File "/run/secret/restore_guest.py", line 72, in operation\nValueError: secret\n'))
             with patch.object(sys, "stderr", new_callable=StringIO) as error, self.assertRaises(subprocess.CalledProcessError):
@@ -142,6 +150,14 @@ class Flow(unittest.TestCase):
                 guest.restore(JOB, ACCESS)
             command.assert_not_called()
             self.assertEqual(closed, [True])
+            get.return_value = [POINT]
+            inventory.return_value = {**CURRENT, "cpus": 3}
+            with self.assertRaisesRegex(guest.Refused, "Insufficient capacity. Short by 1 vCPU"):
+                guest.restore(JOB, ACCESS)
+            self.assertNotIn("create", [c.args[1] for c in command.call_args_list])
+            inventory.return_value = CURRENT
+            command.reset_mock()
+            closed.pop()
             live = {**COPY, "net0": "virtio,link_down=1", "net1": "virtio,link_down=1",
                     "usb0": "host=1-3", "hostpci0": "mapping=graphics", "serial1": "/dev/ttyS0"}
             get.side_effect = [[POINT], live, {"status": "stopped"}, COPY, {"status": "stopped"}]

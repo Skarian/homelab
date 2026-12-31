@@ -76,6 +76,10 @@ test('only one dispatch can claim, the correct run must finish, and import canno
   expect((await finish('100')).status).toBe(409)
   expect((await history())[0]).toMatchObject({ ...job, result: 'isolated', run: '100' })
   expect(JSON.stringify(await history())).not.toContain(writer.machine)
+  const next = await request()
+  expect((await claim(next)).status).toBe(200)
+  expect((await call('restore/finish', admin, { id: next, run: '100', result: 'refused' })).status).toBe(200)
+  expect((await history()).find(row => row.id === next)).toMatchObject({ result: 'refused' })
 })
 
 test('malformed, platform, same-ID, stale and superseded requests are refused', async () => {

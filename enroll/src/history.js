@@ -107,7 +107,7 @@ export async function restore(request, step) {
   }
   if (step !== 'finish') return refuse('Expected claim or finish')
   if (job.run !== run || job.result !== 'running') return refuse('The restore is not running under this workflow run ID')
-  if (!['isolated', 'unconfirmed'].includes(result)) return refuse('Unknown restore outcome')
+  if (!['isolated', 'refused', 'unconfirmed'].includes(result)) return refuse('Unknown restore outcome')
   Object.assign(job, { result, finished: now })
   save(this, rows)
   return response({ recorded: true })
