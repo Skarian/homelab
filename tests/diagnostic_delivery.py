@@ -125,6 +125,11 @@ subprocess.run([sys.executable, "-c", "import sys;print('hidden-stdout'); print(
                        {"GITHUB_REF": "refs/pull/1/merge"}, {"GITHUB_ACTIONS": ""}, {"HOMELAB_REPORT_ERRORS": ""}):
             with patch.dict(os.environ, change):
                 self.assertIn("No private upload", diag.report("Deploy", ValueError("internal"), "Check."))
+        for domain, shown in (("lab.test", True), ("lab.example.com", False), ("lab.test.example.com", False)):
+            with patch.dict(os.environ, DOMAIN=domain, HOMELAB_TEST_DETAILS="true", LIVE_TEST="1"), \
+                    patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertNotIn("internal", diag.report("Deploy", ValueError("internal"), "Check."))
+                self.assertEqual("internal" in err.getvalue(), shown)
         post.assert_not_called()
 
     @patch("enrollment.enrollment", side_effect=OSError("hidden-connection"))

@@ -147,7 +147,7 @@ assert value == 'x'*36
             access.main(request)
             run.assert_called_once_with(["pveum", "acl", "modify", "/pool/homelab-console", "--users",
                                          users[0], "--roles", "HomelabConsole", "--propagate", "1"],
-                                        check=True, timeout=45)
+                                        check=True, timeout=120)
             run.reset_mock()
             grant = {"ugid": users[0], "roleid": "HomelabConsole", "path": "/pool/homelab-console", "propagate": 1}
             pve.side_effect = [[pool], details, roles, accounts, acl + [grant]]
@@ -293,6 +293,15 @@ assert any(c[1] == "issue" for c in calls) == (os.environ["MODE"] != "readonly")
         factory.return_value.api.side_effect = responses.__getitem__
         request = {"password": "fake", "agent": "fake", "action": "configure", "remotes": {"first": {}}}
         self.assertEqual(dashboard.management(request), {"counts": {"first": 1}, "updated": []})
+        failures = [ConnectionError("dropped"), ValueError("refused")]
+        factory.return_value.api.side_effect = lambda path: (_ for _ in ()).throw(failures.pop(0)) \
+            if failures and path.endswith("/nodes") else responses[path]
+        with patch.object(dashboard.time, "sleep") as sleep:
+            self.assertEqual(dashboard.management(request)["counts"], {"first": 1})
+            self.assertEqual(sleep.call_count, 2)
+            failures.extend(ConnectionError("down") for _ in range(5))
+            with self.assertRaisesRegex(ConnectionError, "down"):
+                dashboard.management(request)
         status["status"] = "offline"
         with self.assertRaisesRegex(ValueError, "online"):
             dashboard.management(request)

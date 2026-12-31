@@ -11,7 +11,7 @@ import sys
 
 
 def pve(*args):
-    value = subprocess.check_output(["pveum", *args, "--output-format", "json"], timeout=45)
+    value = subprocess.check_output(["pveum", *args, "--output-format", "json"], timeout=120)
     return json.loads(value) if value.strip() else None
 
 
@@ -44,7 +44,7 @@ def reconcile_power():
             "Nested console pools could inherit the console privilege")
     if CONSOLE_POOL not in pools:
         subprocess.run(["pveum", "pool", "add", CONSOLE_POOL, "--comment", "homelab-platform"],
-                       check=True, timeout=45)
+                       check=True, timeout=120)
     else:
         console_paths()
     roles = {r["roleid"]: r for r in pve("role", "list")}
@@ -52,7 +52,7 @@ def reconcile_power():
                          "HomelabConsole": {"VM.Console"}}.items():
         if name not in roles:
             subprocess.run(["pveum", "role", "add", name, "--privs", " ".join(sorted(rights))],
-                           check=True, timeout=45)
+                           check=True, timeout=120)
         else:
             require(set(roles[name]["privs"].split(",")) == rights,
                     f"{name} privileges differ from the expected set {sorted(rights)}")
@@ -66,7 +66,7 @@ def reconcile(identities):
     for user, wanted in identities.items():
         if user not in users:
             subprocess.run(["pveum", "user", "add", user, "--comment", "homelab-platform"],
-                           check=True, timeout=45)
+                           check=True, timeout=120)
         else:
             entry = users[user]
             require(entry.get("comment") == "homelab-platform" and entry["enable"] and
@@ -80,7 +80,7 @@ def reconcile(identities):
         require(existing <= desired, f"Unexpected ACLs for {user} at {sorted(existing - desired)}")
         for path, role, _ in sorted(desired - existing):
             subprocess.run(["pveum", "acl", "modify", path, "--users", user, "--roles", role,
-                            "--propagate", "1"], check=True, timeout=45)
+                            "--propagate", "1"], check=True, timeout=120)
 
 
 def verify(token, value, pem):

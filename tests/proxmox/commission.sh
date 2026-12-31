@@ -16,7 +16,7 @@
   printf 'pve1\t127.0.0.1\n' > hosts.tsv
   echo '{"hosts":{"pve1":{"name":"pve1","address":"127.0.0.1","generation":1,"state":"joined"}}}' > records.json
   echo '[]' > db.json
-  export PATH=$PWD:$PATH DOMAIN=lab.test OP_SERVICE_ACCOUNT_TOKEN=fake MODE="" LAB_PLATFORM=true
+  export PATH=$PWD:$PATH DOMAIN=lab.test HOMELAB_TEST_DETAILS=true OP_SERVICE_ACCOUNT_TOKEN=fake MODE="" LAB_PLATFORM=true
   unset LAB_VM_BACKUP LAB_DASHBOARDS LAB_SSO
   export RECOVERY_VAULT_ID=vvvvvvvvvvvvvvvvvvvvvvvvvv
   # Every host has its read-only login before any platform registration.

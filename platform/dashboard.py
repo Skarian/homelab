@@ -202,14 +202,15 @@ def management(request):
     require(dashboard.api("access/permissions") == {"/resource": {"Resource.Audit": True}}, "Unexpected reader rights")
     for name in request["remotes"]:
         # The aggregate can still return cached resources just after a host goes offline.
-        for attempt in range(3):
+        # A busy host can also drop one connection long after registration.
+        for attempt in range(5):
             try:
                 nodes = dashboard.api(f"pve/remotes/{name}/nodes")
                 break
-            except ConnectionError:
-                if name not in updated or attempt == 2:
+            except (OSError, ValueError):
+                if attempt == 4:
                     raise
-                time.sleep(3)
+                time.sleep(5)
         require(len(nodes) == 1 and nodes[0]["node"] == name and nodes[0]["status"] == "online",
                 f"Expected one online node named {name}")
     for attempt in range(5):

@@ -251,6 +251,9 @@ def save_state(body):
 
 def report(action, error, advice):
     # Public output must stay useful even before enrollment exists.
+    # Only reserved test domains may show the private reason.
+    if os.environ.get("HOMELAB_TEST_DETAILS") == "true" and os.environ.get("DOMAIN", "").endswith(".test"):
+        print(describe(error), file=sys.stderr)
     try:
         receipt = send(action, describe(error))
     except Exception as problem:
