@@ -113,6 +113,13 @@ def configured(path, section):
         return True
 
 
+def awaiting_setup(unit, root=Path("/etc")):
+    """Deploy turns a feature on before it has set up the service behind it."""
+    if unit == "homelab-bridge.service":
+        return not configured(root / "proxmox-backup/datastore.cfg", "datastore: homelab")
+    return unit == "homelab-idp.service" and not (root / "homelab-idp.json").exists()
+
+
 def weekly_job(path, config, section):
     # PBS 4.2 records one state per scheduled job. Task history also contains
     # unrelated manual checks and can rotate away before the next weekly run.
@@ -185,7 +192,9 @@ def dashboard_health(role, domain, extra):
     try:
         stage = "Read dashboard page"
         dashboard.check_page()
-        for unit in filter(None, [*services, extra]):
+        if extra and not awaiting_setup(extra):
+            services.append(extra)
+        for unit in services:
             stage = "Check " + unit
             subprocess.run(["systemctl", "is-active", "--quiet", unit], check=True)
         if domain:

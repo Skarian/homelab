@@ -10,7 +10,7 @@ from io import StringIO
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxmox" / "health"))
-from report import appliance, dashboard_health, summary, send, updates, weekly_job, spare_scan
+from report import appliance, awaiting_setup, dashboard_health, summary, send, updates, weekly_job, spare_scan
 import report as collector
 
 
@@ -85,6 +85,17 @@ class Reports(unittest.TestCase):
             self.assertEqual(check(path), "overdue")
             os.utime(path, (now, now + 1))
             self.assertEqual(check(path), "unknown")
+
+    def test_a_service_is_expected_only_after_deploy_has_set_it_up(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for unit in ("homelab-bridge.service", "homelab-idp.service"):
+                self.assertTrue(awaiting_setup(unit, root))
+            (root / "homelab-idp.json").touch()
+            (root / "proxmox-backup").mkdir()
+            (root / "proxmox-backup/datastore.cfg").write_text("datastore: homelab\n\tpath /mnt\n")
+            for unit in ("homelab-bridge.service", "homelab-idp.service", "other.service"):
+                self.assertFalse(awaiting_setup(unit, root))
 
     def setUp(self):
         self.store = dict(type="lvmthin", active=1, enabled=1, used=9, total=10)
