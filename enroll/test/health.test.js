@@ -44,6 +44,13 @@ beforeEach(async () => {
   })
 })
 
+// Pretend that each unready platform VM has been so for longer.
+const later = (minutes = 15) => session(store => {
+  const state = store.kv.get('monitor')
+  for (const id of Object.keys(state.down)) state.down[id] -= minutes * 60_000
+  store.kv.put('monitor', state)
+})
+
 test('host error reports are scoped, private and do not refresh a failed heartbeat', async () => {
   const diagnostic = { invocation: 'a'.repeat(32), message: 'Could not read package lists', run: 'malicious' }
   expect((await report(normal)).status).toBe(200)
@@ -193,6 +200,8 @@ test('PBS maintenance alerts survive retries, a successful VM backup and missing
   await sample({ verify: 'pending', gc: 'overdue' })
   expect(await deliver()).toEqual(['Alert first/backup/gc'])
   await sample(null)
+  expect(await deliver()).toEqual([])
+  await later()
   expect(await deliver()).toEqual(['Alert first/backup/offline'])
   await sample({})
   expect(await deliver()).toEqual(['Recovered first/backup/offline'])
@@ -204,6 +213,27 @@ test('PBS maintenance alerts survive retries, a successful VM backup and missing
     expect((await sample(bad)).status).toBe(400)
 })
 
+test('a platform VM that is being set up or restarted alerts only after 15 minutes', async () => {
+  const healthy = { ready: true, updates: 0, security: 0, expires: Math.floor(Date.now() / 1000) + 90 * 86400 }
+  const send = management => report({ ...normal, appliances: { management } })
+  const active = async () => (await status()).active
+  // The first report sees the certificate that came with the VM.
+  for (let i = 0; i < 2; i++) {
+    await send({ ...healthy, ready: false, expires: 0 })
+    await later(14)
+    expect(await active()).toEqual([])
+    await send(healthy)
+    expect(await active()).toEqual([])
+  }
+  await send(null)
+  await later(8)
+  await send({ ...healthy, ready: false, expires: 0 })
+  await later(8)
+  expect(await active()).toEqual(['first/management/offline', 'first/management/certificate'])
+  await send(healthy)
+  expect(await active()).toEqual([])
+})
+
 test('platform summaries expose only health, and stopped machines cannot clear earlier incidents', async () => {
   const healthy = { ready: true, updates: 2, security: 0, expires: Math.floor(Date.now() / 1000) + 90 * 86400 }
   const send = (management, backup = healthy) => report({ ...normal, appliances: { management, backup } })
@@ -212,10 +242,12 @@ test('platform summaries expose only health, and stopped machines cannot clear e
   expect(JSON.stringify(await status())).not.toContain('private detail')
   expect(await deliver()).toEqual(['Alert first/management/security\nAlert first/management/certificate'])
   await send({ ...healthy, ready: false, security: 1, expires: null })
+  await later()
   expect(await deliver()).toEqual(['Alert first/management/offline'])
   await send(null)
   expect(await deliver()).toEqual([])
   await report(normal)
+  await later()
   expect(await deliver()).toEqual(['Alert first/backup/offline'])
   await send(healthy, { ...healthy, ready: false })
   expect((await status()).active).toEqual(['first/backup/offline'])
@@ -403,6 +435,7 @@ test('a backup callback clears its own incidents while the PBS guest agent is of
   await toggle(true)
   await backup('failure')
   await report({ ...normal, appliances: { backup: null } })
+  await later()
   await deliver()
   await backup('success')
   const recovered = await deliver()

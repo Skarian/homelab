@@ -58,7 +58,7 @@ export async function checkDispatch(store, now, force = false, failure = {}) {
 }
 
 function refresh(store, state, now) {
-  const active = []
+  const active = [], down = {}
   const hosts = JSON.parse(store.env.HOSTS ?? '{}')
   // Retirement is not a recovery. Drop the old report and its pending mail.
   const tracked = id => jobId(id) || Object.hasOwn(hosts, id.split('/')[0])
@@ -100,7 +100,12 @@ function refresh(store, state, now) {
     packages(name + '/', report, state.active, active)
     for (const [role, sample] of Object.entries(report.appliances ?? {})) {
       const prefix = name + '/' + role + '/'
-      if (!sample?.ready) active.push(prefix + 'offline')
+      // Setup and a planned reboot leave a platform VM unready for a while.
+      // Give it as long as a silent host before alerting.
+      if (!sample?.ready) down[prefix] = state.down?.[prefix] ?? now
+      const offline = !sample?.ready &&
+        (state.active.includes(prefix + 'offline') || now - down[prefix] >= 15 * minute)
+      if (offline) active.push(prefix + 'offline')
       if (!sample) {
         // Losing the guest agent does not repair a bad certificate or apply updates.
         active.push(...state.active.filter(id => id.startsWith(prefix) && id !== prefix + 'offline'))
@@ -115,9 +120,9 @@ function refresh(store, state, now) {
             : !['ok', 'disabled'].includes(sample[job])) active.push(id)
         }
       }
-      if (sample.expires === null
-        ? !sample.ready && state.active.includes(prefix + 'certificate')
-        : sample.expires * 1000 - now < 14 * day)
+      const certificate = state.active.includes(prefix + 'certificate')
+      if (sample.expires === null ? !sample.ready && certificate
+        : sample.expires * 1000 - now < 14 * day && (sample.ready || offline || certificate))
         active.push(prefix + 'certificate')
     }
   }
@@ -128,6 +133,7 @@ function refresh(store, state, now) {
     state.history.push({ ...event, at: now, muted: !state.enabled })
   }
   state.active = active
+  state.down = down
   state.history = state.history.slice(-100)
   store.kv.put(key, state)
   return state
