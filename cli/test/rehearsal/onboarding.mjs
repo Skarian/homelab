@@ -17,10 +17,6 @@ const approvals = [['Check GitHub, Cloudflare and Tailscale?', 'y'], ['Check 1Pa
   ['Apply these changes and verify access in GitHub?', 'y']]
 const key = ['Paste the temporary Tailscale API key', 'tskey-api-' + 'a'.repeat(40) + '\r']
 const home = '/tmp/owner'
-const dummy = 'disposable-test-passphrase\r'
-// OpenSSH may include the key path or just print "Enter passphrase:".
-// Answer only at the expected point in the terminal conversation.
-const passphrase = ['Enter passphrase', dummy]
 const google = id => [['Waiting for the Google download', () => {
   const client_id = id + '-abc.apps.googleusercontent.com'
   writeFileSync(join(home, 'Downloads', 'client_secret_' + client_id + '.json'),
@@ -51,7 +47,7 @@ async function interactive(lab, env, prompts, expected, command = 'init') {
   })
   const [code] = await once(child, 'close')
   const output = stripVTControlCharacters(screen)
-  assert.doesNotMatch(output, /disposable-test-passphrase|NEVER_ECHO|otpauth:|ops_|tskey-api-|github_pat_/)
+  assert.doesNotMatch(output, /NEVER_ECHO|otpauth:|ops_|tskey-api-|github_pat_/)
   assert.equal(code, expected, 'Waiting for ' + (prompts[sent]?.[0] ?? 'exit') + '\n' + output.slice(-1600))
   assert.equal(sent, prompts.length)
   lab.output.push(output)
@@ -75,7 +71,7 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
   shim('op', [
     'case "$*" in',
     '  *--help|--version) exec /tools/op "$@" ;;',
-    '  "item get "*) export OP_CONNECT_TOKEN=fixture OP_CONNECT_HOST=http://127.0.0.1:' + connect,
+    '  "item get "*|"read "*) export OP_CONNECT_TOKEN=fixture OP_CONNECT_HOST=http://127.0.0.1:' + connect,
     '    exec /tools/op "$@" ;;',
     '  *) exec node /src/cli/test/rehearsal/provider.mjs op "$@" ;;',
     'esac',
@@ -118,8 +114,6 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
   assert.ok(preview.gaps.length)
   assert.deepEqual(lab.snapshot(), empty)
   const failure = await interactive(lab, env, [...approvals, ['Use owner@lab.test for the lab owner', '\r'],
-    ['Choose a public SSH key', '\r'],
-    passphrase, ['Enter same passphrase again', dummy], passphrase,
     ['Encrypt agreement for your lab dashboards?', 'y'],
     ['Paste the new fine-grained GitHub token', 'github_pat_' + 'b'.repeat(40) + '\r'], key,
     ['Apply these Tailscale changes?', 'y']], 1)
@@ -152,7 +146,7 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
   assert.deepEqual(lab.inventory, { first: { generation: 1 } })
   withPreflight(lab) // Simulate owner approval and merge of the host proposal.
   const confirmed = await interactive(lab, env, [...approvals.slice(0, 2),
-    ['Do you have access on both devices', 'y'], ['Recovery key', '\r'], passphrase], 0, 'preflight')
+    ['Do you have access on both devices', 'y']], 0, 'preflight')
   assert.match(confirmed, /All preflight checks passed/)
   assert.equal(lab.jobs.filter(j => j.head_sha).length, 5)
   assert.equal(lab.repoVars.LAB_ENABLED, undefined)
@@ -165,6 +159,6 @@ test('installed CLI recovers from a 400 in a fresh process, verifies and reruns 
   const ready = lab.snapshot()
   await interactive(lab, env, approvals.slice(0, 2), 0, 'activate')
   assert.deepEqual(lab.snapshot(), ready)
-  assert.doesNotMatch(history(), /disposable-test-passphrase|BEGIN OPENSSH PRIVATE KEY/)
+  assert.doesNotMatch(history(), /NEVER_ECHO|BEGIN OPENSSH PRIVATE KEY/)
   lab.output.push(history())
 })

@@ -48,7 +48,7 @@ class Interrupted extends Providers {
     this.deny = i
     let failure
     await assert.rejects(run(this), error => {
-      assert.match(error.message, /Could not verify your 1Password sign-in|1Password op (?:item|vault) .+ failed\.|Check permission to create 1Password service accounts|Could not confirm the final rotation record/)
+      assert.match(error.message, /Could not verify your 1Password sign-in|1Password op (?:item|vault) .+ failed\.|Could not read the LAN recovery public key|Check permission to create 1Password service accounts|Could not confirm the final rotation record/)
       failure = error
       return true
     })

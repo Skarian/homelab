@@ -352,8 +352,8 @@ test('one approved batch may combine both reads in JSON mode but cannot authoriz
 test('setup opens only its own key in the recovery vault and still requires approval', async t => {
   const p = new Checks(t)
   await p.execute()
-  const opened = p.reads.filter(c => c.startsWith('op item get ') && c.includes(p.vaults[1].id))
-  assert.deepEqual(opened, [`op item get ${p.item(1, 'Homelab LAN recovery key').id} --vault ${p.vaults[1].id} --format=json`])
+  const opened = p.reads.filter(c => /^op (item get|read) /.test(c) && c.includes(p.vaults[1].id))
+  assert.deepEqual(opened, [`op read op://${p.vaults[1].id}/${p.item(1, 'Homelab LAN recovery key').id}/public key`])
   const before = p.snapshot()
   p.calls = []
   p.decline = 'Apply these'

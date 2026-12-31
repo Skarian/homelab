@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -186,6 +187,10 @@ export class Providers extends IO {
       this.access[token] = names
       return token
     }
+    if (kind === 'read') {
+      const [, vault, item, field] = /^op:\/\/(\w{26})\/(\w{26})\/(.+)$/.exec(action)
+      return readField(this.items[vault][item], field)
+    }
     const permissions = env?.OP_SERVICE_ACCOUNT_TOKEN && this.access[env.OP_SERVICE_ACCOUNT_TOKEN]
     if (kind === 'vault') {
       if (action === 'get') return json(this.vaults.find(v => v.name === key))
@@ -218,7 +223,8 @@ export class Providers extends IO {
     if (ssh) assert.deepEqual([key, data], ['--category=ssh', undefined])
     const entry = ssh ? { title: flag(args, '--title'), category: 'SSH_KEY', fields: [
       { id: 'private_key', type: 'SSHKEY', label: 'private key', value: secret },
-      { id: 'public_key', type: 'STRING', label: 'public key', value: 'ssh-ed25519 AAAA' + hex(8) }] } : structuredClone(data)
+      { id: 'public_key', type: 'STRING', label: 'public key', value: 'ssh-ed25519 ' +
+        Buffer.concat([Buffer.from('0000000b7373682d6564323535313900000020', 'hex'), randomBytes(32)]).toString('base64') }] } : structuredClone(data)
     if (action === 'create') {
       if (!ssh) assert.equal(key, '-')
       Object.assign(entry, { id: String(Object.keys(rows).length).padStart(26, '0'), vault: { id: vault }, version: 0 })

@@ -19,7 +19,7 @@ export async function op(io: IO, args: string[], data?: unknown, env?: Strings) 
   const label = many ? 'op item get - (batch)' : command ? 'op ' + command : 'operation'
   const reason = `1Password ${label} failed.`
   const raw = await io.run('op', [...args, '--format=json'], {
-    data, env, reason,
+    data, env, reason, noInput: command === 'item create' && data === undefined,
     failure(stderr, code) {
       const access = !env && opAccessError(stderr, code)
       if (access) return new Stop(reason + ' ' + access.message, access.code, access.exit, access.guidance)

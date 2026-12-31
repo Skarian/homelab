@@ -219,6 +219,7 @@ export interface RunOptions {
   reason?: string
   failure?: (stderr: string, code?: string) => Stop | undefined
   isolated?: boolean
+  noInput?: boolean
 }
 export interface HttpOptions {
   activity?: string
@@ -465,6 +466,17 @@ export class IO {
       ? ['/bin/bash', '-p', '-c', 'exec "$@" < <(/bin/cat)', 'homelab-op', ...cmd, ...args]
       : [...cmd, ...args]
     const input = body(options.data)
+    // op takes even an empty pipe for a template and refuses to generate a key.
+    if (options.noInput) return new Promise<string>((resolve, reject) => {
+      let stdout = '', stderr = ''
+      const child = spawn(program, argv, { cwd: options.cwd ?? this.cwd, timeout: (options.timeout ?? 90) * 1000,
+        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: options.isolated ? options.env : childEnv(tool, options.env) })
+      child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+      child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+      child.once('error', reject)
+      child.once('close', (code, signal) => code === 0 ? resolve(stdout.trim()) :
+        reject(Object.assign(new Error(tool + ' failed'), { code: code ?? undefined, signal, killed: child.killed, stdout, stderr })))
+    })
     return new Promise<string>((resolve, reject) => {
       let inputError: Error | undefined
       const child = execFile(program, argv, {

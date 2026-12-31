@@ -1,8 +1,9 @@
 import { ownerCopy } from './setup-copy.mts'
 import { preflightCopy } from './preflight-copy.mts'
-import { check, IO, transient, type Data, type Strings } from '../io.mts'
+import { opAccessError } from '../sessions.mts'
+import { check, IO, Stop, transient, type Data, type Strings } from '../io.mts'
 import { Environment, GitHub } from '../github.mts'
-import { Journal, op, opId, password, readField, Vault } from '../vault.mts'
+import { Journal, op, opId, password, Vault } from '../vault.mts'
 import { staleToken } from './move.mts'
 import type { Tailnet } from './tailnet.mts'
 import { randomInt } from 'node:crypto'
@@ -37,7 +38,11 @@ export async function recoveryKey(io: IO, vault: string, create = false) {
   }
   check(rows.length === 1 && (rows[0].state ?? 'ACTIVE') === 'ACTIVE' && opId.test(rows[0].id),
     `Keep exactly one active “${recoveryTitle}” in the recovery vault, then retry.`)
-  const key = readField(await op(io, ['item', 'get', rows[0].id, '--vault', vault]), 'public key')
+  const reason = 'Could not read the LAN recovery public key from 1Password.'
+  const key = await io.run('op', ['read', `op://${vault}/${rows[0].id}/public key`], { reason, failure(stderr, code) {
+    const access = opAccessError(stderr, code)
+    return access ? new Stop(reason + ' ' + access.message, access.code, access.exit, access.guidance) : new Stop(reason, 'provider')
+  } })
   await verifyKey(io, key)
   return key
 }

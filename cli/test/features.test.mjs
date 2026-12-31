@@ -81,7 +81,7 @@ class Active extends Providers {
   }
   run(tool, args, opts) {
     if (tool === 'gh' && args[0] === 'run') return 'Refusing to silently initialize an empty backup location'
-    if (tool === 'op' && args[0] === 'read') return 'operations'
+    if (tool === 'op' && args[0] === 'read' && !args[1].endsWith('/public key')) return 'operations'
     // The real op also accepts a vault name.
     if (tool === 'op') args = args.map((a, i) => args[i - 1] === '--vault' && this.vaults.find(v => v.name === a)?.id || a)
     const file = args.find(a => a.includes('placement.tf?ref='))
