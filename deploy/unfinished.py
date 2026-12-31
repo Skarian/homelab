@@ -57,7 +57,7 @@ def cloned(node, vmid, since):
     tasks = get(f"/nodes/{node}/tasks", "--typefilter", "qmclone", "--source", "all", "--limit", "500")
     for task in tasks:
         if task["starttime"] > since and ":terraform@pve!" in task["upid"]:
-            log = get(f"/nodes/{node}/tasks/{task['upid']}/log")
+            log = get(f"/nodes/{node}/tasks/{task['upid']}/log", "--limit", "1000")
             if any(re.search(rf"\bvm-{vmid}-(?:disk-\d|cloudinit)", line.get("t") or "") for line in log):
                 return True
     return False
