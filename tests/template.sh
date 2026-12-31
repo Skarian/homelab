@@ -36,6 +36,7 @@ prepare() { : > "$work/calls"; scenario=$1 timeout 60 bash images/prepare-templa
 prepare good > "$work/out"
 grep -Fx 'Created template 9001' "$work/out"
 grep -Fx 'template 9001' "$work/calls"
+grep -F 'DefaultDeviceTimeoutSec=15min' "$work/calls"
 if grep -E '^(stop|destroy)' "$work/calls"; then exit 1; fi
 
 while IFS='|' read -r scenario reason; do

@@ -23,7 +23,7 @@ case "$*" in
   'qm config 9102') echo 'name: backup' ;;
   'qm status 9102') echo 'status: running' ;;
   'qm guest cmd 9102 ping') ;;
-  *cloud-init*) miss cloud-init; echo "{\"exitcode\":${CLOUD_INIT:-0},\"out-data\":\"done\"}" ;;
+  *cloud-init*) miss cloud-init; if [[ ${CLOUD_INIT:-0} == stuck ]]; then echo '{"pid":7}'; else echo "{\"exitcode\":${CLOUD_INIT:-0},\"out-data\":\"done\"}"; fi ;;
   'homelab-ip backup --with-id') printf 'backup 9102 '; miss address; echo 192.0.2.9 ;;
   *ssh_host_ed25519_key.pub) miss key 0; echo '{"exitcode":0,"out-data":"ssh-ed25519 AAAA\n"}' ;;
   *--pass-stdin*) [[ $input ]]; cat > "$STATE/key"; miss install; echo '{"exitcode":0}' ;;
@@ -47,6 +47,10 @@ grep -Fxq 'backup ssh-ed25519 AAAA' "$work/platform/guest_known_hosts"
 if CLOUD_INIT=1 bash "$repo/platform/prepare.sh" > "$work/log" 2>&1; then exit 1; fi
 grep -Fq 'cloud-init failed (exit 1' "$work/log"
 [[ $(grep -c cloud-init "$work/calls") == 1 ]]
+
+# A first boot that never ends gives no exit code. Say what to do about it.
+if CLOUD_INIT=stuck bash "$repo/platform/prepare.sh" > "$work/log" 2>&1; then exit 1; fi
+grep -Fq 'first boot of backup (VM 9102), which did not finish in 30 minutes. Reboot that VM' "$work/stage"
 
 if SILENT=true GUEST_AGENT_SECONDS=0 bash "$repo/platform/prepare.sh" > "$work/log" 2>&1; then exit 1; fi
 grep -Fq 'kept failing to answer' "$work/log"

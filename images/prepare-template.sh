@@ -77,6 +77,10 @@ until timeout 30 qm guest cmd "$id" ping >/dev/null 2>&1; do
 done
 result=$(timeout "$((limit + 60))" qm guest exec "$id" --timeout "$limit" -- sh -ec '
   cloud-init status --wait --long
+  # On a busy host a disk can appear late. The default 90 seconds then ends the
+  # boot in emergency mode, and cloud-init never finishes.
+  mkdir -p /etc/systemd/system.conf.d
+  printf "[Manager]\nDefaultDeviceTimeoutSec=15min\n" > /etc/systemd/system.conf.d/homelab.conf
   cloud-init clean --logs
   rm -f /var/cache/apt/pkgcache.bin /var/cache/apt/srcpkgcache.bin
   truncate -s 0 /etc/machine-id
