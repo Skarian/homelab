@@ -21,12 +21,18 @@ from diagnostics import http_error, protect, report
 
 # A booting guest ignores ACPI requests and has no agent yet.
 BOOT_SECONDS = 90
-# Proxmox gives up after 60 seconds by default, too soon for a slow or busy guest.
-STOP_SECONDS = 300
+# Proxmox signals the guest once, then waits. A guest that is still booting never
+# sees it, so ask again after each confirmed timeout, for about ten minutes.
+STOP_SECONDS = 100
+STOP_TRIES = 6
 
 
 class PowerSent(RuntimeError):
-    """The native POST was attempted and must never be retried automatically."""
+    """The native POST was attempted and its result is not a confirmed timeout."""
+
+
+class Ignored(PowerSent):
+    """Proxmox gave up and the same VM process still runs, so nothing changed."""
 
 
 def require(condition, reason):
@@ -89,14 +95,24 @@ def execute(api, request, confirmed, reserve):
     require(not any(host or str(task.get("id")) == target or task["type"] in ("vzdump", "qmrestore")
                     for task in tasks), "A conflicting task is active")
     reserve(issued)
-    print(f"Verified {len(guests)} guest(s). Sending {action} once. Check Proxmox if interrupted.", flush=True)
+    print(f"Verified {len(guests)} guest(s). Sending {action}. Check Proxmox if interrupted.", flush=True)
     try:
         if host:
             api(prefix + "/status", {"command": action})
             print("Host accepted the request. Verify disappearance or fresh uptime through independent monitoring.")
         else:
-            task = api(path + "/" + action, {} if action == "start" else {"timeout": STOP_SECONDS})
-            wait_for_vm(api, node, target, action, before, task)
+            for attempt in range(1, STOP_TRIES + 1):
+                task = api(path + "/" + action, {} if action == "start" else {"timeout": STOP_SECONDS})
+                try:
+                    wait_for_vm(api, node, target, action, before, task)
+                    return
+                except Ignored:
+                    if attempt == STOP_TRIES:
+                        raise
+                    print(f"The VM did not react within {STOP_SECONDS} seconds. It is still running. Asking again.",
+                          flush=True)
+    except Ignored:
+        raise
     except Exception as exc:
         detail = str(exc) if isinstance(exc, RuntimeError) else "No reliable result."
         raise PowerSent("Proxmox may have accepted the command. Inspect the private task log. " + detail) from exc
@@ -115,6 +131,11 @@ def wait_for_vm(api, node, target, action, before, task):
             result = api(task_path)
             if result["status"] == "stopped":
                 if result["exitstatus"] != "OK":
+                    if action != "start" and "got timeout" in result["exitstatus"]:
+                        after = api(path + "/current")
+                        if after["status"] == "running" and after.get("pid") and after["pid"] == before.get("pid"):
+                            raise Ignored(f"The VM ignored {STOP_TRIES} {action} requests and is still running. "
+                                          "It may still be starting, or its system may be stuck. Try again later.")
                     failure = RuntimeError("Power task failed.")
                     failure.diagnostic = f"{task} returned {result['exitstatus']}"
                     raise failure
