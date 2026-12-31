@@ -73,7 +73,7 @@ Choose the next command based on what you want to review.
 | `homelab init --dry-run` or `homelab credentials status` | Check providers and 1Password vaults, then stop after showing the plan. |
 | `homelab init --review-policy` | Recheck the saved Tailscale setup with a fresh temporary key, even when no credentials are missing. Review the proposed rules before applying them. |
 | `homelab host add node01` | Propose one new host in a public GitHub PR based on `main`. Use this for the first host and for day-two additions after activation. Review and merge separately. |
-| `homelab preflight` | First-time verification. Checks the local recovery key and runs credential, recovery, USB, live provider and encrypted backup rehearsals using real provider quotas. |
+| `homelab preflight` | First-time verification. Checks the LAN recovery key in 1Password and runs credential, recovery, USB, live provider and encrypted backup rehearsals using real provider quotas. |
 | `homelab activate` | First-time launch after preflight. Publishes the enrollment service from the tested commit, verifies the closed gate and turns on future deployments from `main`. |
 | `homelab credentials rotate --dry-run` | Review the read steps and the selected rotation plan. |
 

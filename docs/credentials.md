@@ -27,7 +27,8 @@ created until those checks pass and you confirm the move.
 | --- | --- |
 | Vaults, Cloudflare tokens and buckets | GitHub token. The saved one is never used again. You paste a new one and revoke the old one. |
 | Google Drive access | Tailscale trust for GitHub Actions. Setup removes the old one if it still matches the old repository, otherwise it tells you which ID to review. |
-| Recovery key, installer code, passwords and contacts | 1Password service account. Setup creates a new one and asks you to revoke the old one. |
+| Installer code, passwords and contacts | 1Password service account. Setup creates a new one and asks you to revoke the old one. |
+| | LAN recovery key, if an earlier setup kept it on one computer |
 | | Saved credential check and preflight results |
 
 The old repository's files, variables and secrets stay as they are. Setup no
@@ -132,8 +133,8 @@ proceeding.
 - **Lab vault access** lists accessible vault names and IDs to resolve
   bindings. In the selected lab and optional staging vaults it lists item
   metadata including archived items, then loads only the managed entries,
-  including their secret fields, in memory. It checks recovery vault
-  identity only. Existing Tailscale clients can be tested by requesting
+  including their secret fields, in memory. In the recovery vault it opens
+  only the public half of the LAN recovery key. Existing Tailscale clients can be tested by requesting
   short-lived tokens. The wizard also checks the recovery public key,
   workflows and applicable enrollment state.
 - **Changes** include the missing settings, grants and verification steps
@@ -202,13 +203,10 @@ without the local rclone executable.
    with the lab.
 3. Confirm the owner, monitoring and certificate contact addresses. The
    suggested owner is the login of your local Tailscale device. Choose
-   different addresses if necessary. Pick an existing LAN recovery public
-   key or let OpenSSH generate an encrypted Ed25519 key in a new
-   `~/.ssh/homelab-recovery-*/` directory. Enter the passphrase in
-   OpenSSH. Keep a secure backup of the private key. Only the public key
-   goes into 1Password. If interrupted, select the saved `.pub` file when
-   you rerun setup. Review the Let's Encrypt agreement. These prompts run
-   before setup writes cloud resources or vault items. Setup
+   different addresses if necessary. Review the Let's Encrypt agreement.
+   These prompts run before setup writes cloud resources or vault items.
+   1Password then generates the [LAN recovery
+   key](operations.md#lan-recovery-key) in the recovery vault. Setup
    generates the installer OTP, deployment and monitoring passwords, and the optional
    staging password. Never paste a password, key or one-time code into
    a GitHub workflow input or a chat.

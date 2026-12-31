@@ -36,8 +36,7 @@ one command. Keep `LAB_ENABLED` off until first-time activation.
    [Tailscale changes](operations.md#one-time-setup) and follow the provider
    consent prompts. Rerun `homelab init` from any folder to resume or check a
    linked lab. If an earlier setup stopped in another repository, `init --new`
-   offers to [move that lab](credentials.md#move-an-unfinished-lab). Keep the
-   private LAN recovery key outside Git.
+   offers to [move that lab](credentials.md#move-an-unfinished-lab).
 3. **Choose the first host.** If the inventory is empty, run
    `homelab host add node01` with your preferred permanent name. This opens
    a public pull request for one host at generation 1 with no VMs against
@@ -49,9 +48,8 @@ one command. Keep `LAB_ENABLED` off until first-time activation.
    sufficient. Keep the same generation for VM changes.
 4. **Rehearse on that commit (first-time verification).** Run
    `homelab preflight`. Confirm that you can open the installer Login on your
-   phone and reach the recovery vault on a second device. Choose your recovery
-   key. Local OpenSSH checks it against the saved public key. Enter the
-   passphrase directly into OpenSSH. The private key stays on this computer.
+   phone and reach the recovery vault on a second device. The CLI checks that
+   the vault holds the [LAN recovery key](operations.md#lan-recovery-key).
 
    The CLI verifies the saved credentials, creates or reuses two
    [recovery test logins](operations.md#emergency-login) and checks that

@@ -271,7 +271,7 @@ export class GitHub {
 
   async askToken() {
     this.io.guide('https://github.com/settings/personal-access-tokens/new?name=Homelab+enrollment&target_name=' +
-      this.login + '&actions=write', [
+      this.login + '&actions=write&expires_in=none', [
       ownerCopy.github(this.repo),
       'Setup tests it with a skipped run on main.',
     ].join('\n'), 'GitHub enrollment token')

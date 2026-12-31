@@ -33,7 +33,6 @@ export const policyCopy = {
 export const setupCopy = {
   github: 'Create a repository-scoped GitHub dispatch token from the prefilled form and paste it',
   tailscale: 'Create a 1-day Tailscale API key and review one policy plan',
-  ssh: 'Choose a recovery SSH public key or create a new local keypair',
   agreement: 'Review the Let’s Encrypt subscriber agreement',
   google: (purposes: string, count: number) => count === 1
     ? `Set up a Google Personal desktop app for ${purposes} (choose a new project, download the JSON and approve Drive once)`
@@ -46,13 +45,6 @@ export const ownerCopy = {
   contacts: (login: string) => `Use ${login} for the lab owner and both contact email addresses?`,
   sameEmail: 'Yes, use this email',
   editEmails: 'Enter different addresses',
-  generateKey: 'Generate a new local passphrase-protected recovery key with ssh-keygen',
-  keyLocation: (path: string) => [
-    `The new private key will be saved to ${path}.`,
-    'OpenSSH asks for a passphrase twice, then setup asks once more to',
-    'verify the key. Only the public key is saved to 1Password and',
-    'your passphrase is never written to setup logs. Keep a secure backup.',
-  ].join('\n'),
   dns: 'Enable MagicDNS across your tailnet so device names resolve automatically',
   https: 'Enable Tailscale HTTPS certificates for sign-in (issued device names appear in public certificate logs)',
   temporary: 'Create a fresh 1-day personal API key for setup only. On success, setup revokes it automatically only if Tailscale confirms a fresh, short-lived key ID and type. Otherwise you will need to revoke it yourself.',
@@ -61,7 +53,7 @@ export const ownerCopy = {
   defaultRule: 'Your Tailscale policy still has the broad default allow rule, so personal and lab devices can reach each other both ways. Setup leaves it in place because it cannot safely decide which other traffic you want to remove.',
   cloudflare: 'When Cloudflare asks for permissions, make sure API Token Provisioning is checked before approving.',
   githubLogin: (repo: string) => `Sign in as the owner of ${repo}. GitHub CLI saves the session on this computer and may ask which Git protocol to use. Setup checks the owner again before reading 1Password.`,
-  github: (repo: string) => `The form prefills the token name and Actions permissions. Choose only ${repo} under Repository access, generate the token and paste it below.`,
+  github: (repo: string) => `The form prefills the token name and Actions permissions. Choose only ${repo} under Repository access, keep No expiration, generate the token and paste it below.`,
   googleWait: 'Setup watches your Downloads folder for the new Google desktop app JSON, then opens Google sign-in.',
   userSteps: 'Steps that need your input',
 }

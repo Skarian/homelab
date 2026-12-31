@@ -390,14 +390,7 @@ export class IO {
     return this.ui().progress(max, safe(message))
   }
 
-  // Passphrases stay between OpenSSH and the owner's terminal. Capture only
-  // the public half when deriving a key for a local comparison.
-  async openSSH(args: string[]) {
-    check(['-y', '-p', '-t'].includes(args[0]), 'Unsupported recovery key operation.')
-    return this.terminal('ssh-keygen', args)
-  }
-
-  async terminal(tool: 'ssh-keygen' | 'cf' | 'gh', args: string[]) {
+  async terminal(tool: 'cf' | 'gh', args: string[]) {
     if (!this.interactive) throw new Stop('Use a private terminal for ' + tool + '.', 'input_required', 3)
     const cmd = executable(tool)
     check(cmd, install[tool])
@@ -406,34 +399,20 @@ export class IO {
     delete env.SSH_ASKPASS
     delete env.SSH_ASKPASS_REQUIRE
     if (tool === 'gh') delete env.GH_PROMPT_DISABLED
-    const derive = tool === 'ssh-keygen' && args[0] === '-y'
     const name = operation(tool, args)
     this.diagnostics.event('process', { name })
-    return new Promise<string>((resolve, reject) => {
-      let output = ''
+    return new Promise<void>((resolve, reject) => {
       const child = spawn(cmd[0], [...cmd.slice(1), ...args], {
-        cwd: this.cwd, env, stdio: ['inherit', derive ? 'pipe' : 'inherit', 'inherit'],
+        cwd: this.cwd, env, stdio: 'inherit',
       })
-      child.stdout?.on('data', chunk => { output += chunk })
       child.once('error', error => reject(new Stop(this.diagnostics.failure(name, this.diagnostics.describe(error)))))
       child.once('close', (code, signal) => {
         if (code !== 0) return reject(new Stop(this.diagnostics.failure(name,
           name + ' stopped (' + (signal || 'exit ' + code) + '). Check the message above and retry.')))
         this.diagnostics.event('exit', { name, exit: 0 })
-        resolve(output.trim())
+        resolve()
       })
     })
-  }
-
-  async unlocksWithoutPassphrase(path: string) {
-    try {
-      await this.runChild('ssh-keygen', ['-y', '-P', '', '-f', path], { timeout: 10 })
-      return true
-    } catch (error) {
-      const err = error as { stderr?: string }
-      if (/incorrect passphrase|bad passphrase/i.test(err.stderr ?? '')) return false
-      throw new Stop(this.diagnostics.failure('Check recovery key protection', err.stderr ?? this.diagnostics.describe(error)))
-    }
   }
 
   async run(tool: string, args: string[], options: RunOptions = {}): Promise<string> {

@@ -39,7 +39,7 @@ test('plan makes no writes, setup checks both environments, repeated setup makes
   assert.equal(p.services.length, 1)
   assert.equal(p.jobs.filter(j => j.display_title.startsWith('Credential check')).length, 2)
   assert.equal(p.jobs.filter(j => j.conclusion === 'skipped').length, 1)
-  assert.deepEqual(p.items[p.vaults[1].id], {})
+  assert.deepEqual(Object.values(p.items[p.vaults[1].id]).map(i => i.title), ['Homelab LAN recovery key'])
   for (const [name, target] of Object.entries(p.envs)) {
     assert.deepEqual(target.rules, [{ name: 'main', type: 'branch' }])
     assert.ok(Object.values(p.keys).some(k => k.subject === 'repo:' + p.repo + ':environment:' + name))
@@ -118,22 +118,18 @@ test('invalid domain, declined consent and local edits stop before writes', asyn
   assert.deepEqual(p.snapshot(), old)
 })
 
-test('first-run owner decisions and recovery key validation precede every write', async t => {
+test('first-run owner decisions precede every write', async t => {
   const p = new Providers(t)
   writeFileSync(p.path, 'upstream.example\n')
   const before = p.snapshot()
   const plan = await p.execute('init', dry)
-  assert.match(plan.text, /recovery SSH public key/)
+  assert.match(plan.text, /a LAN recovery key that 1Password generates/)
   assert.match(plan.text, /2 Google Personal desktop apps for VM backups and disposable tests/)
   for (const step of ['both contact email addresses', 'Let’s Encrypt agreement']) {
     p.decline = step
     await assert.rejects(p.execute(), { exit: 130 })
     assert.deepEqual(p.snapshot(), before)
   }
-  p.decline = ''
-  writeFileSync(join(p.home, '.ssh/key.pub'), 'not an OpenSSH public key')
-  await assert.rejects(p.execute(), /single OpenSSH public key/)
-  assert.deepEqual(p.snapshot(), before)
   assert.equal(p.writes.length, 0)
 })
 

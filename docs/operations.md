@@ -47,7 +47,7 @@ environment.
 | Tailscale | `tailscale/client-id`, `tailscale/client-secret` | OAuth client with device read and key creation for both host tags. Federate `tag:ci` only for this repo's trusted workflow on main. Set `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE`. |
 | Rehearsal Drive | `backup/rclone-config` | Use a `gdrive` remote for disposable trials only. Keep the production backup grant separate. |
 | VM backup server | `vm-backup/rclone-config` | Configure the dedicated project and scoped token described in [Encrypted VM backups](../platform/README.md#encrypted-vm-backups). |
-| Physical lab only | `github/actions-token`, `recovery/public-key`, `installer/otp`, `deploy-token/password` | Repo-scoped Actions write token, public LAN recovery key, installer one-time password and random deployment password. Keep the private key outside automation. |
+| Physical lab only | `github/actions-token`, `recovery/public-key`, `installer/otp`, `deploy-token/password` | Repo-scoped Actions write token, public LAN recovery key, installer one-time password and random deployment password. The private key stays in the recovery vault. |
 
 The [workflow](../.github/workflows/deploy.yml) resolves these references and
 publishes Worker secrets through Wrangler. GitHub's vault token stays in the
@@ -494,6 +494,25 @@ the Worker starts the deploy workflow. That workflow verifies the host, adds
 `<name>.<domain>`, applies the declared configuration, and retires the install
 credential. Then `ssh root@<name>` works over Tailscale SSH. Over the LAN, the recovery
 key logs in as root.
+
+### LAN recovery key
+
+`homelab init` has 1Password generate `Homelab LAN recovery key` in the
+recovery vault. Every host accepts it for root SSH on your home network, which
+still works when Tailscale is down. There is no passphrase. 1Password protects
+the key. The deployment service account can read this vault, and already has
+root access to the hosts.
+
+To use it, turn on the [1Password SSH agent](https://developer.1password.com/docs/ssh/agent/)
+for that vault and run `ssh root@HOST_LAN_IP`. Without the agent, save the key
+for one session and delete it afterwards:
+
+```sh
+umask 077
+op read --out-file recovery.key 'op://DOMAIN-recovery/Homelab LAN recovery key/private key?ssh-format=openssh'
+ssh -i recovery.key root@HOST_LAN_IP
+rm recovery.key
+```
 
 ### Emergency login
 

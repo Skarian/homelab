@@ -126,7 +126,7 @@ export class Providers extends IO {
       'user get': '--me',
       'vault create': '--description',
       'item list': '--include-archive --vault', 'item get': '--reveal --vault',
-      'item edit': '--reveal --vault', 'item create': '--reveal --vault',
+      'item edit': '--reveal --vault', 'item create': '--reveal --ssh-generate-key --vault',
       'service-account create': '--raw --vault',
     }[args.slice(0, 2).join(' ')]
     if (tool === 'cf' && args.join(' ') === 'auth whoami') return json({ authenticated: true, tokenValid: true })
@@ -214,9 +214,13 @@ export class Providers extends IO {
       return ''
     }
     assert.ok(['create', 'edit'].includes(action))
-    const entry = structuredClone(data)
+    const ssh = args.includes('--ssh-generate-key=ed25519')
+    if (ssh) assert.deepEqual([key, data], ['--category=ssh', undefined])
+    const entry = ssh ? { title: flag(args, '--title'), category: 'SSH_KEY', fields: [
+      { id: 'private_key', type: 'SSHKEY', label: 'private key', value: secret },
+      { id: 'public_key', type: 'STRING', label: 'public key', value: 'ssh-ed25519 AAAA' + hex(8) }] } : structuredClone(data)
     if (action === 'create') {
-      assert.equal(key, '-')
+      if (!ssh) assert.equal(key, '-')
       Object.assign(entry, { id: String(Object.keys(rows).length).padStart(26, '0'), vault: { id: vault }, version: 0 })
     } else assert.equal(entry.version, rows[key].version)
     entry.version++

@@ -4,7 +4,7 @@ import { Environment, Failed } from '../github.mts'
 import { Journal, metadata, stable } from '../vault.mts'
 import type { Result } from '../output.mts'
 import { cf } from './cloudflare.mts'
-import { verifyLocalRecovery } from './access.mts'
+import { checkRecovery } from './access.mts'
 import { firstHost } from './host.mts'
 import { launchCopy } from './launch-copy.mts'
 import { preflightCopy as copy } from './preflight-copy.mts'
@@ -124,7 +124,7 @@ export async function preflight(journal: Journal, env: Environment, domain: stri
   if (preview) return { data, text: plan + `\n\nRun homelab preflight --repo ${gh.repo} when you are ready.` }
   io.note(plan, 'Before USB boot · ' + revision.slice(0, 8))
   await io.confirm(copy.confirm, { active: 'Yes, run checks', inactive: 'No, cancel' })
-  await verifyLocalRecovery(io, vault.get('recovery', 'public-key'))
+  await checkRecovery(io, env.get('RECOVERY_VAULT_ID'), vault.get('recovery', 'public-key'))
   await route.adopt?.()
 
   // One write before the long wait. GitHub retains all run IDs and job results.

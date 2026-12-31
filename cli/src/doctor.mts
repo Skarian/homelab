@@ -16,7 +16,7 @@ const versions: Record<string, string[]> = {
 // Probe help locally rather than inferring support from the latest release.
 // No account commands, package managers or update checks in this path.
 const opReads = [['user', 'get', '--me'], ['item', 'list', '--include-archive', '--vault'], ['item', 'get', '--reveal', '--vault']]
-const opWrites = [['vault', 'create', '--description'], ['item', 'create', '--reveal', '--vault'],
+const opWrites = [['vault', 'create', '--description'], ['item', 'create', '--reveal', '--ssh-generate-key', '--vault'],
   ['item', 'edit', '--reveal', '--vault'], ['service-account', 'create', '--raw', '--vault']]
 
 async function probe(io: IO, tool: string, args: string[]) {

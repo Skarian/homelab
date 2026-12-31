@@ -5,21 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 import { Providers, withPreflight } from './providers.mjs'
+import { readField } from '../dist/vault.mjs'
+
+const title = 'Homelab LAN recovery key'
 
 async function lab(t) {
   const p = new Providers(t)
   await p.execute()
-  p.home = realpathSync(mkdtempSync(join(tmpdir(), 'test-home-')))
-  t.after(() => rmSync(p.home, { recursive: true }))
-  mkdirSync(join(p.home, '.ssh'))
-  const key = join(p.home, '.ssh/key')
-  writeFileSync(key + '.pub', 'ssh-ed25519 AAAA')
-  writeFileSync(key, 'test fixture')
-  p.openSSH = async args => {
-    assert.deepEqual(args, ['-y', '-f', key])
-    p.local = true
-    return 'ssh-ed25519 AAAA synthetic'
-  }
   withPreflight(p)
   return p
 }
@@ -32,12 +24,10 @@ test('preflight runs five owner checks on one revision, leaves production off an
   assert.equal(preview.data.host, 'first')
   assert.match(preview.text, /first \(generation 1\)/)
   assert.deepEqual(p.snapshot(), before)
-  assert.ok(!p.local)
   const result = await p.execute('preflight')
   assert.equal(result.data.verified, true)
   assert.equal(result.data.revision, p.sha)
   assert.equal(Object.keys(result.data.runs).length, 5)
-  assert.equal(p.local, true)
   assert.equal(p.jobs.at(-2).inputs.live_test, 'true')
   assert.equal(p.jobs.at(-1).inputs.drive, 'true')
   assert.equal(p.jobs.at(-1).inputs.native, 'true')
@@ -50,7 +40,7 @@ test('preflight runs five owner checks on one revision, leaves production off an
   assert.equal(p.jobs.filter(j => j.head_sha === p.sha).length, 5)
 })
 
-test('preflight checks the first host on main before using quotas or prompting for a private key', async t => {
+test('preflight checks the first host on main before using quotas', async t => {
   const p = await lab(t)
   const before = p.snapshot()
   const original = p.github.bind(p)
@@ -60,11 +50,10 @@ test('preflight checks the first host on main before using quotas or prompting f
       { type: 'file', encoding: 'base64', content: Buffer.from(JSON.stringify(hosts)).toString('base64') } : original(path, ...args)
     await assert.rejects(p.execute('preflight'), Object.keys(hosts).length ? /exactly one new host/ : /homelab host add NAME/)
     assert.deepEqual(p.snapshot(), before)
-    assert.ok(!p.local)
   }
 })
 
-test('preflight refuses incomplete setup, cancelled consent, wrong private key and enabled production before writes', async t => {
+test('preflight refuses incomplete setup, cancelled consent, wrong recovery key and enabled production before writes', async t => {
   const fresh = new Providers(t)
   await assert.rejects(fresh.execute('preflight'), /Finish homelab init/)
   assert.equal(fresh.writes.length, 0)
@@ -72,10 +61,14 @@ test('preflight refuses incomplete setup, cancelled consent, wrong private key a
   const before = p.snapshot()
   p.decline = 'access on both devices'
   await assert.rejects(p.execute('preflight'), /Cancelled/)
-  assert.ok(!p.local)
   p.decline = undefined
-  p.openSSH = async () => 'ssh-ed25519 BBBB'
-  await assert.rejects(p.execute('preflight'), /does not match/)
+  const saved = p.item(1, title), field = saved.fields.find(f => f.label === 'public key'), { value } = field
+  field.value = 'ssh-ed25519 BBBB'
+  await assert.rejects(p.execute('preflight'), /missing or differs/)
+  field.value = value
+  delete p.items[p.vaults[1].id][saved.id]
+  await assert.rejects(p.execute('preflight'), /missing or differs/)
+  p.items[p.vaults[1].id][saved.id] = saved
   assert.deepEqual(p.snapshot(), before)
   p.active()
   await assert.rejects(p.execute('preflight'), /already enabled/)
@@ -160,30 +153,26 @@ test('activation detects changed GitHub settings at confirmation and immediately
   }
 })
 
-test('a resumed generated recovery key still requires a passphrase before any vault write', async t => {
+test('setup keeps the recovery key in 1Password and only replaces it before the lab is live', async t => {
   const p = new Providers(t)
-  p.home = realpathSync(mkdtempSync(join(tmpdir(), 'test-resume-key-')))
-  t.after(() => rmSync(p.home, { recursive: true }))
-  const dir = join(p.home, '.ssh/homelab-recovery-fixture')
-  mkdirSync(dir, { recursive: true })
-  const path = join(dir, 'id_ed25519')
-  writeFileSync(path, 'test private key')
-  writeFileSync(path + '.pub', 'ssh-ed25519 AAAA')
-  let unprotected = true
-  p.unlocksWithoutPassphrase = async file => { assert.equal(file, path); return unprotected }
-  p.openSSH = async args => {
-    assert.equal(args.at(-1), path)
-    if (args[0] === '-p') { unprotected = false; return '' }
-    assert.equal(args[0], '-y')
-    return 'ssh-ed25519 AAAA test'
-  }
-  p.decline = 'Use OpenSSH to protect'
-  await assert.rejects(p.execute(), { exit: 130 })
-  assert.ok(unprotected)
-  assert.deepEqual(p.writes, [])
-  p.decline = undefined
+  p.lost = title
+  await assert.rejects(p.execute(), /Lost vault reply/)
   await p.execute()
-  assert.ok(!unprotected)
+  assert.equal(p.writes.filter(w => w === 'create ' + title).length, 1)
+  const key = readField(p.item(1, title), 'public key')
+  assert.equal(readField(p.item(0, 'recovery'), 'public-key'), key)
+  assert.ok(!p.prompts.some(text => /recovery|passphrase/i.test(text)))
+  assert.doesNotMatch(JSON.stringify(p.items[p.vaults[0].id]), /private key/)
+
+  // An earlier setup saved the public half of a key kept on one computer.
+  const older = item => item.fields.find(f => f.label === 'public-key').value = 'ssh-ed25519 OLDER'
+  for (const live of [false, true]) {
+    older(p.item(0, 'recovery'))
+    delete p.repoVars.LAB_DOMAIN
+    if (live) p.active()
+    await p.execute().catch(error => assert.ok(live, error))
+    assert.equal(readField(p.item(0, 'recovery'), 'public-key'), live ? 'ssh-ed25519 OLDER' : key)
+  }
 })
 
 test('activation verifies the same five checks and a pending host before enabling future deployments', async t => {

@@ -94,6 +94,11 @@ class Lab extends Providers {
     const rows = this.items[vault.id]
     if (action === 'list') return JSON.stringify(Object.values(rows).map(({ fields: _, sections: __, ...row }) => row))
     if (action === 'get') return key === '-' ? super.op(['item', 'get', '-', '--vault', vault.id], data) : JSON.stringify(find(vault, key))
+    if (args.includes('--category=ssh')) {
+      const item = JSON.parse(super.op(args.map(a => a === vault.name ? vault.id : a), data, env))
+      rows[item.id].fields.find(f => f.label === 'public key').value = readFileSync(join(work, 'recovery-key.pub'), 'utf8').trim()
+      return JSON.stringify(rows[item.id])
+    }
     if (action === 'create' && key !== '-') {
       const recipe = args.find(a => a.startsWith('--generate-password='))
       assert.equal(recipe, '--generate-password=32,letters,digits')
@@ -460,7 +465,6 @@ const commands = {
   // The state homelab init leaves behind, through the CLI's own setup code.
   async seed() {
     if (lab.vaults.length) return 'already seeded'
-    copyFileSync(join(work, 'owner/.ssh/homelab-recovery.pub'), join(lab.cwd, '.ssh/key.pub'))
     await lab.execute()
     lab.save()
     return lab.output.at(-1)

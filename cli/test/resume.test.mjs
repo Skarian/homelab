@@ -96,7 +96,7 @@ async function rehearse(t, mode, denyAccess) {
   assert.ok(count > 0)
   if (denyAccess) {
     assert.equal(complete.serviceCalls, staging ? 2 : 1)
-    assert.ok(count <= (staging ? 140 : 100), 'Review the owner call budget')
+    assert.ok(count <= (staging ? 145 : 105), 'Review the owner call budget. Made ' + count)
   }
   for (let i = 1; i <= count; i++) {
     const p = fixture()

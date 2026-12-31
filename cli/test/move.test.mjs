@@ -119,7 +119,8 @@ function moved(p) {
   const state = p.state()
   assert.deepEqual(state.target, { repo, domain })
   assert.deepEqual([state.moved.from, state.moved.done, state.moved.trust], [from, true, undefined])
-  assert.deepEqual(p.credentials(), p.kept, 'Reusable credentials changed')
+  const recovery = readField(p.item(1, 'Homelab LAN recovery key'), 'public key')
+  assert.deepEqual(p.credentials(), { ...p.kept, recovery }, 'Reusable credentials changed')
   assert.deepEqual(p.old, p.before)
   const token = readField(p.item(0, 'github'), 'actions-token')
   assert.notEqual(token, secret)
@@ -242,7 +243,9 @@ test('a move survives an interruption at every write', { timeout: 180_000 }, asy
     assert.equal(p.seen, i)
     const { target } = p.state()
     assert.ok([from, repo].includes(target.repo))
-    assert.deepEqual(p.credentials(), p.kept, 'after write ' + i)
+    const now = p.credentials(), created = p.vaults[1] && p.item(1, 'Homelab LAN recovery key')
+    assert.ok([p.kept.recovery, created && readField(created, 'public key')].includes(now.recovery), 'after write ' + i)
+    assert.deepEqual(now, { ...p.kept, recovery: now.recovery }, 'after write ' + i)
     p.consent = ['vm-backup'].filter(k => p.item(0, k)).length
     try { await p.execute('init', p.files && p.main !== 'a'.repeat(40) ? { repo } : { new: name }) }
     catch (error) { throw new Error('Could not resume after write ' + i + ' ' + p.writes.at(-1), { cause: error }) }

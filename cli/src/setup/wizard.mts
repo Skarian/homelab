@@ -406,8 +406,7 @@ function plan(lab: Setup, available: typeof executable) {
     gaps.push(line)
     displayGaps.push(line)
   }
-  const needsKey = !vault.get('recovery', 'public-key')
-  if (needsKey) prepare.push(setupCopy.ssh)
+  const needsKey = !isLive(lab) || !vault.get('recovery', 'public-key')
   if (!env.get('ACME_TERMS')) prepare.push(setupCopy.agreement)
   if (!vault.get('github', 'actions-token') || staleToken(journal) || groups.has('github'))
     prepare.push(setupCopy.github)
@@ -475,6 +474,7 @@ function plan(lab: Setup, available: typeof executable) {
     }
   }
   if (!lab.recovery.id) displayGaps.push(copy.planCreateRecoveryVault(lab.recovery.name))
+  else if (needsKey && gaps.length) displayGaps.push(copy.planCheckRecoveryKey)
   if (!journal.state.binding) {
     gaps.push('Save lab account bindings in ' + vault.name)
     if (vault.id) displayGaps.push(copy.planSaveBindings(vault.name))
@@ -490,7 +490,7 @@ function plan(lab: Setup, available: typeof executable) {
   const effects = [
     ...(groups.size ? ['Create and verify replacement credentials, then retire old managed tokens.'] : [
       'Apply the missing settings above, prompt for any required browser approvals and verify access.' +
-        (needsKey ? ' Lets you pick a local SSH public key.' : ''),
+        (needsKey ? ' 1Password generates and keeps the LAN recovery key.' : ''),
     ]),
     ...(!groups.size || groups.has('drive') ? ['Verify Google Drive accounts and available storage.' +
       (newClients.length ? ' Open Google Personal mode and import each new client from Downloads or a file you choose.' :
@@ -621,6 +621,8 @@ async function validate(lab: Setup, gaps: string[]) {
   })
 }
 
+const isLive = (lab: Setup) => lab.active || !!lab.journal.state.activation
+
 async function reconcile(lab: Setup) {
   const { io, github, domain, previous, sync, vaults, journal, env, stage, tenant, cf, vault, recovery, test, groups, fleet } = lab
   const init = !groups.size
@@ -631,7 +633,7 @@ async function reconcile(lab: Setup) {
   const rotation = init ? undefined : await journal.begin([...groups].sort(), !!stage)
   if (rotation) io.cancelHint = afterWritesHint
   if (init) {
-    const saveOwner = await collectOwner(vault, tenant, env)
+    const saveOwner = await collectOwner(vault, recovery, isLive(lab), tenant, env)
     if (sync && previous !== undefined) await checkCheckout(io, previous)
     io.cancelHint = afterWritesHint
     await io.stage('Saving base settings in 1Password and GitHub...', async () => {

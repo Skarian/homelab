@@ -14,7 +14,6 @@ work=$FULL_WORK cache=$FULL_WORK-cache
 : "${FULL_TERRAFORM:=$(command -v terraform)}"
 export FULL_TERRAFORM
 domain=example.test host=node01 lan=10.99.0
-passphrase=disposable-test-passphrase
 trap 'echo "FAILED line $LINENO: $BASH_COMMAND" >&2' ERR
 
 say() { printf '\n== %s %s\n' "$(date -u +%T)" "$*"; }
@@ -158,7 +157,7 @@ prepare() {
   echo "nameserver $lan.1" > "$work/resolv.conf"
   cp /etc/hosts "$work/hosts.base"; cp /etc/hosts "$work/hosts"
   ssh-keygen -q -t ed25519 -N '' -C runner -f "$work/runner-key"
-  ssh-keygen -q -t ed25519 -N $passphrase -C recovery -f "$work/owner/.ssh/homelab-recovery"
+  ssh-keygen -q -t ed25519 -N '' -C '' -f "$work/recovery-key"
   ssh-keygen -q -t ed25519 -N '' -C '' -f "$work/owner/.ssh/id_ed25519"
   install -m 755 tests/full/provider.mjs "$work/bin/provider"
   for tool in op cf tailscale; do ln -s ../../bin/provider "$work/owner/bin/$tool"; done
@@ -192,7 +191,7 @@ activate() {
   owner "host add $host" 'Check GitHub for this host?' y 'Open this pull request on GitHub?' y
   follow "$(lab merge 1)" skipped
   git -C "$work/config" pull -q
-  owner preflight "${reads[@]}" 'Do you have access on both devices' y 'Recovery key' '\r' 'Enter passphrase' "$passphrase\\r"
+  owner preflight "${reads[@]}" 'Do you have access on both devices' y
   owner activate "${reads[@]}" 'Publish the service and enable deployments once verified?' y
   homelab enrollment status --allow-providers --allow-vaults
 }

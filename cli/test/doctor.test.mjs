@@ -5,6 +5,7 @@ import { doctor } from '../dist/doctor.mjs'
 import { Stop } from '../dist/io.mjs'
 import { opAccessError } from '../dist/sessions.mjs'
 import { credentials, options } from '../dist/setup/wizard.mjs'
+import { readField } from '../dist/vault.mjs'
 import { Providers, domain, secret } from './providers.mjs'
 
 const present = () => ['synthetic']
@@ -311,7 +312,7 @@ test('status, preview, setup and rotation cannot read accounts or vaults before 
     assert.ok(p.reads.includes('cf auth whoami'))
     assert.ok(p.reads.every(cmd => !cmd.startsWith('op ')))
     assert.match(p.output.at(-1), /example\.test vault exists.*managed homelab credentials/)
-    assert.match(p.output.at(-1), /recovery vault.*emergency items unopened/)
+    assert.match(p.output.at(-1), /recovery vault.*only the public half of its LAN recovery key/)
   }
   assert.deepEqual(p.writes, [])
 })
@@ -348,10 +349,11 @@ test('one approved batch may combine both reads in JSON mode but cannot authoriz
   assert.deepEqual(p.writes, [])
 })
 
-test('first setup and reconciliation never list recovery items and still require approval', async t => {
+test('setup opens only its own key in the recovery vault and still requires approval', async t => {
   const p = new Checks(t)
   await p.execute()
-  assert.ok(!p.reads.some(c => c.startsWith('op item ') && c.includes(p.vaults[1].id)))
+  const opened = p.reads.filter(c => c.startsWith('op item get ') && c.includes(p.vaults[1].id))
+  assert.deepEqual(opened, [`op item get ${p.item(1, 'Homelab LAN recovery key').id} --vault ${p.vaults[1].id} --format=json`])
   const before = p.snapshot()
   p.calls = []
   p.decline = 'Apply these'
@@ -366,7 +368,6 @@ test('first setup and reconciliation never list recovery items and still require
 test('one batch previews eight existing items, keeps sectioned credentials and edits them in place', async t => {
   const p = new Checks(t)
   p.partialLab()
-  const recovery = structuredClone(p.item(0, 'recovery'))
   const api = structuredClone(p.item(0, 'cloudflare').fields[0])
   const before = p.snapshot()
   p.json = true
@@ -381,7 +382,7 @@ test('one batch previews eight existing items, keeps sectioned credentials and e
   p.json = false
   await p.execute()
   await p.proof()
-  assert.deepEqual(p.item(0, 'recovery'), recovery)
+  assert.equal(readField(p.item(0, 'recovery'), 'public-key'), readField(p.item(1, 'Homelab LAN recovery key'), 'public key'))
   assert.deepEqual(p.item(0, 'cloudflare').fields[0], api)
   await p.rotate(['cloudflare'])
   await p.proof()

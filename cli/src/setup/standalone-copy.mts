@@ -80,7 +80,7 @@ export const standaloneCopy = {
   movePlan: (from: string, repo: string, steps: string[]) => [
     `The unfinished lab in ${from} was never deployed, so ${repo} can take it over.`,
     '',
-    '  - Keep your vault, Cloudflare tokens and buckets, Google Drive access, recovery key and contact details',
+    '  - Keep your vault, Cloudflare tokens and buckets, Google Drive access and contact details',
     ...steps.map(step => '  - ' + step),
     `  - Leave the files, variables and secrets in ${from} as they are. Setup stops working from there`,
   ].join('\n'),
@@ -156,7 +156,7 @@ export const standaloneCopy = {
       '',
       '  - Check which 1Password vaults you can access',
       `  - If the ${labVault} vault exists, read its managed homelab credentials and test any saved Tailscale credentials`,
-      `  - If ${recovery} exists, verify the vault itself while leaving its emergency items unopened`,
+      `  - If ${recovery} exists, verify the vault itself. Setup opens only the public half of its LAN recovery key`,
     ]
     if (stagingVault) {
       lines.push(`  - If the ${stagingVault} vault exists, read its managed staging credentials`)
@@ -185,7 +185,8 @@ export const standaloneCopy = {
   planCreateBuckets: (buckets: string[]) => `Create private Cloudflare R2 storage (${buckets.join(', ')}) for Terraform state and recovery data`,
   planCreateLabVault: (name: string) => `Create the ${name} 1Password vault for your lab credentials`,
   planUpdateLabVault: (name: string, items: string[]) => `Add missing credentials to the ${name} 1Password vault (${items.join(', ')})`,
-  planCreateRecoveryVault: (name: string) => `Create the ${name} 1Password recovery vault for emergency host logins and recovery keys`,
+  planCreateRecoveryVault: (name: string) => `Create the ${name} 1Password recovery vault for emergency host logins and a LAN recovery key that 1Password generates`,
+  planCheckRecoveryKey: 'Check that 1Password keeps your LAN recovery key, and generate a new one if it doesn’t',
   planProtectEnvironment: (env: string) => `Protect the GitHub ${env} environment so only main can deploy`,
   planTailscaleTrust: (env: string) => `Connect GitHub ${env} to Tailscale so deployments can reach your hosts`,
   planTailscalePolicy: (sso: boolean, staging: boolean) => {

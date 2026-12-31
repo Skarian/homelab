@@ -1,10 +1,8 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { ownerCopy } from './setup-copy.mts'
 import { preflightCopy } from './preflight-copy.mts'
-import { join } from 'node:path'
-import { check, IO, localFile, outsideCheckout, transient, type Data, type Strings } from '../io.mts'
+import { check, IO, transient, type Data, type Strings } from '../io.mts'
 import { Environment, GitHub } from '../github.mts'
-import { Journal, password, Vault } from '../vault.mts'
+import { Journal, op, opId, password, readField, Vault } from '../vault.mts'
 import { staleToken } from './move.mts'
 import type { Tailnet } from './tailnet.mts'
 import { randomInt } from 'node:crypto'
@@ -25,89 +23,31 @@ export async function verifyKey(io: IO, key: string) {
   io.log('LAN recovery fingerprint ' + fingerprint.split(' ')[1])
 }
 
-function publicFiles(io: IO) {
-  const ssh = join(io.home, '.ssh')
-  if (!existsSync(ssh)) return []
-  return readdirSync(ssh, { withFileTypes: true }).flatMap(entry => {
-    if (entry.isFile() && entry.name.endsWith('.pub')) return [entry.name]
-    if (entry.isDirectory() && /^homelab-recovery-[\w-]+$/.test(entry.name) &&
-      existsSync(join(ssh, entry.name, 'id_ed25519.pub'))) return [join(entry.name, 'id_ed25519.pub')]
-    return []
-  }).sort()
-}
+const recoveryTitle = 'Homelab LAN recovery key'
 
-export async function checkPrivateKey(io: IO, path: string, publicKey: string) {
-  const privatePath = localFile(path)
-  outsideCheckout(privatePath)
-  const derived = await io.openSSH(['-y', '-f', privatePath])
-  check(derived.split(/\s+/).slice(0, 2).join(' ') === publicKey.split(/\s+/).slice(0, 2).join(' '),
-    'This private key does not match the LAN recovery key saved in 1Password. Choose its original private key.')
-}
-
-export async function verifyLocalRecovery(io: IO, saved: string) {
-  io.note(preflightCopy.recoveryKey, 'Check LAN recovery')
-  const candidates = publicFiles(io).map(name => join(io.home, '.ssh', name.slice(0, -4)))
-    .filter(path => existsSync(path) && lstatSync(path).isFile())
-  const selected = candidates.length ? await io.choose('Recovery key', [
-    ...candidates.map(path => ({ value: path, label: path })),
-    { value: '__other__', label: 'Enter a different path' },
-  ]) : '__other__'
-  const path = selected === '__other__' ? await io.file('Path to the recovery private key', undefined, true) : selected
-  await checkPrivateKey(io, path, saved)
-  io.success('Your local recovery key matches the public key in 1Password')
-}
-
-async function generateKey(io: IO) {
-  const ssh = join(io.home, '.ssh')
-  outsideCheckout(join(realpathSync(io.home), '.ssh'))
-  mkdirSync(ssh, { mode: 0o700, recursive: true })
-  check(lstatSync(ssh).isDirectory(), 'Choose a regular .ssh directory for the new recovery key.')
-  outsideCheckout(join(realpathSync(ssh), 'id_ed25519'))
-  const path = join(mkdtempSync(join(ssh, 'homelab-recovery-')), 'id_ed25519')
-  io.note(ownerCopy.keyLocation(path), 'LAN recovery key')
-  await io.openSSH(['-t', 'ed25519', '-a', '64', '-f', path, '-C', 'homelab-recovery'])
-  io.cancelHint = 'Your key is saved at ' + path + '. Run setup again and select its .pub file to continue.'
-  // An empty passphrase is possible even in interactive OpenSSH. Keep the
-  // new pair and let its owner protect it in place before enrolling it.
-  while (await io.unlocksWithoutPassphrase(path)) {
-    io.warn('Choose a nonempty passphrase to protect your new recovery key.')
-    await io.openSSH(['-p', '-a', '64', '-f', path])
+// 1Password generates and keeps the private key. Setup only reads the public half.
+export async function recoveryKey(io: IO, vault: string, create = false) {
+  const find = async () => (await op(io, ['item', 'list', '--vault', vault, '--include-archive']))
+    .filter((row: Data) => row.title === recoveryTitle)
+  let rows = await find()
+  if (!rows.length) {
+    if (!create) return ''
+    await op(io, ['item', 'create', '--category=ssh', '--title', recoveryTitle, '--vault', vault, '--ssh-generate-key=ed25519'])
+    rows = await find()
   }
-  return path
-}
-
-async function publicKey(io: IO) {
-  const ssh = join(io.home, '.ssh')
-  const choices = publicFiles(io)
-  const selected = await io.choose(
-    'Choose a public SSH key for emergency LAN root access (keep the private key on your computer)',
-    [
-      ...choices.map(name => ({ value: join(ssh, name), label: name, hint: '~/.ssh/' + name })),
-      { value: '__generate__', label: ownerCopy.generateKey },
-      { value: '__other__', label: 'Enter another .pub file path' },
-    ],
-  )
-  const created = selected === '__generate__' ? await generateKey(io) : undefined
-  const path = created ? created + '.pub' :
-    selected === '__other__' ? await io.file('Path to the recovery public key (.pub)', /.+\.pub$/) : selected
-  const key = readFileSync(localFile(path, 16384), 'utf8').trim()
+  check(rows.length === 1 && (rows[0].state ?? 'ACTIVE') === 'ACTIVE' && opId.test(rows[0].id),
+    `Keep exactly one active “${recoveryTitle}” in the recovery vault, then retry.`)
+  const key = readField(await op(io, ['item', 'get', rows[0].id, '--vault', vault]), 'public key')
   await verifyKey(io, key)
-  const resumed = choices.some(name => /^homelab-recovery-[\w-]+[\\/]id_ed25519\.pub$/.test(name) && join(ssh, name) === path)
-  if (created || resumed) {
-    const privatePath = localFile(created ?? path.slice(0, -4))
-    outsideCheckout(privatePath)
-    if (resumed && await io.unlocksWithoutPassphrase(privatePath)) {
-      await checkPrivateKey(io, privatePath, key)
-      io.note(privatePath, 'This recovery key has no passphrase')
-      await io.confirm('Use OpenSSH to protect this key with a passphrase before continuing?', {
-        active: 'Yes, protect it', inactive: 'No, cancel',
-      })
-      await io.openSSH(['-p', '-a', '64', '-f', privatePath])
-      check(!await io.unlocksWithoutPassphrase(privatePath), 'The key still needs a passphrase. Run setup again to protect it.')
-    }
-    await checkPrivateKey(io, privatePath, key)
-  }
   return key
+}
+
+export async function checkRecovery(io: IO, vault: string, saved: string) {
+  const key = await recoveryKey(io, vault)
+  check(key && key.split(' ').slice(0, 2).join(' ') === saved.split(' ').slice(0, 2).join(' '),
+    'The LAN recovery key in your recovery vault is missing or differs from the one setup saved. ' +
+    'Restore it from 1Password history, or delete recovery/public-key from the lab vault and run homelab init for a new one.')
+  io.success('Your recovery vault holds the LAN recovery key')
 }
 
 export async function agreement(io: IO) {
@@ -119,7 +59,7 @@ export async function agreement(io: IO) {
 
 // Collect the owner's decisions before creating a vault, pinning the domain
 // or changing GitHub. Write only after those destinations have been verified.
-export async function collectOwner(vault: Vault, tenant: Tailnet, env: Environment) {
+export async function collectOwner(vault: Vault, recovery: Vault, live: boolean, tenant: Tailnet, env: Environment) {
   const io = vault.io
   const saved = vault.get('dashboards', 'owner')
   const defaultOwner = saved || (isLogin(tenant.login) ? tenant.login : '')
@@ -146,7 +86,6 @@ export async function collectOwner(vault: Vault, tenant: Tailnet, env: Environme
   }
   const contact = await address('dashboards', 'certificate renewal notices')
   const alerts = await address('monitoring', 'monitoring alerts')
-  const key = vault.get('recovery', 'public-key') || await publicKey(io)
   const url = env.get('ACME_TERMS') ? undefined : await agreement(io)
   if (url) {
     io.note(url, 'Let’s Encrypt subscriber agreement')
@@ -157,7 +96,10 @@ export async function collectOwner(vault: Vault, tenant: Tailnet, env: Environme
   return async () => {
     await vault.put('dashboards', { owner: login, email: contact })
     await vault.put('monitoring', { email: alerts, password: vault.get('monitoring', 'password') || password() })
-    await vault.put('recovery', { 'public-key': key })
+    // Hosts of a live lab trust the saved key. Before that, replace a key
+    // from an earlier setup that kept it on one computer.
+    if (!live || !vault.get('recovery', 'public-key'))
+      await vault.put('recovery', { 'public-key': await recoveryKey(io, recovery.id!, true) })
     if (url) await env.setVariable('ACME_TERMS', url)
   }
 }

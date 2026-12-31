@@ -55,8 +55,6 @@ test('one-off setup, host proposal, preflight and activation consistently target
   assert.ok(result.text.includes('homelab preflight --repo ' + repo))
   const host = await addHost(p, 'first', { repo })
   assert.ok(host.text.includes('homelab preflight --repo ' + repo))
-  writeFileSync(join(p.home, '.ssh/key'), 'fixture')
-  p.openSSH = async () => 'ssh-ed25519 AAAA synthetic'
   withPreflight(p)
   const check = await p.execute('preflight', { repo })
   assert.ok(check.text.includes('homelab activate --repo ' + repo))

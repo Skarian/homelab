@@ -434,7 +434,7 @@ test('dry-run and prepare follow-up commands preserve exact groups, flags and --
   assert.match(readPrompts[0], /GitHub.*repository.*secret names/)
   assert.doesNotMatch(readPrompts[0], /owner\/homelab/)
   assert.match(readPrompts[1], /example\.test vault exists.*managed homelab credentials/)
-  assert.match(readPrompts[1], /recovery vault.*emergency items unopened/)
+  assert.match(readPrompts[1], /recovery vault.*only the public half of its LAN recovery key/)
   assert.match(readPrompts[1], /ask you to unlock/)
   assert.doesNotMatch(initPreview.text, /Pin repository domain|Connect Tailscale trust/)
 
