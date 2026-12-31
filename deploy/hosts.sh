@@ -74,6 +74,17 @@ prepare_access() {
   printf 'Host *\n  ConnectTimeout 20\n  ConnectionAttempts 4\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$dir/known_hosts" >> "$dir/ssh_config"
 }
 
+failed_host() {
+  local reached=0 reason=
+  ssh -n -F "$HOMELAB_SSH_CONFIG" -o BatchMode=yes -o ConnectTimeout=10 -o ConnectionAttempts=2 \
+    -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "$node" hostname -s > /dev/null 2>&1 || reached=$?
+  # Only ssh itself exits 255, when it cannot connect or loses the host.
+  if (( reached == 255 )); then
+    reason=". $node does not answer over the network now. Check its power and connection, then deploy again"
+  fi
+  progress "$node failed at $(cat "$work/stage")$reason"
+}
+
 check_access() {
   local name=$1 address=$2 dir=$3 actual
   actual=$(ssh -n -F "$dir/ssh_config" -o BatchMode=yes "$name" hostname -s)
@@ -112,7 +123,7 @@ deploy_node() (
   fi
   printf '[proxmox]\n%s ansible_host=%s\n' "$node" "$node" > "$work/inventory.ini"
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
-  trap 'if (( $? )); then progress "$node failed at $(cat "$work/stage")"; fi' EXIT
+  trap 'if (( $? )); then failed_host; fi' EXIT
   if [[ -n ${PLATFORM_ROTATION:-} ]]; then
     progress "Checking the emergency login on $node"
     # Only the trusted SSH endpoint sees the hashes. Recheck immediately

@@ -248,8 +248,10 @@ test ! -s verified
 grep -F 'Skipping second after a failed deployment' summary
 grep -F '"hosts":["first"]' events | grep 'first failed at'
 grep -F 'first failed at' stage
+if grep -F 'does not answer' stage; then exit 1; fi
 : > plans
 if lost=first success=true bash deploy/hosts.sh; then exit 1; fi
+grep -F 'first does not answer over the network now' stage
 test "$(wc -l < plans)" = 1
 test ! -s verified
 : > plans
