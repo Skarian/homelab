@@ -79,6 +79,9 @@ class Flow(unittest.TestCase):
         self.assertEqual(worker.call_args.args[3]["result"], "refused")
         self.assertIn("Nothing was created", restore.advice(refused.exception))
         self.assertNotIn("1 vCPU", restore.advice(refused.exception))
+        self.assertIn("could not reach the backup VM", restore.advice(restore.Refused(
+            "pvesm exit 2\nerror fetching datastores - 500 Can't connect to backup.lab.test:443 (Connection timed out)")))
+        self.assertIn("unconfirmed", restore.advice(RuntimeError("Connection timed out")))
         manifest.return_value = '{"second":{"generation":3}}'
         with self.assertRaises(ValueError):
             run(None)
@@ -189,6 +192,16 @@ class Flow(unittest.TestCase):
             self.assertEqual(commands[-1], ("pvesm", "remove", "recover-" + JOB["id"]))
             self.assertFalse(list(Path(tmp).iterdir()))
             self.assertNotIn(ACCESS["token"], repr(commands))
+
+            def unreachable(*args):
+                if args[:2] == ("pvesm", "set"):
+                    raise subprocess.CalledProcessError(2, args, stderr=b"Can't connect to backup.lab.test:443")
+                return command(*args)
+            with patch.object(guest, "command", unreachable), self.assertRaisesRegex(guest.Refused, "Can't connect"):
+                with guest.temporary_store(JOB, {**ACCESS, "key": base64.b64encode(b"key").decode()}):
+                    self.fail("The store was never ready")
+            self.assertEqual(commands[-1], ("pvesm", "remove", "recover-" + JOB["id"]))
+            self.assertFalse(list(Path(tmp).iterdir()))
 
 
 if __name__ == "__main__":

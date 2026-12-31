@@ -109,6 +109,12 @@ test('health uses the current generation and the Worker 15-minute deadline even 
   f.state.enabled = false
   const sample = f.state.reports.first
   assert.equal((await health(f.lab, 'health', false)).exit, 0)
+  f.state.reports.first.appliances = { management: { ready: true }, backup: null }
+  const starting = await health(f.lab, 'health', false)
+  assert.equal(starting.exit, 4)
+  assert.match(starting.text, /first backup VM is not ready\. It may still be starting/)
+  assert.doesNotMatch(starting.text, /management VM is not ready/)
+  delete f.state.reports.first.appliances
   sample.at = Date.now() - 900_000
   const stale = await health(f.lab, 'health', false)
   assert.equal(stale.exit, 4)

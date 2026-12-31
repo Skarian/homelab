@@ -23,6 +23,16 @@ class Refused(ValueError):
     """Checked and stopped before asking Proxmox to create anything."""
 
 
+@contextmanager
+def before_create():
+    try:
+        yield
+    except subprocess.SubprocessError as exc:
+        raise Refused(backup.failure(exc)) from exc
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise Refused(str(exc)) from exc
+
+
 def command(*args):
     return subprocess.check_output(args, stderr=subprocess.PIPE)
 
@@ -57,14 +67,16 @@ def temporary_store(job, access):
         key.write_bytes(base64.b64decode(access["key"], validate=True))
         fingerprint = json.loads(command("proxmox-backup-client", "key", "show", key,
                                          "--output-format", "json"))["fingerprint"]
-        command("pvesm", "add", "pbs", store, "--disable", "1", "--server", server,
-                "--datastore", "rehearsal" if pin else "homelab", "--port", "8007" if pin else "443",
-                "--username", "root@pam!" + source, "--namespace", source, "--encryption-key", key,
-                *(("--fingerprint", pin) if pin else ()))
+        with before_create():
+            command("pvesm", "add", "pbs", store, "--disable", "1", "--server", server,
+                    "--datastore", "rehearsal" if pin else "homelab", "--port", "8007" if pin else "443",
+                    "--username", "root@pam!" + source, "--namespace", source, "--encryption-key", key,
+                    *(("--fingerprint", pin) if pin else ()))
         try:
-            pw.write_text(access["token"] + "\n")
-            command("pvesm", "set", store, "--disable", "0")
-            repo, actual = backup.repository(store, source, fingerprint)
+            with before_create():
+                pw.write_text(access["token"] + "\n")
+                command("pvesm", "set", store, "--disable", "0")
+                repo, actual = backup.repository(store, source, fingerprint)
             yield store, repo, actual
         finally:
             command("pvesm", "remove", store)
@@ -140,7 +152,7 @@ def restore(job, access):
     path = node + "/qemu/" + target
     with temporary_store(job, access) as (store, repo, fingerprint):
         volume = store + ":backup/" + job["snapshot"]
-        try:
+        with before_create():
             found = [s for s in backup.get(node + "/storage/" + store + "/content", "--vmid", str(vmid))
                      if s["volid"] == volume and s.get("format") == "pbs-vm" and s.get("vmid") == vmid]
             require(len(found) == 1 and found[0].get("encrypted") == fingerprint, "Missing point or wrong key")
@@ -149,8 +161,6 @@ def restore(job, access):
                 "--output-format", "json"], env=repo, stderr=subprocess.PIPE))
             config = parse_config(command("pvesm", "extractconfig", volume).decode())
             admit(job, config, entries)
-        except (RuntimeError, ValueError) as exc:
-            raise Refused(str(exc)) from exc
         # Native restore with overrides applied before the VM can autostart.
         # No force, live-restore, source ID or source network is ever used.
         args = []

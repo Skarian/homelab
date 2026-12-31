@@ -122,6 +122,9 @@ def advice(exc):
     if str(exc).startswith("Insufficient capacity"):
         return ("Nothing was created. The destination host does not have enough free CPU, memory or storage for this VM. "
                 "Compare them with homelab host capacity, then make room or choose another host and request the restore again.")
+    if re.search("(?i)can't connect|timed out|connection refused|no route to host", str(exc)):
+        return ("Nothing was created. The destination host could not reach the backup VM. It may still be starting. "
+                "Wait until homelab health shows it is ready, then request the restore again.")
     return "Nothing was created. The destination host refused this backup or VM ID. Fix the reason in the private log, then request the restore again."
 
 

@@ -59,7 +59,7 @@ export function describeIncident(id: string): string {
 
 function statusBadge(status: string) {
   if (status === 'healthy' || status === 'online') return badge(status, 'good')
-  if (status === 'degraded' || status === 'stale' || status === 'waiting') return badge(status, 'warn')
+  if (status === 'degraded' || status === 'stale' || status === 'waiting' || status === 'starting') return badge(status, 'warn')
   if (status === 'unreachable') return badge(status, 'bad')
   return badge(status, 'muted')
 }
@@ -126,6 +126,9 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
       const current = h.state === 'verified' && report?.generation === h.generation && report?.at
       const fresh = !!current && report.at <= Date.now() && Date.now() - report.at < 15 * 60_000
       const incidents = active.filter((id: string) => id.startsWith(h.name + '/'))
+      // An alert opens only after 15 minutes. Do not call a VM healthy before then.
+      const unready = Object.entries(report?.appliances ?? {}).filter(([, sample]) => !(sample as Data | null)?.ready)
+        .map(([role]) => role).filter(role => !incidents.includes(`${h.name}/${role}/offline`))
       let online: boolean | undefined
       if (resources && h.state === 'verified') {
         const matches = resources.filter(r => r.remote === h.name)
@@ -148,8 +151,8 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
       }
       const status = h.state !== 'verified' ? h.state : !monitored ? online === undefined ? 'unmonitored' :
         online ? 'online' : 'unreachable' : !current ? 'waiting' : !fresh ? 'stale' :
-        online === false ? 'unreachable' : incidents.length ? 'degraded' : 'healthy'
-      return { name: h.name, generation: h.generation, status, online, incidents,
+        online === false ? 'unreachable' : incidents.length ? 'degraded' : unready.length ? 'starting' : 'healthy'
+      return { name: h.name, generation: h.generation, status, online, incidents, unready: fresh ? unready : [],
         report: current ? report : null, backup: state.backups[h.name] ?? null }
     }))
     spin.clear()
@@ -157,10 +160,13 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
     const passed = !!rows.length && !active.length && !liveIssue && rows.every(row => good.includes(row.status))
     // Without monitoring there is no evidence either way.
     const healthy = monitored || !passed ? passed : null
+    const starting = rows.flatMap(h => h.unready.map(role =>
+      safe(`${h.name} ${role} VM is not ready. It may still be starting. An alert opens after 15 minutes.`)))
     const issues = [
       ...(!rows.length ? ['No hosts are enrolled.'] : []),
       ...(liveIssue ? [liveIssue] : []),
-      ...rows.filter(h => !good.includes(h.status)).map(h => h.name + ' is ' + h.status +
+      ...starting,
+      ...rows.filter(h => !good.includes(h.status) && h.status !== 'starting').map(h => h.name + ' is ' + h.status +
         (h.report?.at ? '. Last report ' + utc(h.report.at) : '')),
       ...active.map(describeIncident),
     ]
@@ -188,6 +194,7 @@ export async function health(lab: Lab, command: string, live: boolean, name?: st
     ]
     if (!monitored) lines.push(off)
     if (liveIssue) lines.push(liveIssue)
+    if (starting.length) lines.push(section('Not ready', starting.map(line => '  ! ' + line)))
     if (active.length) lines.push(section('Active alerts', active.map((id: string) => '  ! ' + describeIncident(id))))
     const updates = active.filter((id: string) => id.split('/').length === 2 && id.endsWith('/security')).map((id: string) => safe(id.split('/')[0]))
     if (updates.length) lines.push(section('Install security updates', [

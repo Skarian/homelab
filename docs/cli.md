@@ -168,8 +168,8 @@ homelab alerts resume
 
 `status` summarizes the monitoring Worker, jobs, backup reports and
 dashboard URLs. `health` fails if the inventory is empty, enrollment is
-incomplete, a current report is missing or at least 15 minutes old, or
-an incident is open. `--host` limits this to one host's incidents.
+incomplete, a current report is missing or at least 15 minutes old, a
+platform VM is not ready yet, or an incident is open. `--host` limits this to one host's incidents.
 `--live` adds a PDM inventory check and a separate query to each verified
 remote over Tailscale. If that check is unavailable, the monitoring results
 still appear and `health` exits with 4. While `LAB_MONITORING` is off, both
