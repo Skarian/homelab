@@ -357,7 +357,8 @@ and Terraform before retrying. The final backup uses normal PBS retention.
 If a Deploy stops while it creates a VM, for example because the network
 drops, deploy again. The next Deploy deletes the half-made VM and creates
 it again, but only if Proxmox's history proves that it never started.
-Otherwise it stops, keeps the VM and names it in the private log.
+Otherwise it stops, keeps the VM and names it in the private log. It also
+stops if a VM you made by hand already has the name of a new one.
 
 This applies only to direct workload deletes. Replacements, recreating
 the same name or ID during a removal, template and platform deletes, disk
