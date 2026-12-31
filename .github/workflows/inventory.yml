@@ -18,6 +18,7 @@ on:
       - config/validate-hosts.jq
       - images/**
       - tests/template.sh
+      - tests/guest-agent.sh
       - backups/**
       - deploy/**
       - proxmox/api-token.sh
@@ -62,6 +63,7 @@ jobs:
       - run: for script in deploy/*.sh platform/*.sh proxmox/api-token.sh tests/live/*.sh; do bash -n "$script" || exit 1; done
       - run: bash tests/validate-plan.sh
       - run: bash tests/template.sh
+      - run: bash tests/guest-agent.sh
       - run: bash tests/live/guards.sh
       - run: bash tests/preflight.sh
       - run: bash tests/production-config.sh

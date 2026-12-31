@@ -3,6 +3,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$HOMELAB_WORKDIR/platform
+source "$repo/platform/guest-agent.sh"
 mkdir -p "$work"
 node() { ssh -n -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 jq -er 'to_entries[] | select(.key=="management" or .key=="backup") |
@@ -32,11 +33,11 @@ while read -r name id; do
     (( SECONDS < deadline )) || { echo "Guest agent unavailable on $name after 300 seconds" >&2; exit 1; }
     sleep 3
   done
-  node qm guest exec "$id" --timeout 600 -- cloud-init status --wait --long |
+  guest_answer "$name (VM $id)" node qm guest exec "$id" --timeout 600 -- cloud-init status --wait --long |
     jq -e 'if .exitcode == 0 then true else
       error(["cloud-init failed (exit \(.exitcode // "unknown"), signal \(.signal // "none"))",
         ."out-data", ."err-data"] | map(select(. != null)) | join("\n")) end'
-  address=$(node homelab-ip "$name" --with-id)
+  address=$(guest_answer "$name (VM $id)" node homelab-ip "$name" --with-id)
   [[ $address == "$name $id "* ]] || { echo "Wrong VM for $name" >&2; exit 1; }
   echo "$address" >> "$work/guests.tsv"
   echo "$name" >> "$work/hosts.ini"
