@@ -10,7 +10,7 @@ cat "${CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}" "$PVE_CA_FILE" > "$work/c
 export SSL_CERT_FILE=$work/ca-bundle.pem
 
 progress "Bootstrapping Proxmox on $HOMELAB_NODE"
-ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \
+ANSIBLE_SSH_ARGS="-o ConnectTimeout=60 -F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \
   "$repo/proxmox/playbooks/bootstrap-proxmox.yml"
 
 progress "Issuing a temporary API token on $HOMELAB_NODE"
@@ -30,7 +30,7 @@ if [[ $templates != '[]' ]]; then
   progress "Checking capacity before preparing guest templates on $HOMELAB_NODE"
   python3 "$repo/deploy/capacity.py" "$work/plan.json" --prepare
   progress "Preparing guest templates on $HOMELAB_NODE"
-  ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \
+  ANSIBLE_SSH_ARGS="-o ConnectTimeout=60 -F $HOMELAB_SSH_CONFIG" ansible-playbook -i "$HOMELAB_INVENTORY" \
     "$repo/images/prepare.yml" -e "{\"template_ids\":$templates}"
 fi
 progress "Checking current capacity for the saved plan on $HOMELAB_NODE"

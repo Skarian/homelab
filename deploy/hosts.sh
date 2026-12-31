@@ -106,7 +106,7 @@ configure_reports() {
            domain:(if env.LAB_DASHBOARDS=="true" then $domain else null end),
            sso:(env.LAB_SSO=="true"), bridge:(env.LAB_VM_BACKUP=="true")}' > "$work/report.json"
     fi
-    ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" \
+    ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-o ConnectTimeout=60 -F $HOMELAB_SSH_CONFIG" \
       ansible-playbook -i "$HOMELAB_INVENTORY" "$repo/proxmox/health/configure.yml"
   fi
 }

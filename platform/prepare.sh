@@ -45,4 +45,4 @@ done < "$work/ids"
 [[ -s $work/guests.tsv ]] || exit 0
 HOMELAB_WORKDIR=$work bash "$repo/platform/ssh.sh"
 [[ -z ${CREDENTIAL_ROTATION:-} ]] || exit 0
-ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" ansible-playbook -i "$work/hosts.ini" "$repo/platform/base.yml"
+ANSIBLE_SSH_ARGS="-o ConnectTimeout=60 -F $work/guest-ssh-config" ansible-playbook -i "$work/hosts.ini" "$repo/platform/base.yml"

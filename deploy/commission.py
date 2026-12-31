@@ -204,7 +204,7 @@ def backups(work, machine, hosts, domain, vault, *, fingerprint=None):
         config_file = directory / f"vm-backup-{name}.json"
         env = {key: os.environ[key] for key in ("PATH", "HOME", "SSH_AUTH_SOCK") if key in os.environ}
         env.update(ANSIBLE_CONFIG=str(SCRIPTS.parent / "proxmox/ansible.cfg"),
-                   ANSIBLE_SSH_ARGS="-F " + str(directory / "ssh_config"), HOMELAB_WORKDIR=str(directory))
+                   ANSIBLE_SSH_ARGS="-o ConnectTimeout=60 -F " + str(directory / "ssh_config"), HOMELAB_WORKDIR=str(directory))
         with config_file.open("x") as output:
             json.dump(config, output)
         try:
