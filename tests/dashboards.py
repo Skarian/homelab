@@ -215,6 +215,20 @@ class PrivateAccess(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     certificates.account(api, "https://acme.lab.test", "test@lab.test", "terms")
 
+    @patch("certificates.time.sleep")
+    def test_a_failed_acme_order_is_retried_but_not_forever(self, _sleep):
+        failed = {"status": "stopped", "exitstatus": "wrong length for y"}
+        api = Mock(side_effect=["UPID:a", failed, "UPID:b", {"status": "stopped", "exitstatus": "OK"}])
+        certificates.order(api, "config/acme/account", "POST", {})
+        self.assertEqual(api.call_count, 4)
+        api = Mock(side_effect=["UPID:a", failed] * 3)
+        with self.assertRaisesRegex(ValueError, "wrong length"):
+            certificates.order(api, "config/acme/account", "POST", {})
+        with patch("certificates.time.monotonic", side_effect=[0, 1, 2, 61]):
+            api = Mock(side_effect=["UPID:a", failed])
+            with self.assertRaises(ValueError):
+                certificates.order(api, "config/acme/account", "POST", {})
+
     def test_dns_rejects_other_names_and_addresses_before_connecting(self):
         for name, address in [("work.lab.test", "100.100.0.1"), ("home.lab.test", "100.63.255.255"),
                               ("backup.lab.test", "100.128.1.1"), ("home.lab.test", "100.70.256.0")]:

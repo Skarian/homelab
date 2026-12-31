@@ -103,9 +103,22 @@ def summary(stores, pools, disks, packages):
 JOB_STATES = ("ok", "pending", "failed", "overdue", "unknown")
 
 
-def weekly_job(path):
+def configured(path, section):
+    try:
+        return section in path.read_text().splitlines()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        problem("Read PBS job configuration", exc)
+        return True
+
+
+def weekly_job(path, config, section):
     # PBS 4.2 records one state per scheduled job. Task history also contains
     # unrelated manual checks and can rotate away before the next weekly run.
+    # A new backup VM reports before Deploy has created its datastore and jobs.
+    if not path.exists() and not configured(config, section):
+        return "pending"
     try:
         with path.open() as stream:
             record = json.load(stream)
@@ -151,8 +164,11 @@ def dashboard_health(role, domain, extra):
     result = dict(ready=False, updates=packages, security=security, expires=None)
     if role == "backup":
         state = Path("/var/lib/proxmox-backup/jobstates")
-        result["verify"] = weekly_job(state / "verificationjob-homelab.json") if extra else "disabled"
-        result["gc"] = weekly_job(state / "garbage_collection-homelab.json") if extra else "disabled"
+        config = Path("/etc/proxmox-backup")
+        result["verify"] = weekly_job(state / "verificationjob-homelab.json", config / "verification.cfg",
+                                      "verification: homelab") if extra else "disabled"
+        result["gc"] = weekly_job(state / "garbage_collection-homelab.json", config / "datastore.cfg",
+                                  "datastore: homelab") if extra else "disabled"
     if domain:
         # A stopped service cannot tell us whether its certificate is valid.
         try:

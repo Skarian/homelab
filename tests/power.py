@@ -37,7 +37,7 @@ class Power(unittest.TestCase):
         reserve.assert_called_once()
         self.assertEqual(sleep.call_count, 4)
         self.assertEqual([c.args for c in api.call_args_list if len(c.args) == 2],
-                         [("nodes/first/qemu/202/status/reboot", {})])
+                         [("nodes/first/qemu/202/status/reboot", {"timeout": 300})])
         self.assertIn("UPID%3Afirst%3Aexample", api.call_args_list[4].args[0])
 
     @patch("power.time.sleep")
@@ -58,7 +58,8 @@ class Power(unittest.TestCase):
             request = ["first", "2", "202", action]
             api = Mock(side_effect=[before, [], [], TASK, OK, after])
             power.execute(api, request, confirm(request, "202:delphi:" + before["status"]), Mock())
-            self.assertEqual(api.call_args_list[3].args, ("nodes/first/qemu/202/status/" + action, {}))
+            self.assertEqual(api.call_args_list[3].args, ("nodes/first/qemu/202/status/" + action,
+                                                                {} if action == "start" else {"timeout": 300}))
         for action, target in (("stop", "202"), ("start", "host"), ("delete", "202"), ("shutdown", "../")):
             with self.assertRaises(RuntimeError):
                 power.validate("first", "2", target, action)
@@ -175,7 +176,7 @@ class Power(unittest.TestCase):
         self.assertEqual(worker.request.call_args.args, ("POST", "/power/first"))
         self.assertEqual(json.loads(worker.request.call_args.kwargs["body"]),
                          {"generation": 2, "issued": int(stamp.partition("-")[0])})
-        self.assertEqual(api.call_args_list[3].args, ("nodes/first/qemu/202/status/shutdown", {}))
+        self.assertEqual(api.call_args_list[3].args, ("nodes/first/qemu/202/status/shutdown", {"timeout": 300}))
 
 
 if __name__ == "__main__":

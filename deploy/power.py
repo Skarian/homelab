@@ -21,6 +21,8 @@ from diagnostics import http_error, protect, report
 
 # A booting guest ignores ACPI requests and has no agent yet.
 BOOT_SECONDS = 90
+# Proxmox gives up after 60 seconds by default, too soon for a slow or busy guest.
+STOP_SECONDS = 300
 
 
 class PowerSent(RuntimeError):
@@ -93,7 +95,7 @@ def execute(api, request, confirmed, reserve):
             api(prefix + "/status", {"command": action})
             print("Host accepted the request. Verify disappearance or fresh uptime through independent monitoring.")
         else:
-            task = api(path + "/" + action, {})
+            task = api(path + "/" + action, {} if action == "start" else {"timeout": STOP_SECONDS})
             wait_for_vm(api, node, target, action, before, task)
     except Exception as exc:
         detail = str(exc) if isinstance(exc, RuntimeError) else "No reliable result."

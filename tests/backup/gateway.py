@@ -135,6 +135,15 @@ token = {"access_token":"old","refresh_token":"constant"}
             run.return_value = '[{"fingerprint":"vault-key"}]'
             endpoint.side_effect = [[{"storage": "homelab-pbs"}], spec, spec, {"active": True}]
             self.assertEqual(attach.attach(request, Path(directory), busy=True)["namespace"], "pve1")
+            # The running backup has no size or key yet. A finished one still needs ours.
+            run.return_value = '[{"fingerprint":"vault-key","size":9},{"size":null}]'
+            endpoint.side_effect = [[{"storage": "homelab-pbs"}], spec, spec, {"active": True}]
+            self.assertEqual(attach.attach(request, Path(directory), busy=True)["namespace"], "pve1")
+            run.return_value = '[{"fingerprint":"other","size":9}]'
+            endpoint.side_effect = [[{"storage": "homelab-pbs"}], spec]
+            with self.assertRaisesRegex(ValueError, "recovery key"):
+                attach.attach(request, Path(directory), busy=True)
+            run.return_value = '[{"fingerprint":"vault-key"}]'
             endpoint.side_effect = [[{"storage": "homelab-pbs"}], spec]
             with self.assertRaisesRegex(ValueError, "during backup"):
                 attach.attach({**request, "token": "new"}, Path(directory), busy=True)
