@@ -22,7 +22,11 @@ if [[ -z $signatures ]]; then
     awk '{print $5, $7, $12, $14}' "/sys/class/block/${device##*/}/stat"
   }
   before=$(counters)
+  # The default read-ahead makes this full read about six times slower in a VM.
+  readahead=$(blockdev --getra "$device")
+  blockdev --setra 8192 "$device"
   cmp -n 68719476736 "$device" /dev/zero
+  blockdev --setra "$readahead" "$device"
   [[ $(readlink -f "$disk") == "$device" && $(counters) == "$before" ]]
   mkfs.ext4 -q -L homelab-cache "$device"
   echo "Initialized the blank PBS cache"
