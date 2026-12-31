@@ -26,9 +26,9 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def request(plan, node):
+def request(plan):
     """List the tainted VMs, and the names of new VMs that may already exist."""
-    known, tainted = [], []
+    node, known, tainted = plan["variables"]["node_name"]["value"], [], []
 
     def visit(module):
         for resource in module.get("resources", []):
@@ -100,12 +100,12 @@ def on_host(wanted):
 
 
 def main(path, marker):
-    wanted = request(json.loads(Path(path).read_text(encoding="utf-8")), os.environ["HOMELAB_NODE"])
+    wanted = request(json.loads(Path(path).read_text(encoding="utf-8")))
     if not wanted["tainted"] and not wanted["new"]:
         return
     program = Path(__file__).read_text(encoding="utf-8").replace("from diagnostics import remote, report\n", "")
     result = subprocess.run(["ssh", "-F", os.environ["HOMELAB_SSH_CONFIG"], "-oBatchMode=yes", "-oServerAliveInterval=30",
-                             wanted["node"], "python3 -IB -c " + shlex.quote(remote(program)) + " --host"],
+                             os.environ["HOMELAB_NODE"], "python3 -IB -c " + shlex.quote(remote(program)) + " --host"],
                             input=json.dumps(wanted).encode(), capture_output=True, check=True)
     cleared = json.loads(result.stdout)
     for vmid in cleared:

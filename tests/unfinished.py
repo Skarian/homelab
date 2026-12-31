@@ -14,6 +14,7 @@ import unfinished
 TAINTED = {"node": "first", "known": [101], "tainted": [{"vmid": 101, "name": "web"}], "new": []}
 UNKNOWN = {"node": "first", "known": [], "tainted": [], "new": ["web"]}
 UPID = "UPID:first:00002B88:00008715:6B365975:qmclone:9001:terraform@pve!run-1798723953-30459:"
+NODE = {"variables": {"node_name": {"value": "first"}}}
 LOG = [{"n": 1, "t": "create full clone of drive scsi0 (local-lvm:base-9001-disk-0)"},
        {"n": 2, "t": '  Logical volume "vm-101-disk-0" created.'}]
 
@@ -78,21 +79,21 @@ class Unfinished(unittest.TestCase):
         other = {**vm, "values": {**vm["values"], "vm_id": 102}}
         change = lambda name, *actions, kind=unfinished.VM: {
             "type": kind, "mode": "managed", "change": {"actions": list(actions), "after": {"name": name}}}
-        plan = {"prior_state": {"values": {"root_module": {"resources": [other], "child_modules": [
+        plan = {**NODE, "prior_state": {"values": {"root_module": {"resources": [other], "child_modules": [
                     {"resources": [{**vm, "tainted": True}]}]}}},
                 "resource_changes": [change("web", "delete", "create"), change("new", "create"),
                                      change("same", "no-op"), change("pool", "create", kind="other")]}
-        self.assertEqual(unfinished.request(plan, "first"), {**TAINTED, "known": [102, 101], "new": ["new"]})
-        self.assertEqual(unfinished.request({}, "first"), {"node": "first", "known": [], "tainted": [], "new": []})
+        self.assertEqual(unfinished.request(plan), {**TAINTED, "known": [102, 101], "new": ["new"]})
+        self.assertEqual(unfinished.request(NODE), {"node": "first", "known": [], "tainted": [], "new": []})
 
     def test_plan_again_only_after_a_delete(self):
         with TemporaryDirectory() as directory, patch("unfinished.subprocess.run") as run, \
-                patch.dict(os.environ, HOMELAB_NODE="first", HOMELAB_SSH_CONFIG="config"):
+                patch.dict(os.environ, HOMELAB_NODE="address", HOMELAB_SSH_CONFIG="config"):
             plan, marker = Path(directory, "plan.json"), Path(directory, "cleared")
-            plan.write_text("{}")
+            plan.write_text(json.dumps(NODE))
             unfinished.main(plan, marker)
             run.assert_not_called()
-            plan.write_text(json.dumps({"resource_changes": [{"type": unfinished.VM, "mode": "managed", "change": {
+            plan.write_text(json.dumps({**NODE, "resource_changes": [{"type": unfinished.VM, "mode": "managed", "change": {
                 "actions": ["create"], "after": {"name": "web"}}}]}))
             run.return_value = Mock(stdout=b"[]")
             unfinished.main(plan, marker)
@@ -101,6 +102,8 @@ class Unfinished(unittest.TestCase):
             unfinished.main(plan, marker)
             self.assertTrue(marker.exists())
             self.assertEqual(json.loads(run.call_args.kwargs["input"]), UNKNOWN)
+            # The SSH name of a host can differ from its Proxmox name.
+            self.assertEqual(run.call_args.args[0][-2], "address")
 
     def test_the_program_sent_to_the_host_needs_no_local_modules(self):
         source = Path(unfinished.__file__).read_text(encoding="utf-8")
