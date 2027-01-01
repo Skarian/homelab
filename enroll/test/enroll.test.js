@@ -398,6 +398,24 @@ test('a replacement retires old NICs and credentials across ledger recovery', as
   expect((await claim(b)).status).toBe(200)
 })
 
+// tests/live/replacement.sh expects these exact answers from the real Worker.
+test('the console refusals at each step of a replacement match the live trial', async () => {
+  const refused = async () => {
+    const reply = await ready()
+    return [reply.status, await reply.text()]
+  }
+  await claim(a)
+  const ledger = await (await deploy('GET', '/export')).json()
+  await deploy('POST', '/import', {})
+  await deploy('POST', '/import', ledger)
+  await deploy('POST', '/open')
+  expect(await refused()).toEqual([409, 'generation used'])
+  await declare({ 'enroll-test': { generation: 2, replace_generation: 1 } })
+  expect(await refused()).toEqual([409, 'no eligible install'])
+  expect((await claim(b)).status).toBe(200)
+  expect(await refused()).toEqual([409, 'no eligible install'])
+})
+
 test('a replacement requires the recorded generation and exactly one increment', async () => {
   await declare({ 'enroll-test': { generation: 2, replace_generation: 1 } })
   expect((await refusal(a)).status).toBe(403)
