@@ -5,28 +5,39 @@ operations and what the disposable tests cover.
 
 ## One-time setup
 
-Start with `homelab doctor` in a trusted checkout. For account checks alone,
-use `homelab doctor --providers`. Run [`homelab init`](credentials.md) to
-review access and create or reuse credentials. Use `homelab credentials
-rotate --dry-run` to preview a rotation.
-The table below describes the settings it manages. Keep the first-host
-verification and activation steps separate.
+Start with `homelab doctor` from any folder. No local Git clone is required.
+For account checks alone, use `homelab doctor --providers`. Run
+[`homelab init`](credentials.md) to create a new public `github.com` personal
+config repository (default `homelab-config`, containing neutral
+`config/domain`, trial-only `config/tunnels.json`, `terraform/placement.tf`,
+empty `{}` `hosts.json`, `README.md` and 13 thin caller workflows pinned to
+one exact upstream Git SHA in `Skarian/homelab`) or link an existing owned
+repository, optionally save `{repo, id}` in
+`~/.config/homelab/repository.json`, and create or reuse credentials. You add
+your own VM Terraform files later. On a second computer, run
+`homelab connect [OWNER/REPO]` (uses GitHub only) to verify and optionally
+save the repository. Use `homelab credentials rotate --dry-run` to preview a
+rotation. The table below describes the settings setup manages. Keep the
+first-time `homelab preflight` and `homelab activate` steps separate.
 
-The `production` environment allows only `main`. Its one secret,
-`OP_SERVICE_ACCOUNT_TOKEN`, needs read access to the lab vault. The
+The `production` environment allows only `main` and stays on your own
+repository. Its one secret, `OP_SERVICE_ACCOUNT_TOKEN`, needs read access to
+the lab vault. The
 [disposable timer rehearsal](https://github.com/Skarian/homelab/actions/runs/51859567818)
 restored an encrypted VM from Google Drive after replacing its host and PBS
 cache. This was a small test on virtual hardware. The physical lab also
 needs a separate recovery vault as described below.
 
-On a fresh fork the wizard asks you to choose your Cloudflare domain.
-It sets the GitHub repository variable `LAB_DOMAIN` and synchronizes the
-local [`config/domain`](../config/domain). For scoped clients, see
-[agent access](cli.md#agent-access). Production jobs use `OP_VAULT`,
-defaulting to the lab domain.
-Run `homelab init` in a new clone before using local commands. Keep the listed
-non-secret service settings in the GitHub environment and use repository
-variables for switches evaluated before a job enters that environment.
+On a new config repository the wizard asks you to choose your Cloudflare
+domain and sets the authoritative GitHub repository variable `LAB_DOMAIN`.
+New repositories leave [`config/domain`](../config/domain) neutral, while
+legacy local checkouts using `config/domain` remain supported. For scoped
+clients, see [agent access](cli.md#agent-access). Production jobs use
+`OP_VAULT`, defaulting to the lab domain. Pass `--repo owner/name` or set
+`HOMELAB_REPO` to override the remembered repository for one command. Keep the
+listed non-secret service settings in the GitHub environment and use
+repository variables for switches evaluated before a job enters that
+environment.
 
 | Service | Vault item and fields | Provider setup and GitHub variables |
 | --- | --- | --- |
@@ -36,7 +47,7 @@ variables for switches evaluated before a job enters that environment.
 | Tailscale | `tailscale/client-id`, `tailscale/client-secret` | OAuth client with device read and key creation for both host tags. Federate `tag:ci` only for this repo's trusted workflow on main. Set `TAILSCALE_FEDERATED_CLIENT_ID`, `TAILSCALE_FEDERATED_AUDIENCE`. |
 | Rehearsal Drive | `backup/rclone-config` | Use a `gdrive` remote for disposable trials only. Keep the production backup grant separate. |
 | VM backup server | `vm-backup/rclone-config` | Configure the dedicated project and scoped token described in [Encrypted VM backups](../platform/README.md#encrypted-vm-backups). |
-| Physical lab only | `github/actions-token`, `recovery/public-key`, `installer/otp`, `deploy-token/password` | Repo-scoped Actions write token, public LAN recovery key, installer one-time password and random deployment password. Keep the private key outside automation. |
+| Physical lab only | `github/actions-token`, `recovery/public-key`, `installer/otp`, `deploy-token/password` | Repo-scoped Actions write token, public LAN recovery key, installer one-time password and random deployment password. The private key stays in the recovery vault. |
 
 The [workflow](../.github/workflows/deploy.yml) resolves these references and
 publishes Worker secrets through Wrangler. GitHub's vault token stays in the
@@ -191,8 +202,8 @@ see [Interactive backup rehearsal](staging.md).
 
 ## Enrollment controls
 
-Deploy the current Worker first. In the trusted checkout on either
-operator machine, run the following before opening the gate.
+Deploy the current Worker first. From any folder on a linked operator computer
+(or with `--repo owner/name`), run the following before opening the gate.
 
 ```sh
 homelab enrollment status
@@ -214,9 +225,10 @@ erase already authorized. Disabling Deploy alone leaves the Worker online.
 
 ## USB image
 
-Use the same generic ISO on Windows or macOS, including Apple Silicon.
-The installer boots an x86-64 Proxmox **target**. The operator computer
-only downloads the image and writes a USB drive.
+The installer-only build stays isolated with no lab configuration inside. Use
+the same generic ISO on Windows or macOS, including Apple Silicon. The
+installer boots an x86-64 Proxmox **target**. The operator computer only
+downloads the image and writes a USB drive.
 
 ```sh
 homelab usb download
@@ -258,10 +270,17 @@ rotation verify Worker publication. Keep old password-bearing images private.
 
 Automatic discovery and smallest-disk selection passed the
 [real-image GitHub trial](https://github.com/Skarian/homelab/actions/runs/48691494754)
-on `664bada`, including Secure Boot. Live accounts have been tested with virtual hardware only.
-Tests use `enroll-test`; real machine names are chosen in Git.
+on `664bada`, including Secure Boot. Live accounts have been tested with virtual
+hardware only. Tests use `enroll-test`, while real machine names are declared
+in Git.
 
-Declare one new host in [`hosts.json`](../hosts.json) and merge the change.
+Run `homelab host add node01` to open a public pull request adding one new
+host to [`hosts.json`](../hosts.json) against `main`, then review and merge
+it on GitHub. This works for both your first host and day-two additions after
+activation. Once merged to `main` on an active lab, wait for Deploy to finish,
+check `homelab enrollment status`, open enrollment with
+`homelab enrollment open` when ready and follow health with `homelab status`
+and `homelab health --live`.
 
 ```json
 { "node01": { "generation": 1, "alias": "studio" } }
@@ -334,6 +353,12 @@ A stopped VM may stay stopped after a failure. Check its status before
 retrying. A `prepared` history entry confirms the backup only. `deleted`
 means the apply succeeded. On interruption or `unconfirmed` inspect Proxmox
 and Terraform before retrying. The final backup uses normal PBS retention.
+
+If a Deploy stops while it creates a VM, for example because the network
+drops, deploy again. The next Deploy deletes the half-made VM and creates
+it again, but only if Proxmox's history proves that it never started.
+Otherwise it stops, keeps the VM and names it in the private log. It also
+stops if a VM you made by hand already has the name of a new one.
 
 This applies only to direct workload deletes. Replacements, recreating
 the same name or ID during a removal, template and platform deletes, disk
@@ -476,6 +501,25 @@ the Worker starts the deploy workflow. That workflow verifies the host, adds
 credential. Then `ssh root@<name>` works over Tailscale SSH. Over the LAN, the recovery
 key logs in as root.
 
+### LAN recovery key
+
+`homelab init` has 1Password generate `Homelab LAN recovery key` in the
+recovery vault. Every host accepts it for root SSH on your home network, which
+still works when Tailscale is down. There is no passphrase. 1Password protects
+the key. The deployment service account can read this vault, and already has
+root access to the hosts.
+
+To use it, turn on the [1Password SSH agent](https://developer.1password.com/docs/ssh/agent/)
+for that vault and run `ssh root@HOST_LAN_IP`. Without the agent, save the key
+for one session and delete it afterwards:
+
+```sh
+umask 077
+op read --out-file recovery.key 'op://DOMAIN-recovery/Homelab LAN recovery key/private key?ssh-format=openssh'
+ssh -i recovery.key root@HOST_LAN_IP
+rm recovery.key
+```
+
 ### Emergency login
 
 Before physical enrollment, `homelab init` prepares a separate recovery vault. The one
@@ -564,7 +608,8 @@ Check the plan for a restart when changing virtual or physical hardware.
 Read the target node's native `hardware/usb` or `hardware/pci` inventory,
 network interfaces, cluster mappings and existing guest configurations first.
 Include stopped VMs. Check the current driver and IOMMU group for PCI devices
-on the node. USB discovery can require additional rights. Keep serial numbers
+on the node. Only root can list USB devices. `homelab host devices` prints the
+command. Keep serial numbers
 and private inventory out of Git. Use the native Terraform resource, for example
 
 ```hcl
@@ -656,6 +701,20 @@ Existing ext4 drives labeled `homelab-data` remain separate. Bootstrap remounts 
 by UUID after reinstall. Rebuild the USB before using this feature. Older images
 can erase a smaller data disk. Reinstalling still erases everything on the
 confirmed OS disk, including any guests on its local storage.
+
+## Host security updates
+
+Nothing installs Proxmox updates for you. A new machine usually has some pending,
+so `homelab health` reports `security updates pending` until you install them.
+It prints the command, for example
+
+```sh
+ssh root@first.example.com 'apt-get update && apt-get dist-upgrade'
+homelab host reboot first
+```
+
+The reboot loads a new kernel and needs the `power` feature. Without it, reboot
+from the Proxmox page or over SSH. VMs that start on boot come back by themselves.
 
 ## Watching progress
 

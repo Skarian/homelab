@@ -1,12 +1,30 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { check, decode, hex, IO, isId, repoPattern, Stop, type Data, type Strings } from './io.mts'
+import { check, decode, hex, IO, isId, repoPattern, retried, Stop, type Data, type Strings } from './io.mts'
 import { githubApi, githubVersion, signIns } from './sessions.mts'
 import { Journal, op, stable, Vault } from './vault.mts'
 import { ownerCopy } from './setup/setup-copy.mts'
+import { standaloneCopy as copy } from './setup/standalone-copy.mts'
+import type { Target } from './repository.mts'
 
 const tokensPage = 'https://my.1password.com/developer-tools/infrastructure-secrets'
 export class Failed extends Stop {}
 export type ExpectedRun = { label: string, revision: string, jobs: string[], completedOnly?: boolean }
+
+// A renamed or transferred repository can share its name with a former lab.
+// Check GitHub's actual subject format before issuing Tailscale credentials.
+export function subjectPrefix(repo: string, ownerId: number | undefined, id: number | undefined, policy: Data) {
+  const [owner, name] = repo.split('/')
+  const legacy = 'repo:' + repo
+  const immutable = 'repo:' + owner + '@' + ownerId + '/' + name + '@' + id
+  const prefix = policy.sub_claim_prefix ?? (policy.use_immutable_subject === true ? immutable :
+    policy.use_immutable_subject === false ? legacy : undefined)
+  check((policy.use_default === true ||
+    (policy.use_default === false && stable(policy.include_claim_keys ?? []) === stable(['repo', 'context']))) &&
+    ((prefix === legacy && policy.use_immutable_subject !== true) ||
+     (prefix === immutable && policy.use_immutable_subject !== false && isId(ownerId) && isId(id))),
+  'Check the GitHub Actions OIDC subject for ' + repo + '. Homelab needs the repository and deployment environment.')
+  return prefix
+}
 
 // Use the owner's authenticated gh session. Never copy its token to a provider.
 export class GitHub {
@@ -16,18 +34,38 @@ export class GitHub {
   variables: Strings = {}
   environments: string[] = []
 
-  constructor(io: IO, repo: string) {
+  id?: number
+  private ownerId?: number
+  subject = ''
+  private confirmed = false
+
+  constructor(io: IO, target: string | Target) {
+    const { repo, id } = typeof target === 'string' ? { repo: target, id: undefined } : target
     check(repoPattern.test(repo), 'Use owner/repository for the GitHub repository.')
     this.io = io
     this.repo = repo
+    this.id = id
   }
 
   async api(path: string, method = 'GET', data?: unknown): Promise<Data> {
+    // A remembered name can be transferred or recycled. Verify it even on
+    // read paths (logs, enrollment, status) that don't call owner().
+    if (this.id && !this.confirmed && path && !path.startsWith('/')) await this.api('')
     const route = path.startsWith('/') ? path : 'repos/' + this.repo + (path ? '/' + path : '')
     const args = [...githubApi, '--method', method, route]
     if (data !== undefined) args.push('--input', '-')
     const raw = await this.io.run('gh', args, { data, reason: 'GitHub refused the request. Check gh auth status and repository permissions.' })
-    return raw ? decode(raw, 'Could not read the GitHub response.') : {}
+    const result = raw ? decode(raw, 'Could not read the GitHub response.') : {}
+    if (!path && method === 'GET') {
+      check(typeof result?.full_name === 'string' && result.full_name.toLowerCase() === this.repo.toLowerCase() &&
+        (!this.id || result.id === this.id),
+      copy.savedRepoMismatchError(this.repo + (this.id ? ' (#' + this.id + ')' : ''),
+        (result?.full_name ?? 'unknown') + (isId(result?.id) ? ' (#' + result.id + ')' : '')))
+      this.confirmed = true
+      this.repo = result.full_name
+      if (isId(result.id)) this.id = result.id
+    }
+    return result
   }
 
   async list(path: string, key: string) {
@@ -45,19 +83,37 @@ export class GitHub {
     }
   }
 
-  async owner() {
-    this.login = (await signIns.gh(this.io)).login
+  async ownership(login?: string) {
+    this.login = login ?? (await signIns.gh(this.io)).login
     const info = await this.api('')
-    check(info.full_name.toLowerCase() === this.repo.toLowerCase() && info.default_branch === 'main' &&
-      info.permissions?.admin && info.owner?.login === this.login && this.login === info.full_name.split('/')[0],
-      'Use your personal GitHub fork with main as its default branch, cloned as origin, and sign in with gh as the owner.')
-    this.repo = info.full_name
+    check(info.owner?.login === this.login && this.login === this.repo.split('/')[0], copy.wrongOwnerError(this.repo, this.login))
+    this.ownerId = info.owner.id
+    check(info.permissions?.admin === true, copy.missingAdminError(this.repo, this.login))
+    check(info.default_branch === 'main', copy.wrongDefaultBranchError(this.repo, info.default_branch))
+    return info
+  }
+
+  async checkSubject() {
+    const policy = await this.api('actions/oidc/customization/sub')
+    this.subject = subjectPrefix(this.repo, this.ownerId, this.id, policy)
+  }
+
+  async owner(login?: string) {
+    await this.ownership(login)
     this.variables = Object.fromEntries((await this.list('actions/variables', 'variables')).map(v => [v.name, v.value]))
     return this
   }
 
-  async inspect() {
-    await this.owner()
+  async file(path: string, revision: string) {
+    check(revision === 'main' || /^[a-f0-9]{40}$/.test(revision), 'Invalid GitHub revision.')
+    const file = await this.api('contents/' + path + '?ref=' + revision)
+    check(file?.encoding === 'base64' && file.type === 'file' && !file.target && !file.submodule_git_url &&
+      typeof file.content === 'string', 'GitHub did not return ' + path + ' from the selected commit.')
+    return Buffer.from(file.content, 'base64').toString('utf8')
+  }
+
+  async inspect(login?: string) {
+    await this.owner(login)
     this.environments = (await this.list('environments', 'environments')).map(e => e.name)
     const forbidden = ['OP_SERVICE_ACCOUNT_TOKEN', 'STAGING_VAULT_TOKEN', 'STAGING_DENIED_FILE']
     check(!(await this.list('actions/secrets', 'secrets')).some(s => forbidden.includes(s.name)),
@@ -95,13 +151,21 @@ export class GitHub {
   }
 
   async dispatch(workflow: string, inputs: Data): Promise<number> {
+    const send = (extra: Data) => this.api(`actions/workflows/${workflow}.yml/dispatches`, 'POST', { ref: 'main', inputs: { ...inputs, ...extra } })
     let result
-    try { result = await this.api(`actions/workflows/${workflow}.yml/dispatches`, 'POST', { ref: 'main', inputs }) }
-    catch (error) {
+    try {
+      result = await send({ command: this.io.diagnostics.id }).catch(error => {
+        // A lab pinned to older workflows has no command input. GitHub checks
+        // inputs before it creates a run, so this refusal is safe to repeat.
+        if (error instanceof Stop && /unexpected inputs[^\n]*command/i.test(error.message)) return send({})
+        throw error
+      })
+    } catch (error) {
       const detail = this.io.diagnostics.capture('Dispatch ' + workflow, error)
       throw new Stop('Dispatch unconfirmed. Check GitHub Actions before retrying ' + workflow + '.yml.\n' + detail, 'unconfirmed')
     }
     check(isId(result.workflow_run_id), 'Check GitHub Actions before retrying. The run ID was not returned.')
+    this.io.diagnostics.event('dispatched', { workflow, run: result.workflow_run_id, runUrl: this.url(result.workflow_run_id) })
     return result.workflow_run_id
   }
 
@@ -113,8 +177,32 @@ export class GitHub {
   async findDispatch(workflow: string, title: string): Promise<number | undefined> {
     const recent = await this.api(`actions/workflows/${workflow}.yml/runs?branch=main&event=workflow_dispatch&per_page=100`)
     const matches = recent.workflow_runs.filter((row: Data) => row.display_title === title)
-    check(matches.length <= 1, 'Multiple matching workflow runs found. Review GitHub Actions before continuing.')
-    return matches[0]?.id
+    // Queued duplicates start in order and the first deployment lets only the
+    // earliest one proceed. Follow that run, unless it was cancelled.
+    const usable = matches.filter((row: Data) => row.conclusion !== 'cancelled')
+    const ids = (usable.length ? usable : matches).map((row: Data) => row.id)
+    return ids.length ? Math.min(...ids) : undefined
+  }
+
+  // GitHub can accept a dispatch, lose the reply and list the run late. A
+  // missing run proves nothing until its listing has had time to catch up.
+  async findSent(workflow: string, title: string, sent?: string) {
+    const deadline = sent ? Math.min(Date.now(), Date.parse(sent)) + this.io.listingDelay : 0
+    for (;;) {
+      const run = await this.findDispatch(workflow, title)
+      if (run || !(Date.now() < deadline)) return run
+      await this.io.working('Waiting for GitHub to list the earlier request...', () => delay(5000))
+    }
+  }
+
+  // Record the request durably before sending it, so another session can tell
+  // an unsent request from one whose reply was lost.
+  async dispatchOnce(record: Data, key: string, save: () => Promise<void>, workflow: string, title: string, inputs: Data) {
+    const run = await this.findSent(workflow, title, record[key])
+    if (run) return run
+    record[key] = new Date().toISOString()
+    await save()
+    return this.dispatch(workflow, inputs)
   }
 
   async failedLog(id: number, attempt: number) {
@@ -132,19 +220,24 @@ export class GitHub {
     this.io.log(runUrl)
     const label = expected?.label ?? (title ? (workflow === 'credentials' ? 'Credential check' : 'Credential rollout') : 'Enrollment dispatch test')
     const spin = this.io.spin(`Waiting for ${label} on main...`, true)
-    let run
+    // One failed read says nothing about the run. Allow about two minutes.
+    const read = <T,>(task: () => Promise<T>) => retried(this.io, task, 12)
+    let run: Data
     try {
       for (;;) {
-        run = await this.api('actions/runs/' + id)
+        run = await read(() => this.api('actions/runs/' + id))
         check(run.id === id && run.event === 'workflow_dispatch' && run.head_branch === 'main' &&
           run.path === `.github/workflows/${workflow}.yml`, 'Unexpected GitHub Actions run. Inspect Actions before resuming.')
         if (expected) check(run.head_sha === expected.revision,
           'GitHub started a different revision. Inspect ' + runUrl + ' and rerun preflight on the current main branch.')
         if (run.status === 'completed') break
         check(!expected?.completedOnly, 'This rehearsal is still in progress. Run homelab preflight to follow it.')
-        await delay(10_000)
+        await delay(this.io.pollDelay)
       }
-      const jobs = await this.list(`actions/runs/${id}/jobs`, 'jobs')
+      // GitHub prefixes jobs run from our reusable workflows with the caller job name.
+      const jobs: Data[] = (await read(() => this.list(`actions/runs/${id}/jobs`, 'jobs'))).map(job => ({
+        ...job, name: typeof job.name === 'string' ? job.name.replace(/^homelab \/ /, '') : '',
+      }))
       if (!title) {
         check(run.conclusion === 'skipped' && run.display_title === 'Enrollment dispatch check' &&
           jobs.length && jobs.every(j => j.conclusion === 'skipped'), 'The dispatch test did not skip every job. Inspect Actions.')
@@ -153,7 +246,8 @@ export class GitHub {
           'Unexpected verification run. Check Actions before continuing.')
         const primary = workflow === 'credentials' ? 'verify' : 'deploy'
         const missing = expected?.jobs.filter(name => !jobs.some(j => j.name === name && j.conclusion === 'success'))
-        const complete = missing ? !missing.length : jobs.some(j => j.name.startsWith(primary) && j.conclusion === 'success')
+        const complete = missing ? !missing.length : jobs.some(j =>
+          (j.name === primary || (primary === 'deploy' && j.name === 'deploy (deploy)')) && j.conclusion === 'success')
         if (run.conclusion !== 'success' || !complete) {
           const issues = jobs.filter(job => job.conclusion !== 'success' && job.conclusion !== 'skipped')
             .map(job => [job.name, job.conclusion, ...(job.steps ?? [])
@@ -163,7 +257,7 @@ export class GitHub {
           try { detail = await this.failedLog(id, run.run_attempt) }
           catch (error) { detail = this.io.diagnostics.capture('Read failed workflow steps', error) }
           const message = ['The protected workflow did not pass. ' + runUrl, ...issues, detail,
-            'Inspect this run with homelab logs --run ' + id + '. Run the same setup command after fixing the failure.']
+            'Inspect this run with homelab logs --run ' + id + ' --repo ' + this.repo + '. Run the same setup command after fixing the failure.']
             .filter(Boolean).join('\n')
           throw new Failed(this.io.diagnostics.failure(label, message, { run: id, attempt: run.run_attempt }))
         }
@@ -175,21 +269,26 @@ export class GitHub {
     }
   }
 
-  async dispatchToken() {
+  async askToken() {
     this.io.guide('https://github.com/settings/personal-access-tokens/new?name=Homelab+enrollment&target_name=' +
-      this.login + '&actions=write', [
+      this.login + '&actions=write&expires_in=none', [
       ownerCopy.github(this.repo),
       'Setup tests it with a skipped run on main.',
     ].join('\n'), 'GitHub enrollment token')
     const token = await this.io.ask('Paste the new fine-grained GitHub token', { hidden: true })
     check(/^github_pat_[A-Za-z0-9_]{30,}$/.test(token), 'Expected a fine-grained GitHub token starting with github_pat_.')
+    return token
+  }
+
+  // Start a run that skips every job, to prove the token can start Deploy.
+  async testToken(token: string): Promise<number> {
     const result = await this.io.request('api.github.com', `/repos/${this.repo}/actions/workflows/deploy.yml/dispatches`, {
       method: 'POST', bearer: token, headers: { 'X-GitHub-Api-Version': githubVersion },
       data: { ref: 'main', inputs: { check_dispatch: 'true', trial: '', reason: 'dispatch check' } },
       reason: 'GitHub token test failed. Confirm Actions read and write permission on ' + this.repo + '.',
     })
-    await this.wait(result.workflow_run_id, 'deploy')
-    return token
+    check(isId(result.workflow_run_id), 'GitHub accepted the token but returned no run ID. Check Actions, then retry.')
+    return result.workflow_run_id
   }
 }
 
@@ -299,7 +398,21 @@ export class Environment {
       await journal.save()
       const args = ['service-account', 'create', label, '--raw', '--vault', vault.name + ':read_items']
       if (recovery) args.push('--vault', recovery.name + ':read_items,write_items')
-      const token = await io.run('op', args, { reason: 'Check permission to create 1Password service accounts.' })
+      const reason = 'Check permission to create 1Password service accounts.'
+      let token
+      try {
+        token = await io.run('op', args, { reason, failure: stderr =>
+          /\b40[13]\b|forbidden|permission|not allowed|not authorized|unauthorized|unknown (?:flag|command)/i.test(stderr) ? new Stop(reason, 'refused') : undefined })
+      } catch (error) {
+        // A clear refusal created nothing. After a timeout the account may
+        // exist, so that reservation stays.
+        if (error instanceof Stop && error.code === 'refused') {
+          if (current) journal.state[key] = current
+          else delete journal.state[key]
+          await journal.save()
+        }
+        throw error
+      }
       check(/^ops_[a-zA-Z0-9_.=-]{25,}$/.test(token), '1Password did not return a service account token.')
       const access = await op(io, ['vault', 'list'], undefined, { OP_SERVICE_ACCOUNT_TOKEN: token, OP_ACCOUNT: '' })
       check(stable(access.map((v: Data) => v.id).sort()) === stable([...target].sort()), 'Unexpected service account vault access.')

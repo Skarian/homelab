@@ -10,7 +10,7 @@ from io import StringIO
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxmox" / "health"))
-from report import appliance, dashboard_health, summary, send, updates, weekly_job, spare_scan
+from report import appliance, awaiting_setup, dashboard_health, summary, send, updates, weekly_job, spare_scan
 import report as collector
 
 
@@ -51,9 +51,18 @@ class Reports(unittest.TestCase):
         now = 1800000000
         with TemporaryDirectory() as directory, patch("report.time.time", return_value=now):
             path = Path(directory) / "job.json"
-            self.assertEqual(weekly_job(path), "unknown")
+            config = Path(directory) / "datastore.cfg"
+
+            def check(path):
+                return weekly_job(path, config, "datastore: homelab")
+
+            self.assertEqual(check(path), "pending")
+            config.write_text("datastore: other\n\tpath /other\n")
+            self.assertEqual(check(path), "pending")
+            config.write_text("datastore: homelab\n\tpath /mnt\n")
+            self.assertEqual(check(path), "unknown")
             path.write_text("{")
-            self.assertEqual(weekly_job(path), "unknown")
+            self.assertEqual(check(path), "unknown")
             for record, expected in [
                 ({"created": {"time": now}}, "pending"),
                 ({"created": {"time": now + 1}}, "unknown"),
@@ -68,14 +77,25 @@ class Reports(unittest.TestCase):
                 ({"unexpected": "private"}, "unknown"),
             ]:
                 path.write_text(json.dumps(record))
-                self.assertEqual(weekly_job(path), expected)
+                self.assertEqual(check(path), expected)
             path.write_text(json.dumps({"started": {"upid": "private"}}))
             os.utime(path, (now, now))
-            self.assertEqual(weekly_job(path), "pending")
+            self.assertEqual(check(path), "pending")
             os.utime(path, (now, now - 86400))
-            self.assertEqual(weekly_job(path), "overdue")
+            self.assertEqual(check(path), "overdue")
             os.utime(path, (now, now + 1))
-            self.assertEqual(weekly_job(path), "unknown")
+            self.assertEqual(check(path), "unknown")
+
+    def test_a_service_is_expected_only_after_deploy_has_set_it_up(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for unit in ("homelab-bridge.service", "homelab-idp.service"):
+                self.assertTrue(awaiting_setup(unit, root))
+            (root / "homelab-idp.json").touch()
+            (root / "proxmox-backup").mkdir()
+            (root / "proxmox-backup/datastore.cfg").write_text("datastore: homelab\n\tpath /mnt\n")
+            for unit in ("homelab-bridge.service", "homelab-idp.service", "other.service"):
+                self.assertFalse(awaiting_setup(unit, root))
 
     def setUp(self):
         self.store = dict(type="lvmthin", active=1, enabled=1, used=9, total=10)

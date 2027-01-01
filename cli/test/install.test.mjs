@@ -40,6 +40,11 @@ test('update download rejects other hosts and oversized release responses', asyn
 test('install, update --check, bad digest, rollback and upgrade through the actual global command', { timeout: 180000 }, async t => {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'homelab install ')))
   t.after(() => rmSync(tmp, { force: true, recursive: true, maxRetries: 4 }))
+  // The update check starts the new CLI without HOMELAB_ settings. Keep its
+  // log out of the real folder.
+  const real = { ...process.env }
+  Object.assign(process.env, { LOCALAPPDATA: tmp, XDG_STATE_HOME: tmp })
+  t.after(() => { for (const key of ['LOCALAPPDATA', 'XDG_STATE_HOME']) if (real[key] === undefined) delete process.env[key]; else process.env[key] = real[key] })
   const io = new IO()
   io.cwd = tmp
   io.json = true
@@ -54,7 +59,8 @@ test('install, update --check, bad digest, rollback and upgrade through the actu
   function invoke(...args) {
     const result = spawnSync(win ? 'powershell.exe' : 'homelab', win ?
       ['-NoProfile', '-NonInteractive', '-Command', '& homelab.cmd ' + args.join(' ') + ' --json; exit $LASTEXITCODE'] :
-      [...args, '--json'], { cwd: tmp, env: { ...childEnv('node'), PATH: bin + delimiter + process.env.PATH }, encoding: 'utf8' })
+      [...args, '--json'], { cwd: tmp, env: { ...childEnv('node'), HOME: tmp, USERPROFILE: tmp, HOMELAB_LOG_DIR: join(tmp, 'logs'),
+        PATH: bin + delimiter + process.env.PATH }, encoding: 'utf8' })
     assert.equal(result.stderr, '')
     const response = JSON.parse(result.stdout)
     assert.equal(response.ok, result.status === 0)
@@ -73,6 +79,12 @@ test('install, update --check, bad digest, rollback and upgrade through the actu
   }
   await npm('install', '--global', '--prefix', prefix, await pack(root))
   assert.equal(cli('version').version, versions.version)
+  const bundled = await import(pathToFileURL(join(installed, 'dist/setup/create.mjs')))
+  const starter = bundled.starter()
+  assert.equal(starter.files['hosts.json'], '{}\n')
+  assert.equal(cli('connect', '--help').name, 'connect')
+  assert.equal(invoke('doctor').data.repo, undefined)
+  assert.equal(invoke('doctor', '--repo', 'owner/second').data.repo, 'owner/second')
   assert.ok(cli('health', '--help').commands.some(c => c.name === 'health'))
   assert.equal(cli('backup', 'restore', '302', '--help').name, 'backup restore')
   // Check the installed command from a fresh checkout, never an owner's lab.
@@ -98,6 +110,17 @@ test('install, update --check, bad digest, rollback and upgrade through the actu
   }
   assert.equal(invoke('init').status, 3)
   assert.equal(readFileSync(join(tmp, 'config/domain'), 'utf8'), 'lab.example\n')
+  mkdirSync(join(tmp, 'terraform'))
+  writeFileSync(join(tmp, 'terraform/placement.tf'), starter.files['terraform/placement.tf'])
+  writeFileSync(join(tmp, 'config/domain'), 'lab.invalid\n')
+  const checkout = invoke('doctor')
+  assert.equal(checkout.data.repo, 'example/lab')
+  assert.equal(checkout.data.domain, undefined)
+  const profile = join(tmp, '.config/homelab/repository.json')
+  const binding = JSON.stringify({ repo: 'owner/saved', id: 51 })
+  mkdirSync(join(tmp, '.config/homelab'), { recursive: true })
+  writeFileSync(profile, binding)
+  assert.equal(invoke('doctor').data.repo, 'owner/saved')
   mkdirSync(packageDir)
   cpSync(join(root, 'dist'), join(packageDir, 'dist'), { recursive: true })
   const next = (Number(versions.version.split('.')[0]) + 1) + '.0.0'
@@ -132,5 +155,7 @@ test('install, update --check, bad digest, rollback and upgrade through the actu
   assert.equal(cli('version').version, versions.version)
   assert.equal((await module.update(io, false)).data.current, next)
   assert.equal(cli('version').version, next)
+  assert.equal(readFileSync(profile, 'utf8'), binding)
+  assert.equal(readFileSync(join(tmp, 'config/domain'), 'utf8'), 'lab.invalid\n')
   assert.equal(existsSync(join(prefix, '.homelab-update.lock')), false)
 })

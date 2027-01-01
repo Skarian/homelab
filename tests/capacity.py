@@ -3,7 +3,9 @@
 from copy import deepcopy
 import io
 import json
+import os
 import re
+import subprocess
 import tempfile
 from contextlib import redirect_stdout
 from unittest.mock import patch
@@ -476,6 +478,20 @@ class Review(unittest.TestCase):
                     compare_proposal(self.artifact(hosts=[self.host, second]), records)
                 self.assertEqual(result.getvalue(), "")
             read.assert_called_once()
+
+    def test_check_states_the_reason_without_echoing_the_archive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder, "proposal.zip")
+            for body, expected in (('{"base":"old","head":"abc","hosts":[]}', "Invalid proposal. Refresh the PR against current main"),
+                                   ('{"private', "JSONDecodeError")):
+                with zipfile.ZipFile(archive, "w") as out:
+                    out.writestr("proposal.json", body)
+                run = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "deploy/review.py"),
+                                      str(archive), "--check"], capture_output=True, text=True,
+                                     env={**os.environ, "GITHUB_SHA": "main", "PR_HEAD": "abc"})
+                self.assertEqual(run.returncode, 1)
+                self.assertIn(expected, run.stderr)
+                self.assertNotIn("private", run.stderr)
 
     def test_only_matched_state_earns_resize_credit(self):
         old = dict(create(10)["change"]["after"], vm_id=201, name="existing")

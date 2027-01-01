@@ -1,0 +1,56 @@
+name: Config repository rehearsal
+on:
+  workflow_call: {}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  assemble:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      # Keep the runner root available for an independent configuration history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: upstream
+          persist-credentials: false
+          ref: ${{ job.workflow_sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build a starter and two local configuration commits
+        run: |
+          npm ci --prefix upstream/cli --ignore-scripts
+          mkdir -p upstream/cli/dist
+          (cd upstream/cli && node build-starter.mjs)
+          python3 -I upstream/tests/config-repository.py --local
+          revision=$(python3 -I upstream/tests/config-repository.py --prepare)
+          echo "FIXTURE_SHA=$revision" >> "$GITHUB_ENV"
+      - uses: $/.github/actions/assemble
+      - name: Check GitHub job receipts and the repository's Actions identity format
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          api=(gh api -H 'X-GitHub-Api-Version: 2026-03-10')
+          "${api[@]}" "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[].name' | grep -Fx 'homelab / assemble'
+          "${api[@]}" "repos/$GITHUB_REPOSITORY/actions/oidc/customization/sub" |
+            env -u GH_TOKEN node --input-type=module -e '
+              import { json } from "node:stream/consumers"
+              import { subjectPrefix } from "./upstream/cli/src/github.mts"
+              const { GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER_ID, GITHUB_REPOSITORY_ID } = process.env
+              subjectPrefix(GITHUB_REPOSITORY, Number(GITHUB_REPOSITORY_OWNER_ID),
+                Number(GITHUB_REPOSITORY_ID), await json(process.stdin))
+            '
+      - name: Check Git history, VM scoping, tunnels and pinned workflow reads
+        run: |
+          python3 -I upstream/tests/config-repository.py --verify
+          bash deploy/changed-targets.sh "$(git rev-parse HEAD^)" | jq -e '. == ["kitchen"]'
+          python3 -B tests/tunnels.py
+          bash tests/preflight.sh
+          python3 -B tests/diagnostic_delivery.py
+          python3 -B tests/commission.py
+          python3 -B maintenance/test_review.py
+          PYTHONPATH=maintenance python3 -B -c 'import review; assert any(name=="Terraform" for name,_,_ in review.sources())'

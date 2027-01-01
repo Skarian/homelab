@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
 umask 077
-refuse() { echo "First boot failed. $1" >&2; exit 1; }
+reason='See the first boot journal on this host'
+refuse() { reason=$1; echo "First boot failed. $1" >&2; exit 1; }
+# Nothing retries this part. Send one fixed reason if it stops early.
+trap 'code=$?; [ "$code" = 0 ] || printf "{\"phase\":\"prepare\",\"code\":%s,\"detail\":\"%s\"}" "$code" "$reason" |
+  curl -fsS --connect-timeout 10 --max-time 30 --retry 5 -H "Authorization: Bearer __NONCE__" \
+    -H "Content-Type: application/json" --data-binary @- "__URL__/enroll/retry" >/dev/null || true' EXIT
 # Leave the installer password locked until ordinary SSH is key-only.
 install -d /etc/ssh/sshd_config.d
 cat > /etc/ssh/sshd_config.d/00-homelab.conf <<'SSH'
@@ -9,7 +14,7 @@ PermitRootLogin prohibit-password
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 SSH
-sshd -t || { rm -f /etc/ssh/sshd_config.d/00-homelab.conf; exit 1; }
+sshd -t || { rm -f /etc/ssh/sshd_config.d/00-homelab.conf; refuse 'sshd rejected the key-only configuration'; }
 policy=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
 echo "$policy" | grep -Eq '^permitrootlogin (without-password|prohibit-password)$' || refuse 'sshd did not confirm key-only root login'
 echo "$policy" | grep -qx 'passwordauthentication no' || refuse 'sshd did not disable password authentication'
@@ -28,7 +33,7 @@ exec 3>&2
 phase=register
 : >phase.err
 api() {
-  curl -fsS -H "Authorization: Bearer $(cat nonce)" -H 'Content-Type: application/json' \
+  curl -fsS --connect-timeout 10 --max-time 60 -H "Authorization: Bearer $(cat nonce)" -H 'Content-Type: application/json' \
     --write-out '%{stderr}Enrollment HTTP %{http_code} reference %header{x-homelab-error}\n' \
     --data-binary @- "__URL__/enroll/$1"
 }
@@ -57,11 +62,13 @@ json.dump(report, sys.stdout)
 PY
 }
 trap 'line=$LINENO' ERR
+# systemd stops a stalled attempt. Leave through the EXIT trap to report it.
+trap 'echo "Stopped by systemd after a time limit" >&2; exit 143' TERM
 trap 'failed "$?" "${line:-unknown}"' EXIT
 state=
 if command -v tailscale >/dev/null; then
   stage connect
-  state=$(tailscale status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["BackendState"])')
+  state=$(timeout 30 tailscale status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["BackendState"])')
 fi
 if [[ $state != Running && ( $state == NeedsLogin || ! -s authkey ) ]]; then
   stage register
@@ -80,12 +87,14 @@ json.dump({"host_keys": keys, "ca": ca, "os_partition": sys.argv[1], "disks": js
 fi
 if ! command -v tailscale >/dev/null; then
   stage download
-  curl -fsSL https://tailscale.com/install.sh -o install.sh
+  curl -fsSL --connect-timeout 10 --max-time 120 https://tailscale.com/install.sh -o install.sh
   stage install
   {
     sed -i 's|https://enterprise\.proxmox\.com/debian/|http://download.proxmox.com/debian/|;
             /^Components:/s/enterprise/no-subscription/' \
       /etc/apt/sources.list.d/{pve-enterprise,ceph}.sources
+    # Finish packages from an attempt that was interrupted.
+    dpkg --configure -a
     sh install.sh
   }
   rm -f install.sh
@@ -108,10 +117,10 @@ HOOK
 fi
 if [[ $state != Running ]]; then
   stage connect
-  tailscale up --auth-key=file:/var/lib/homelab-enroll/authkey --ssh --hostname='__NAME__'
+  timeout -k 10 180 tailscale up --timeout=150s --auth-key=file:/var/lib/homelab-enroll/authkey --ssh --hostname='__NAME__'
 fi
 stage confirm
-tailscale status --json | python3 -c 'import json, sys; json.dump({"node_id": json.load(sys.stdin)["Self"]["ID"]}, sys.stdout)' |
+timeout 30 tailscale status --json | python3 -c 'import json, sys; json.dump({"node_id": json.load(sys.stdin)["Self"]["ID"]}, sys.stdout)' |
   api joined
 trap - ERR EXIT
 exec 2>&3
@@ -128,6 +137,7 @@ After=network-online.target pve-cluster.service tailscaled.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/homelab-enroll
+TimeoutStartSec=30min
 Restart=on-failure
 RestartSec=30
 

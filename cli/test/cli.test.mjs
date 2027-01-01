@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:https'
@@ -17,8 +17,10 @@ import { pair } from './providers.mjs'
 const bin = fileURLToPath(new URL('../dist/main.mjs', import.meta.url))
 const host = 'backup.staging.example.test'
 const forbidden = 'secret-never-printed'
+const logs = mkdtempSync(join(tmpdir(), 'homelab-cli-logs-'))
+after(() => rmSync(logs, { recursive: true, force: true, maxRetries: 4 }))
 const cli = (...args) => spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8', timeout: 10_000,
-  env: { ...childEnv('node'), HOMELAB_OPERATIONS_TOKEN: forbidden } })
+  env: { ...childEnv('node'), HOMELAB_OPERATIONS_TOKEN: forbidden, HOMELAB_LOG_DIR: logs } })
 
 function temporary(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lab fixture ')))
@@ -195,6 +197,9 @@ test('a real clone keeps local edits, Git index and unrelated files intact durin
   await git('add', 'config/domain')
   await git('-c', 'user.name=fixture', '-c', 'user.email=cli@example.test', '-c', 'commit.gpgsign=false',
     'commit', '-qm', 'fixture')
+  // Git for Windows can normalize drive casing and expand the short name
+  // used by the runner's temporary folder.
+  if (process.platform === 'win32') io.cwd = io.cwd.replace(/^[A-Z]:/, drive => drive.toLowerCase())
   assert.equal(await io.checkout(), 'owner/lab')
   writeFileSync(join(io.cwd, 'other'), 'keep')
   await git('add', 'other')
@@ -207,6 +212,23 @@ test('a real clone keeps local edits, Git index and unrelated files intact durin
   assert.equal(await git('show', ':other'), 'keep')
   await git('remote', 'set-url', 'origin', 'https://wrong.invalid/owner/lab')
   await assert.rejects(io.checkout(), /github.com/)
+})
+
+test('checkout refuses a different Git root before changing folders or reading its remote', async t => {
+  const io = new IO()
+  const folder = temporary(t)
+  const other = temporary(t)
+  mkdirSync(join(folder, '.git'))
+  mkdirSync(join(folder, 'config'))
+  writeFileSync(join(folder, 'config/domain'), 'example.test\n')
+  io.cwd = folder
+  io.run = async (tool, args) => {
+    assert.equal(tool, 'git')
+    assert.deepEqual(args, ['rev-parse', '--show-toplevel'])
+    return other
+  }
+  await assert.rejects(io.checkout(), /different project folder/)
+  assert.equal(io.cwd, folder)
 })
 
 test('GitHub variables can span pages and an incomplete result cannot hide a binding', async () => {

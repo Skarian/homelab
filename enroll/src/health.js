@@ -1,4 +1,4 @@
-import { hostFailure, record, rejected, requestObject } from './diagnostics.js'
+import { hostFailure, record, rejected, requestObject, validAttempt } from './diagnostics.js'
 
 const minute = 60_000, day = 1440 * minute
 const key = 'monitor'
@@ -58,7 +58,7 @@ export async function checkDispatch(store, now, force = false, failure = {}) {
 }
 
 function refresh(store, state, now) {
-  const active = []
+  const active = [], down = {}
   const hosts = JSON.parse(store.env.HOSTS ?? '{}')
   // Retirement is not a recovery. Drop the old report and its pending mail.
   const tracked = id => jobId(id) || Object.hasOwn(hosts, id.split('/')[0])
@@ -87,6 +87,8 @@ function refresh(store, state, now) {
       if (overdue(host.backup, now)) active.push(name + '/backup-overdue')
     }
     if (now - (report.at ?? report.waiting) >= 15 * minute) active.push(name + '/offline')
+    // The host answers but cannot measure itself. Its last sample is not current.
+    if (report.collectionFailures >= 2) active.push(name + '/collection')
     if (!report.at) continue
     delete report.waiting
     if (report.storage >= 90) active.push(name + '/storage')
@@ -98,7 +100,12 @@ function refresh(store, state, now) {
     packages(name + '/', report, state.active, active)
     for (const [role, sample] of Object.entries(report.appliances ?? {})) {
       const prefix = name + '/' + role + '/'
-      if (!sample?.ready) active.push(prefix + 'offline')
+      // Setup and a planned reboot leave a platform VM unready for a while.
+      // Give it as long as a silent host before alerting.
+      if (!sample?.ready) down[prefix] = state.down?.[prefix] ?? now
+      const offline = !sample?.ready &&
+        (state.active.includes(prefix + 'offline') || now - down[prefix] >= 15 * minute)
+      if (offline) active.push(prefix + 'offline')
       if (!sample) {
         // Losing the guest agent does not repair a bad certificate or apply updates.
         active.push(...state.active.filter(id => id.startsWith(prefix) && id !== prefix + 'offline'))
@@ -113,9 +120,9 @@ function refresh(store, state, now) {
             : !['ok', 'disabled'].includes(sample[job])) active.push(id)
         }
       }
-      if (sample.expires === null
-        ? !sample.ready && state.active.includes(prefix + 'certificate')
-        : sample.expires * 1000 - now < 14 * day)
+      const certificate = state.active.includes(prefix + 'certificate')
+      if (sample.expires === null ? !sample.ready && certificate
+        : sample.expires * 1000 - now < 14 * day && (sample.ready || offline || certificate))
         active.push(prefix + 'certificate')
     }
   }
@@ -126,6 +133,7 @@ function refresh(store, state, now) {
     state.history.push({ ...event, at: now, muted: !state.enabled })
   }
   state.active = active
+  state.down = down
   state.history = state.history.slice(-100)
   store.kv.put(key, state)
   return state
@@ -148,8 +156,13 @@ export async function report(request, name) {
   const failure = () => hostFailure(this, 'Host health', name, generation, body.diagnostic,
     request.headers.get('Authorization').slice(7))
   if (body.collectionFailed === true && typeof body.diagnostic?.message === 'string') {
-    failure()
-    return new Response('failure recorded')
+    if (!body.diagnostic.message.trim()) return invalid('Expected a collection error')
+    const saved = failure()
+    const state = read(this), at = Date.now()
+    const last = state.reports[name]?.generation === generation ? state.reports[name] : { generation, waiting: at }
+    state.reports[name] = { ...last, collectionFailures: (last.collectionFailures ?? 0) + 1, failedAt: at }
+    refresh(this, state, at)
+    return saved ? new Response('failure recorded') : new Response('failure could not be saved', { status: 503 })
   }
   const { storage, metadata, diskErrors, diskUnknown, updates, security, spareScan } = body
   if (spareScan !== undefined && !['ok', 'pending', 'failed', 'unknown'].includes(spareScan))
@@ -200,24 +213,27 @@ export async function event(request, name) {
   if (typeof body?.ok !== 'boolean') return rejected(this, 'Accept workflow event', 'Expected a boolean ok field')
   if (typeof body.run !== 'string' || !/^[1-9][0-9]{0,19}$/.test(body.run))
     return rejected(this, 'Accept workflow event', 'Expected a numeric workflow run ID')
-  const state = read(this), at = Date.now()
-  if (state.jobs[name] && BigInt(body.run) < BigInt(state.jobs[name].run)) return new Response('superseded')
+  if (!validAttempt(body.attempt)) return rejected(this, 'Accept workflow event', 'Expected a positive run attempt')
+  const attempt = body.attempt == null ? {} : { attempt: String(body.attempt) }
+  const state = read(this), at = Date.now(), previous = state.jobs[name]
+  if (previous && (BigInt(body.run) < BigInt(previous.run) ||
+      (body.run === previous.run && Number(attempt.attempt) < Number(previous.attempt)))) return new Response('superseded')
   const lastSuccess = body.ok ? at : state.jobs[name]?.lastSuccess
-  state.jobs[name] = { at, ok: body.ok, run: body.run, lastSuccess }
-  if (!body.ok) record(this, name, 'The workflow reported a failure. See the failed job and step for this run.', { run: body.run })
+  state.jobs[name] = { at, ok: body.ok, run: body.run, ...attempt, lastSuccess }
+  if (!body.ok) record(this, name, 'The workflow reported a failure. See the failed job and step for this run.', { run: body.run, ...attempt })
   refresh(this, state, at)
   return new Response('ok')
 }
 
-function authorized(store, request) {
-  return store.env.MONITORING === 'true' && store.env.OPERATIONS_TOKEN &&
-    request.headers.get('Authorization') === 'Bearer ' + store.env.OPERATIONS_TOKEN
+// Inventory and history work on every lab. Only alerts need monitoring.
+export function operator(store, request) {
+  return !!store.env.OPERATIONS_TOKEN && request.headers.get('Authorization') === 'Bearer ' + store.env.OPERATIONS_TOKEN
 }
 
 // Project only the public TLS anchor and tailnet address needed by the
 // read-only PVE client. Never send the enrollment record or an old binding.
 export function inventory(request) {
-  if (!authorized(this, request)) return refused()
+  if (!operator(this, request)) return refused()
   const hosts = Object.entries(JSON.parse(this.env.HOSTS ?? '{}')).map(([name, { generation }]) => {
     const host = this.kv.get('host:' + name)
     if (host?.name !== name || host.generation !== generation)
@@ -229,7 +245,8 @@ export function inventory(request) {
 }
 
 export async function alerts(request) {
-  if (!authorized(this, request)) return refused()
+  if (!operator(this, request)) return refused()
+  if (this.env.MONITORING !== 'true') return new Response('monitoring is disabled', { status: 409 })
   const body = request.method === 'PUT' ? await requestObject(request) : null
   const state = read(this)
   if (request.method === 'PUT') {

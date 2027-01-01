@@ -3,9 +3,10 @@ import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFile
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { isDeepStrictEqual } from 'node:util'
 import { parse } from '../dist/commands.mjs'
 import { enrollment } from '../dist/enrollment.mjs'
-import { childEnv, IO, sha256 } from '../dist/io.mjs'
+import { childEnv, IO, sha256, Stop } from '../dist/io.mjs'
 import { usb } from '../dist/usb.mjs'
 
 const iso = 'homelab-installer.iso', bytes = Buffer.from('image')
@@ -148,6 +149,11 @@ function owner(t) {
     assert.ok(['/open', '/close'].includes(path))
     assert.equal(opts.method, 'POST')
     assert.equal(opts.bearer, secret)
+    if (path === '/open') {
+      if (io.redeploy) io.gate.hosts = io.redeploy
+      if (!io.oldWorker && !isDeepStrictEqual(opts.data.approved, io.gate.hosts.map(({ name, generation, recorded, state }) => ({ name, generation, recorded, state }))))
+        throw new Stop('refused\nHTTP 409 hosts changed since they were reviewed', 'provider')
+    }
     io.gate.open = path === '/open'
     if (io.gate.open) io.gate.locked = false
     if (io.interrupt) throw Error(secret)
@@ -167,6 +173,31 @@ test('enrollment consent and private binding precede every deployment login read
   await assert.rejects(enrollment(io, 'open', approved), /receipt/)
   assert.ok(io.commands.every(([, cmd]) => cmd !== 'read'))
   assert.deepEqual(io.network, [])
+})
+
+test('enrollment status shows a stalled install, and approval sends only the reviewed host fields', async t => {
+  const io = owner(t)
+  io.yes = true
+  Object.assign(io.gate.hosts[0], { recorded: 2, state: 'joined', phase: 'confirm', last_seen: '2026-12-30T12:00:00.000Z',
+    retry: { phase: 'connect', code: 143, count: 3 }, dispatch: 'refused' })
+  const status = await enrollment(io, 'status', approved)
+  assert.match(status.text, /first: step confirm, last contact 2026-12-30 12:00 UTC, failed 3 times at connect \(exit 143\), GitHub refused/)
+  assert.deepEqual(status.data.hosts[0].retries, { step: 'connect', count: 3, exit: 143 })
+  assert.doesNotMatch(JSON.stringify(status), /do-not-log/)
+  assert.equal((await enrollment(io, 'open', approved)).data.open, true)
+})
+
+test('a host that changes during approval is never left open, including on an older Worker', async t => {
+  for (const oldWorker of [false, true]) {
+    const io = owner(t)
+    Object.assign(io, { yes: true, oldWorker, redeploy: [{ name: 'second', generation: 1, recorded: null, state: 'pending' }] })
+    await assert.rejects(enrollment(io, 'open', approved), error => {
+      assert.equal(error.code, 'changed')
+      assert.match(error.message, /not opened/)
+      return true
+    })
+    assert.equal(io.gate.open, false)
+  }
 })
 
 test('enrollment reports the trusted address and generations, then previews and rechecks only approved changes', async t => {

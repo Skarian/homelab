@@ -44,3 +44,9 @@
         enabled: true
         state: "{{ 'restarted' if units.changed else 'started' }}"
         daemon_reload: "{{ units.changed }}"
+
+    - name: Take the first backup now instead of waiting for tonight
+      ansible.builtin.command:
+        cmd: systemctl start --no-block homelab-vm-backup.service
+        creates: /var/lib/homelab/vm-backup-completed
+      when: (lookup('file', backup_config) | from_json).first_pass | default(false)

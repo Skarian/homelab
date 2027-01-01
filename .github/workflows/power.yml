@@ -1,6 +1,16 @@
 name: Requested power action
 
 on:
+  workflow_call:
+    inputs:
+      node: { type: string, required: true }
+      generation: { type: string, required: true }
+      target: { type: string, required: true }
+      action: { type: string, required: true }
+      confirm: { type: string, required: true }
+      command: { type: string, default: '' }
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   workflow_dispatch:
     inputs:
       node:
@@ -19,6 +29,13 @@ on:
       confirm:
         description: Fresh inventory confirmation from the homelab CLI
         required: true
+      command:
+        description: Public ID of the homelab command that started this run
+        type: string
+        default: ''
+
+env:
+  HOMELAB_COMMAND: ${{ inputs.command }}
 
 permissions:
   contents: read
@@ -36,11 +53,13 @@ jobs:
       vars.LAB_PLATFORM == 'true' && vars.LAB_POWER == 'true'
     environment: production
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - name: Resolve the lab domain and production vault
         env:
           LAB_DOMAIN: ${{ vars.LAB_DOMAIN }}

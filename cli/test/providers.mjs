@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,6 +22,7 @@ const listing = (key, rows) => ({ [key]: rows, total_count: rows.length })
 // Simulate the provider protocols, including the exact CLI arguments. No
 // external command is run except local generation of a disposable TLS pair.
 export class Providers extends IO {
+  pollDelay = 0
   repo = 'owner/homelab'
   zones = [{ name: domain, id: zone, status: 'active', account: { id: account } }]
   vaults = []
@@ -125,7 +127,7 @@ export class Providers extends IO {
       'user get': '--me',
       'vault create': '--description',
       'item list': '--include-archive --vault', 'item get': '--reveal --vault',
-      'item edit': '--reveal --vault', 'item create': '--reveal --vault',
+      'item edit': '--reveal --vault', 'item create': '--reveal --ssh-generate-key --vault',
       'service-account create': '--raw --vault',
     }[args.slice(0, 2).join(' ')]
     if (tool === 'cf' && args.join(' ') === 'auth whoami') return json({ authenticated: true, tokenValid: true })
@@ -185,6 +187,10 @@ export class Providers extends IO {
       this.access[token] = names
       return token
     }
+    if (kind === 'read') {
+      const [, vault, item, field] = /^op:\/\/(\w{26})\/(\w{26})\/(.+)$/.exec(action)
+      return readField(this.items[vault][item], field)
+    }
     const permissions = env?.OP_SERVICE_ACCOUNT_TOKEN && this.access[env.OP_SERVICE_ACCOUNT_TOKEN]
     if (kind === 'vault') {
       if (action === 'get') return json(this.vaults.find(v => v.name === key))
@@ -206,10 +212,21 @@ export class Providers extends IO {
       }).join('\n')
       return json(Object.values(rows).find(row => [row.title, row.id].includes(key)))
     }
+    if (action === 'delete') {
+      assert.ok(rows[key])
+      delete rows[key]
+      this.writes.push('delete ' + key)
+      return ''
+    }
     assert.ok(['create', 'edit'].includes(action))
-    const entry = structuredClone(data)
+    const ssh = args.includes('--ssh-generate-key=ed25519')
+    if (ssh) assert.deepEqual([key, data], ['--category=ssh', undefined])
+    const entry = ssh ? { title: flag(args, '--title'), category: 'SSH_KEY', fields: [
+      { id: 'private_key', type: 'SSHKEY', label: 'private key', value: secret },
+      { id: 'public_key', type: 'STRING', label: 'public key', value: 'ssh-ed25519 ' +
+        Buffer.concat([Buffer.from('0000000b7373682d6564323535313900000020', 'hex'), randomBytes(32)]).toString('base64') }] } : structuredClone(data)
     if (action === 'create') {
-      assert.equal(key, '-')
+      if (!ssh) assert.equal(key, '-')
       Object.assign(entry, { id: String(Object.keys(rows).length).padStart(26, '0'), vault: { id: vault }, version: 0 })
     } else assert.equal(entry.version, rows[key].version)
     entry.version++
@@ -234,7 +251,9 @@ export class Providers extends IO {
     const login = this.repo.split('/')[0]
     if (method !== 'GET') this.writes.push(method + ' ' + path)
     if (path === '/user') return { login }
-    if (!path) return { full_name: this.repo, owner: { login }, permissions: { admin: true }, default_branch: 'main' }
+    if (!path) return { id: 172, full_name: this.repo, owner: { login, id: 61 }, permissions: { admin: true }, default_branch: 'main' }
+    if (path === 'actions/oidc/customization/sub') return { use_default: true, sub_claim_prefix: 'repo:' + this.repo }
+    if (path === 'actions/permissions') return { enabled: true }
     if (path === 'contents/hosts.json') return { type: 'file', encoding: 'base64', content: Buffer.from('{"first":{"generation":1}}').toString('base64') }
     if (path === 'environments') return listing('environments', Object.keys(this.envs).map(name => ({ name })))
     if (path.startsWith('actions/workflows/')) {
@@ -533,7 +552,7 @@ export function withPreflight(p) {
     if (path.endsWith('/jobs')) {
       const run = p.jobs[Number(path.split('/')[2]) - 1]
       const names = run.inputs?.activate_revision ? ['deploy (deploy)'] : labels[run.path.split('/').at(-1)].slice(1)
-      const jobs = names.map(name => ({ name, conclusion: p.skip === name ? 'skipped' : 'success' }))
+      const jobs = names.map(name => ({ name: p.files ? 'homelab / ' + name : name, conclusion: p.skip === name ? 'skipped' : 'success' }))
       return { jobs, total_count: jobs.length }
     }
     return original(path, method, data)

@@ -3,6 +3,8 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$HOMELAB_WORKDIR/platform
+source "$repo/deploy/progress.sh"
+source "$repo/platform/guest-agent.sh"
 mkdir -p "$work"
 node() { ssh -n -F "$HOMELAB_SSH_CONFIG" "$HOMELAB_NODE" "$@"; }
 jq -er 'to_entries[] | select(.key=="management" or .key=="backup") |
@@ -32,11 +34,16 @@ while read -r name id; do
     (( SECONDS < deadline )) || { echo "Guest agent unavailable on $name after 300 seconds" >&2; exit 1; }
     sleep 3
   done
-  node qm guest exec "$id" --timeout 600 -- cloud-init status --wait --long |
-    jq -e 'if .exitcode == 0 then true else
+  result=$(guest_answer "$name (VM $id)" node qm guest exec "$id" --timeout 1800 -- cloud-init status --wait --long)
+  # Proxmox returns only the process ID when the wait runs out.
+  if jq -e '.exitcode == null and .signal == null' <<<"$result" >/dev/null; then
+    progress "the first boot of $name (VM $id), which did not finish in 30 minutes. Reboot that VM in Proxmox, then deploy again"
+    exit 1
+  fi
+  jq -e 'if .exitcode == 0 then true else
       error(["cloud-init failed (exit \(.exitcode // "unknown"), signal \(.signal // "none"))",
-        ."out-data", ."err-data"] | map(select(. != null)) | join("\n")) end'
-  address=$(node homelab-ip "$name" --with-id)
+        ."out-data", ."err-data"] | map(select(. != null)) | join("\n")) end' <<<"$result"
+  address=$(guest_answer "$name (VM $id)" node homelab-ip "$name" --with-id)
   [[ $address == "$name $id "* ]] || { echo "Wrong VM for $name" >&2; exit 1; }
   echo "$address" >> "$work/guests.tsv"
   echo "$name" >> "$work/hosts.ini"
@@ -44,4 +51,4 @@ done < "$work/ids"
 [[ -s $work/guests.tsv ]] || exit 0
 HOMELAB_WORKDIR=$work bash "$repo/platform/ssh.sh"
 [[ -z ${CREDENTIAL_ROTATION:-} ]] || exit 0
-ANSIBLE_SSH_ARGS="-F $work/guest-ssh-config" ansible-playbook -i "$work/hosts.ini" "$repo/platform/base.yml"
+ANSIBLE_SSH_ARGS="-o ConnectTimeout=60 -F $work/guest-ssh-config" ansible-playbook -i "$work/hosts.ini" "$repo/platform/base.yml"

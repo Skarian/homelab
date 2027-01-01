@@ -4,7 +4,7 @@ import { Environment, Failed } from '../github.mts'
 import { Journal, metadata, stable } from '../vault.mts'
 import type { Result } from '../output.mts'
 import { cf } from './cloudflare.mts'
-import { verifyLocalRecovery } from './access.mts'
+import { checkRecovery } from './access.mts'
 import { firstHost } from './host.mts'
 import { launchCopy } from './launch-copy.mts'
 import { preflightCopy as copy } from './preflight-copy.mts'
@@ -91,20 +91,20 @@ export async function verifiedPreflight(journal: Journal, env: Environment, doma
   const revision = await head()
   const batch = journal.state.preflight
   check(batch?.binding === binding(revision),
-    'Run homelab preflight on the current main commit with these credentials before activating the lab.')
+    `Run homelab preflight --repo ${gh.repo} on the current main commit with these credentials before activating the lab.`)
   for (const { name, label, inputs, jobs } of steps) {
     const attempt = batch.attempts?.[inputs ? name : 'preflight']
-    check(/^[0-9a-f]{24}$/.test(attempt), 'Run homelab preflight to finish the missing checks.')
+    check(/^[0-9a-f]{24}$/.test(attempt), `Run homelab preflight --repo ${gh.repo} to finish the missing checks.`)
     const title = label + ' ' + attempt
     const run = await gh.findDispatch(name, title)
-    check(run, 'Could not find ' + label + ' for this lab. ' + copy.resume)
+    check(run, 'Could not find ' + label + ' for this lab. ' + copy.resume(gh.repo))
     await gh.wait(run, name, title, { revision, jobs, label, completedOnly: true })
   }
   async function recheck() {
     await gh.owner()
     await env.load()
     check(!env.policyMissing && !Object.hasOwn(env.variables, 'LAB_ENABLED') &&
-      binding(await head()) === batch.binding, 'GitHub settings or main changed. Run homelab preflight again.')
+      binding(await head()) === batch.binding, `GitHub settings or main changed. Run homelab preflight --repo ${gh.repo} again.`)
   }
   return { revision, binding: batch.binding, recheck }
 }
@@ -121,10 +121,10 @@ export async function preflight(journal: Journal, env: Environment, domain: stri
   const route = await trialRoute(journal, env, domain)
   const data = { repo: gh.repo, domain, revision, host, checks: steps.map(step => step.label), trialTunnel: route.description, productionEnabled: false }
   const plan = [copy.plan(gh.repo, domain, host), route.description, '', copy.recovery].join('\n')
-  if (preview) return { data, text: plan + '\n\nRun homelab preflight when you are ready.' }
+  if (preview) return { data, text: plan + `\n\nRun homelab preflight --repo ${gh.repo} when you are ready.` }
   io.note(plan, 'Before USB boot · ' + revision.slice(0, 8))
   await io.confirm(copy.confirm, { active: 'Yes, run checks', inactive: 'No, cancel' })
-  await verifyLocalRecovery(io, vault.get('recovery', 'public-key'))
+  await checkRecovery(io, env.get('RECOVERY_VAULT_ID'), vault.get('recovery', 'public-key'))
   await route.adopt?.()
 
   // One write before the long wait. GitHub retains all run IDs and job results.
@@ -136,7 +136,7 @@ export async function preflight(journal: Journal, env: Environment, domain: stri
   }
   const { attempts } = state.preflight
   const runs: Data = {}
-  io.cancelHint = copy.resume
+  io.cancelHint = copy.resume(gh.repo)
   try {
     for (const [index, step] of steps.entries()) {
       const { name, label, jobs, inputs } = step
@@ -145,10 +145,10 @@ export async function preflight(journal: Journal, env: Environment, domain: stri
       check(typeof receipt === 'string' && /^[0-9a-f]{24}$/.test(receipt), 'Invalid saved preflight attempt. Check the setup record.')
       const title = label + ' ' + receipt
       const id = await io.working(`[${index + 1}/${steps.length}] Finding ${label}...`, async () => {
-        check(await head() === revision, 'The main branch changed during preflight. ' + copy.resume)
+        check(await head() === revision, 'The main branch changed during preflight. ' + copy.resume(gh.repo))
+        if (inputs) return gh.dispatchOnce(state.preflight.sent ??= {}, key, () => journal.save(), name, title, { ...inputs, receipt })
         const existing = await gh.findDispatch(name, title)
         if (existing) return existing
-        if (inputs) return gh.dispatch(name, { ...inputs, receipt })
         // Do not retry the dispatch with the local GitHub token. The point of
         // this check is to prove the enrollment token dispatched the ISO.
         for (let retry = 0; retry < 6; retry++) {
@@ -156,7 +156,7 @@ export async function preflight(journal: Journal, env: Environment, domain: stri
           const child = await gh.findDispatch(name, title)
           if (child) return child
         }
-        throw new Stop('Could not find the installer run from enrollment preflight. ' + copy.resume)
+        throw new Stop('Could not find the installer run from enrollment preflight. ' + copy.resume(gh.repo))
       })
       runs[name] = gh.url(id)
       try {
@@ -167,12 +167,13 @@ export async function preflight(journal: Journal, env: Environment, domain: stri
           // enrollment fails, rerun the parent to generate another ISO receipt.
           io.diagnostics.capture('Preflight ' + label, error)
           attempts[key] = hex(12)
+          delete state.preflight.sent?.[key]
           await journal.save()
         }
         throw error
       }
     }
-    check(await head() === revision, 'The main branch changed during preflight. ' + copy.resume)
+    check(await head() === revision, 'The main branch changed during preflight. ' + copy.resume(gh.repo))
   } finally { io.cancelHint = undefined }
-  return { data: { ...data, runs, verified: true }, text: copy.passed + '\nVerified main at ' + revision + '\n' + launchCopy.beforeActivation }
+  return { data: { ...data, runs, verified: true }, text: copy.passed + '\nVerified main at ' + revision + '\n' + launchCopy.beforeActivation(gh.repo) }
 }

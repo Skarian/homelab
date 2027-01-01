@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { link, lstat, open, unlink } from 'node:fs/promises'
+import { link, lstat, open, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { check, hex, IO, Stop, usage, type Data } from './io.mts'
 import { badge, bytes, fields, heading, type Result } from './output.mts'
+import { starter } from './setup/create.mts'
 import { releaseBytes, source } from './update.mts'
 
 const filename = 'homelab-installer.iso'
@@ -19,15 +20,16 @@ function commandArg(path: string): string | null {
   return null
 }
 
-async function latest(io: IO) {
+// Newest first.
+async function* releases(io: IO) {
   // The default /latest release is reserved for the CLI.
   const reason = 'Could not read public USB releases from GitHub. Check network connectivity and API limits.'
   for (let page = 1; page <= 10; page++) {
     const list = await io.request('api.github.com', `/repos/${source}/releases?per_page=100&page=${page}`, { reason })
     check(Array.isArray(list), reason)
-    const release = list.find(r => r?.draft === false && r.prerelease === false &&
-      typeof r.tag_name === 'string' && /^homelab-usb-[0-9a-f]{40}$/.test(r.tag_name))
-    if (release) {
+    for (const release of list) {
+      if (release?.draft !== false || release.prerelease !== false ||
+        typeof release.tag_name !== 'string' || !/^homelab-usb-[0-9a-f]{40}$/.test(release.tag_name)) continue
       const tag = release.tag_name as string
       const url = `https://github.com/${source}/releases/download/${tag}/${filename}`
       const assets = release.assets?.filter((a: Data) => a.name === filename)
@@ -36,14 +38,47 @@ async function latest(io: IO) {
         asset.browser_download_url === url && Number.isSafeInteger(asset.size) && asset.size > 0 && asset.size < 2 ** 31 &&
         typeof asset.digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(asset.digest),
       'Invalid USB release metadata. Check the official GitHub release before proceeding.')
-      return { tag, url, size: asset.size as number, sha256: asset.digest.slice(7) as string }
+      yield { tag, url, size: asset.size as number, sha256: asset.digest.slice(7) as string }
     }
-    if (list.length < 100) break
+    if (list.length < 100) return
   }
+}
+
+async function latest(io: IO) {
+  for await (const release of releases(io)) return release
   throw new Stop('No public USB installer has been released yet. Check the upstream Enrollment workflow.', 'not_released')
 }
 
 type Media = Awaited<ReturnType<typeof latest>>
+
+async function digest(file: string) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+// An ISO saved before the newest release is still a genuine installer.
+async function older(io: IO, file: string, size: number) {
+  if (size >= 2 ** 31) return
+  try {
+    const sha256 = await digest(file)
+    for await (const release of releases(io)) if (release.size === size && release.sha256 === sha256) return release.tag
+  } catch (error) { io.diagnostics.capture('Look for an older installer release', error) }
+}
+
+// Publish only a verified file and never replace one that appeared meanwhile.
+async function publish(partial: string, file: string) {
+  try { return await link(partial, file) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error }
+  // exFAT drives and some network folders have no hard links. Reserve the
+  // name first, then rename over that empty placeholder.
+  await (await open(file, 'wx', 0o600)).close()
+  try { await rename(partial, file) }
+  catch (error) {
+    await unlink(file)
+    throw error
+  }
+}
 
 async function verify(file: string, release: Media) {
   const hash = createHash('sha256')
@@ -80,9 +115,7 @@ async function save(io: IO, file: string, release: Media) {
     const spin = io.spin('Verifying SHA-256 checksum from disk...')
     try {
       await verify(partial, release)
-      // Publish only a verified file. Even if someone created the target
-      // during the transfer, a hard link cannot replace it.
-      await link(partial, file)
+      await publish(partial, file)
       spin.done('SHA-256 verified')
     } catch (err) {
       io.diagnostics.capture('Verify and save the installer', err)
@@ -91,7 +124,9 @@ async function save(io: IO, file: string, release: Media) {
     }
   } finally {
     try { await unlink(partial) }
-    catch (err) { io.diagnostics.capture('Remove the partial installer download', err) }
+    catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') io.diagnostics.capture('Remove the partial installer download', err)
+    }
   }
 }
 
@@ -115,13 +150,19 @@ export async function usb(io: IO, action: string, path = filename, preview = fal
     spin.fail('Could not fetch release info')
     throw err
   }
+  // Labs pin their workflows to the CLI's revision. The image is released on
+  // its own schedule, so show both instead of implying they match.
+  const image = release.tag.slice(-40)
+  let lab: string | undefined
+  try { lab = starter().revision } catch (error) { io.diagnostics.capture('Read the starter revision', error) }
   const summary = fields({
     Release: release.tag,
+    ...(lab && lab !== image && { 'Built from': `${image.slice(0, 8)}. This CLI creates labs from ${lab.slice(0, 8)}` }),
     File: file,
     Size: `${bytes(release.size)} (${release.size} bytes)`,
     'SHA-256': release.sha256,
   })
-  const data = { ...release, file }
+  const data = { ...release, file, revision: image, labRevision: lab }
   const arg = commandArg(path)
   if (preview) {
     return {
@@ -156,7 +197,10 @@ export async function usb(io: IO, action: string, path = filename, preview = fal
         await verify(file, release)
         checkSpin.done('ISO verified')
       } catch (err) {
-        checkSpin.fail('ISO verification failed')
+        checkSpin.fail('ISO does not match the newest release')
+        const tag = err instanceof Stop && await older(io, file, existing.size)
+        if (tag) throw new Stop(`This is a genuine older installer, ${tag}. The newest is ${release.tag}. ` +
+          'Run homelab usb download with a new file name to get it.', 'outdated', 4)
         throw err
       }
     } else {
@@ -172,7 +216,7 @@ export async function usb(io: IO, action: string, path = filename, preview = fal
     text: [
       heading(existing ? 'Installer ISO verified' : 'Installer ISO downloaded and verified', badge('SHA-256 matched GitHub release', 'good')),
       summary,
-      'Next step  Flash this ISO to a USB drive (see docs/operations.md#usb-image), then check homelab enrollment status before booting.',
+      'Next step  Flash this ISO to a USB drive (see https://github.com/' + source + '/blob/main/docs/operations.md#usb-image), then check homelab enrollment status before booting.',
     ].join('\n\n'),
   }
 }

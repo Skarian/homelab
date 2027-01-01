@@ -80,7 +80,8 @@ def proxmox_release(package):
 
 
 def sources():
-    workflows = "\n".join(p.read_text() for p in Path(".github/workflows").glob("*.yml"))
+    folder = Path(os.environ.get("HOMELAB_WORKFLOWS", ".github/workflows"))
+    workflows = "\n".join(p.read_text() for p in folder.glob("*.yml"))
     for repo, sha in sorted(set(re.findall(r"\buses:\s*([\w.-]+/[\w.-]+)@([0-9a-f]{40})", workflows))):
         yield repo, sha, lambda repo=repo: release(repo, action=True)
     packages = json.loads(Path("enroll/package.json").read_text())
@@ -170,7 +171,10 @@ def render(result, old, date, fleet):
     lines += changes or ["No differences found among completed checks."]
     if unknown:
         lines += ["", "### Could not verify", ""] + [f"- `{name}`" for name in unknown]
-    lines += ["", "Open focused pull requests when ready. This review installs nothing.",
+    advice = ("These versions are part of the Homelab automation. To adopt updates, review a release "
+              "from Skarian/homelab and update every Homelab workflow to the same commit in one pull request."
+              if os.environ.get("HOMELAB_WORKFLOWS") else "Open focused pull requests when ready.")
+    lines += ["", advice + " This review installs nothing.",
               "Keep notes in comments. The next review replaces this description."]
     return "\n".join(lines) + "\n"
 

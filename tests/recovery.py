@@ -10,7 +10,7 @@ import unittest
 VAULT = "v" * 26
 HOST = {"first": {"generation": 1}}
 CLI = '''#!/usr/bin/python3
-import json, os, secrets, sys
+import json, os, secrets, stat, sys
 from pathlib import Path
 args = sys.argv[1:]
 assert os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "fake"
@@ -33,6 +33,9 @@ elif args[1] == "create":
         assert item["category"] == "LOGIN" and item["fields"][1]["type"] == "CONCEALED"
         assert item["fields"][1]["value"] not in " ".join(args)
     else:
+        # The real op takes any pipe for a template, even an empty one.
+        if stat.S_ISFIFO(os.fstat(0).st_mode):
+            sys.exit("invalid JSON in piped input")
         user, = [a.removeprefix("username=") for a in args if a.startswith("username=")]
         assert "--generate-password=32,letters,digits" in args and user in ("root","homelab-management","homelab-backup")
         item = {"title":args[args.index("--title")+1], "category":"LOGIN",

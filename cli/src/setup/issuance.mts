@@ -32,7 +32,15 @@ export async function issue(journal: Journal, provider: Issuer, slots: Slot[], r
   const pending: Slot[] = []
   for (const [slot, title, keys] of slots) {
     const { prior, existing } = savedCredential(vault, slot, title, keys)
-    if (existing.every(Boolean) && (!rotate || prior?.operation === operation)) {
+    // A takeover can stop after removing a token that the other computer then
+    // saved. Only the provider knows whether that saved value still works.
+    const contested = prior && state.replacing?.[slot]?.some((old: Data) => old.id === prior.id)
+    const dead = contested && await provider.lookup(prior.name) !== prior.id
+    if (existing.every(Boolean) && !dead && (!rotate || prior?.operation === operation)) {
+      if (contested) {
+        delete reserved[slot]
+        settle(state, slot)
+      }
       // A previous attempt may have saved the grant but lost its reply.
       if (reserved[slot] && reserved[slot] === prior?.name) delete reserved[slot]
       continue
@@ -45,35 +53,71 @@ export async function issue(journal: Journal, provider: Issuer, slots: Slot[], r
   await journal.save()
   for (const [slot, title, keys] of pending) {
     await vault.io.working('Setting up the ' + slot + ' credential...', () =>
-      issueOne(vault, provider, slot, title, keys, reserved[slot], operation))
+      issueOne(journal, provider, slot, title, keys, operation))
     delete reserved[slot]
   }
   await journal.save()
 }
 
-async function issueOne(vault: Vault, provider: Issuer, slot: string, title: string, keys: string[], name: string, operation: string | null) {
+function settle(state: Data, slot: string) {
+  delete state.replacing?.[slot]
+  if (state.replacing && !Object.keys(state.replacing).length) delete state.replacing
+}
+
+async function issueOne(journal: Journal, provider: Issuer, slot: string, title: string, keys: string[], operation: string | null) {
+  const { vault, state } = journal
   const { receipt, raw, prior, existing } = savedCredential(vault, slot, title, keys)
-  check(!existing.every(Boolean) || (operation && prior?.operation !== operation), 'Credential changed outside setup. Rerun to reload the vault.')
+  const dead = prior && state.replacing?.[slot]?.some((old: Data) => old.id === prior.id)
+  check(!existing.every(Boolean) || dead || (operation && prior?.operation !== operation), 'Credential changed outside setup. Rerun to reload the vault.')
+  const unchanged = () => vault.get(title, receipt) === raw &&
+    stable(keys.map(key => vault.get(title, key))) === stable(existing)
+  let name: string = state.issuing[slot]
   const orphan = await provider.lookup(name)
   if (orphan) {
     check(orphan !== prior?.id && name !== prior?.name, 'An existing credential already uses the reserved name.')
     await vault.io.confirm(`Unused ${slot} token ${name} was created earlier without saving its value. Revoke that unused token and try again?`, {
       active: 'Yes, revoke and retry', inactive: 'No, cancel',
     })
+    // Another computer may still be about to save this token. Take over the
+    // reservation first: only one of two writers can replace the setup record.
+    ;((state.replacing ??= {})[slot] ??= []).push({ name, id: orphan })
+    name = state.issuing[slot] = `homelab-${slot}-${hex(8)}`
+    await journal.save()
+  }
+  const abandoned: Data[] | undefined = state.replacing?.[slot]
+  if (abandoned) {
     await vault.load()
-    check(vault.get(title, receipt) === raw && stable(keys.map(key => vault.get(title, key))) === stable(existing) &&
-      await provider.lookup(name) === orphan, 'Reservation changed. Rerun setup to reload the vault.')
-    await provider.retire(orphan)
-    check(!await provider.lookup(name), 'Provider did not confirm removing the unused token.')
+    check(unchanged(), 'Another computer finished this credential. Rerun setup to use it.')
+    for (const old of abandoned) {
+      check(owned(slot, old.name) && old.name !== name, 'Invalid token reservation.')
+      const id = await provider.lookup(old.name)
+      if (!id) continue
+      check(id === old.id, 'Reservation changed. Rerun setup to reload the vault.')
+      await provider.retire(id)
+      check(!await provider.lookup(old.name), 'Provider did not confirm removing the unused token.')
+    }
   }
   const issued = await provider.issue(slot, name)
   const absent = keys.filter(key => !issued.values[key])
   check(stable(Object.keys(issued.values).sort()) === stable([...keys].sort()) && !absent.length,
     'Provider returned an incomplete credential for ' + slot + '. ' +
       (absent.length ? 'Missing ' + absent.join(', ') : 'Unexpected credential fields.'))
+  if (abandoned) {
+    // The previous computer can save its token just after we removed it. That
+    // value no longer works, so replace it. Never replace any other change.
+    // Without a takeover, the version check in put() refuses other writers.
+    await vault.load()
+    const saved = decode(vault.get(title, receipt) || '{}', 'Invalid credential record.')
+    const late = !unchanged() && abandoned.some(old => old.id === saved.id)
+    check(late || unchanged(), 'Another computer changed this credential. Rerun setup to reload the vault.')
+  }
   const record: Data = { name, id: issued.id, operation }
-  if (operation && existing.every(Boolean)) record.prior = prior ? { id: prior.id, name: prior.name } : { legacy: true }
+  if (dead) { if (prior.prior) record.prior = prior.prior }
+  else if (operation && existing.every(Boolean)) record.prior = prior ? { id: prior.id, name: prior.name } : { legacy: true }
   await vault.put(title, { ...issued.values, [receipt]: stable(record, true) })
+  if (abandoned) settle(state, slot)
+  check(await provider.lookup(name) === issued.id,
+    'The new ' + slot + ' token was removed while it was being saved. Finish setup on the other computer, or rerun it here once that one has stopped.')
 }
 
 export async function retire(journal: Journal, provider: Issuer, slot: string, title: string) {

@@ -6,31 +6,50 @@ doesn't have to take a running VM or its backups down with it.
 
 ## Before using the USB
 
-Run these commands in the same trusted checkout on your Mac or Windows PC.
-Use `--dry-run` with any of the four setup commands to review the plan
-first. Keep `LAB_ENABLED` off until activation.
+Install the Homelab CLI and run these commands from any folder on your Mac,
+Windows or Linux PC. No local Git clone is required. Git is optional unless
+you edit files in a clone directly. Use `--dry-run` with any setup command to
+review the plan first, or pass `--repo owner/name` to target a repository for
+one command. Keep `LAB_ENABLED` off until first-time activation.
 
-1. **Check the computer.** Run `homelab doctor`. If you need to check
-   sign-ins, use `homelab doctor --providers`. Review any proposed sign-in
-   or tool installation first.
-2. **Set up the lab.** Run [`homelab init`](credentials.md). Confirm the
-   GitHub fork, domain, owner and vaults. Review the [Tailscale changes](operations.md#one-time-setup)
-   and follow the provider consent prompts. You can rerun the same command
-   after an interruption. Keep the private LAN recovery key outside Git.
+1. **Check the computer.** Run `homelab doctor` from any folder (works with or
+   without a linked repository). If you want to check sign-ins early, use
+   `homelab doctor --providers`. Review any proposed sign-in or tool
+   installation first.
+2. **Set up the lab.** Run [`homelab init`](credentials.md). With no linked
+   repository yet, choose a new public `github.com` personal config repository
+   (default `homelab-config`, containing neutral `config/domain`, trial-only
+   `config/tunnels.json`, `terraform/placement.tf`, empty `{}` `hosts.json`,
+   `README.md` and 13 thin caller workflows pinned to one exact upstream Git
+   SHA in `Skarian/homelab`) or an existing owned repository. You add your own
+   VM Terraform files later. Approve adding GitHub CLI OAuth `workflow` scope
+   (`gh auth refresh --hostname github.com --scopes workflow`) if needed,
+   approve repository creation and choose whether to save `{repo, id}` locally
+   in `~/.config/homelab/repository.json`. Then approve provider reads,
+   1Password vault reads and the setup plan. Use
+   `homelab init --new NAME --dry-run` (also supports `--allow-providers --json`)
+   to preview repository creation alone. If creation stops after GitHub
+   returns the repository ID, the CLI saves that numeric ID in
+   `~/.config/homelab/creating.json` so `homelab init --new NAME` can resume
+   while the initial seed stays untouched. Failed creation requests are never
+   retried automatically. Review the
+   [Tailscale changes](operations.md#one-time-setup) and follow the provider
+   consent prompts. Rerun `homelab init` from any folder to resume or check a
+   linked lab. If an earlier setup stopped in another repository, `init --new`
+   offers to [move that lab](credentials.md#move-an-unfinished-lab).
 3. **Choose the first host.** If the inventory is empty, run
    `homelab host add node01` with your preferred permanent name. This opens
-   a public pull request for one host at generation 1 with no VMs. It uses
-   GitHub's `main` and leaves local changes, including `config/domain`,
-   out of the PR. Review the diff and checks and merge it. Rerunning finds
-   a matching proposal or an already declared name. For a first VM at
-   enrollment, add [a VM declaration](operations.md#first-vm-on-enrollment)
-   to the branch before merging. An OS drive on `local-lvm` and an enabled
-   guest agent are sufficient. Keep the same generation for VM changes.
-4. **Rehearse on that commit.** Run `homelab preflight`. Confirm that
-   you can open the installer Login on your phone and reach the recovery
-   vault on a second device. Choose your recovery key. Local OpenSSH
-   checks it against the saved public key. Enter the passphrase directly
-   into OpenSSH. The private key stays on this computer.
+   a public pull request for one host at generation 1 with no VMs against
+   GitHub's `main` and leaves local files untouched. Review the diff and checks
+   and merge it. Rerunning finds a matching proposal or an already declared
+   name. For a first VM at enrollment, add
+   [a VM declaration](operations.md#first-vm-on-enrollment) to the branch before
+   merging. An OS drive on `local-lvm` and an enabled guest agent are
+   sufficient. Keep the same generation for VM changes.
+4. **Rehearse on that commit (first-time verification).** Run
+   `homelab preflight`. Confirm that you can open the installer Login on your
+   phone and reach the recovery vault on a second device. The CLI checks that
+   the vault holds the [LAN recovery key](operations.md#lan-recovery-key).
 
    The CLI verifies the saved credentials, creates or reuses two
    [recovery test logins](operations.md#emergency-login) and checks that
@@ -46,10 +65,10 @@ first. Keep `LAB_ENABLED` off until activation.
    matching runs by their saved IDs in the private setup record. It can
    follow an in-progress run and repeat a failed check. A new commit or
    changed settings require a new rehearsal.
-5. **Publish enrollment.** Run `homelab activate`. Check the domain, host
-   and commit and approve the first deployment. It needs exactly one
-   first-generation host. The CLI checks the required jobs on the same
-   revision and the workflow checks your saved approval. The runner
+5. **Publish enrollment (first-time launch).** Run `homelab activate`. Check
+   the domain, host and commit and approve the first deployment. It needs
+   exactly one first-generation host. The CLI checks the required jobs on the
+   same revision and the workflow checks your saved approval. The runner
    verifies the emergency Login and publishes the Worker. The CLI checks
    the live revision, empty ledger, pending host and closed enrollment
    gate before setting the repository variable `LAB_ENABLED=true`.
@@ -86,20 +105,23 @@ first. Keep `LAB_ENABLED` off until activation.
 
 ## Bring up management and backups
 
-Place the two [platform VMs](../platform/README.md) on verified hosts in
-[platform.tf](../terraform/platform.tf). Check the RAM, CPU, storage and
-cache budget first. Both can start on one machine and be rebuilt elsewhere.
-Changing their placement alone cannot migrate a running service.
+Run `homelab feature list`, then turn on one feature at a time with
+[`homelab feature enable NAME`](cli.md#turn-on-features). If a feature needs
+one of the [platform VMs](../platform/README.md) and it has no host yet, the
+command opens a pull request that assigns one in `terraform/placement.tf`.
+Merge it, wait for Deploy and run the command again. Both VMs can start on
+one machine and be rebuilt elsewhere. Changing their placement alone cannot
+migrate a running service. After each feature, check it.
 
-| Step | What to verify |
+| Switch | What to verify |
 | --- | --- |
 | `LAB_DASHBOARDS` | Both private URLs open over Tailscale with valid certificates. Direct LAN access to the native ports stays closed. |
 | `LAB_PLATFORM` | `https://home.<domain>` lists each expected host. Check a VM against its host directly. The agent's reader must be refused writes. |
 | `LAB_SSO` | The owner's login works, a second identity is refused and independent emergency logins still work. |
-| `LAB_VM_BACKUP` | Follow [first datastore setup](../platform/README.md#encrypted-vm-backups) once. Test a restore from `https://backup.<domain>` before trusting the schedule. |
+| `LAB_VM_BACKUP` | `homelab feature enable vm-backup` sets up the empty [datastore](../platform/README.md#encrypted-vm-backups). Test a restore from `https://backup.<domain>` before trusting the schedule. |
 | `LAB_MONITORING` | Check [reports and mail controls](monitoring.md) from outside the host. Mail starts muted. Test an incident and its recovery using an approved recipient. |
 
-Use a full Deploy for commissioning. Power actions have a
+The command runs the full Deploy each feature needs. Power actions have a
 [separate switch and confirmation](../platform/README.md#owner-requested-power).
 A deliberate shutdown can still trigger alerts.
 
@@ -128,6 +150,19 @@ alone. Open a PR and show me the capacity result.”
 
 ## Normal operation
 
+Once your lab is active, `homelab preflight` and `homelab activate` are done.
+To add another host on day two, run `homelab host add NAME`, merge the pull
+request to `main`, wait for Deploy to finish, check `homelab enrollment status`
+and run `homelab enrollment open` when ready, then monitor with `homelab status`
+and `homelab health --live`. To use the CLI from a second computer, install it
+and run `homelab connect [OWNER/REPO]` (uses GitHub only and lets you save
+`{repo, id}` locally). `homelab update` upgrades only the CLI. To update your
+lab repository manually, choose a trusted release commit from
+`Skarian/homelab` `main`, check all 13 caller files plus workflow input and
+event compatibility, and review inventory, Terraform, host files, platform
+placements, tunnel routes and domain changes before merging. A raw SHA from
+someone else's fork is insufficient.
+
 VM backups run on the hosts every night. The [monthly review](../maintenance/README.md)
 collects updates for later review. A quiet repository needs no daily deploy.
 Check [alerts](monitoring.md) for missing reports, backup age and problems
@@ -143,11 +178,11 @@ the tailnet or management VM is down, first try pinned LAN SSH and the
 
 ## Move a platform VM
 
-Move one role at a time. A `node` change in
-[platform.tf](../terraform/platform.tf) plans a fresh VM on the new host
-and a deletion on the old one. **The normal Deploy refuses that deletion.**
-A failed rollout may have created the destination already.
-Check both hosts and both states before retrying.
+Move one role at a time. Changing `management` or `backup` in
+`terraform/placement.tf` (or inline `node =` on older pre-split versions)
+plans a fresh VM on the new host and a deletion on the old one. **The normal
+Deploy refuses that deletion.** A failed rollout may have created the
+destination already. Check both hosts and both states before retrying.
 
 1. Pause automatic deployment. Record the source and target generations,
    VM ID and last verified commit. Preserve both state versions privately.

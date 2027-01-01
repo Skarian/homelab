@@ -31,8 +31,8 @@ function valid(validator, value, context) {
 export function checkRequest(provider, method, path, data) {
   const { pathname, searchParams, hash, origin } = new URL(path, 'https://offline.test')
   assert.ok(!hash && origin === 'https://offline.test', 'Expected a relative API route')
-  // A Git reference can contain slashes (heads/<branch>).
-  const matched = pathname.replace(/(\/git\/matching-refs\/)(.+)$/, (_, prefix, ref) => prefix + encodeURIComponent(ref))
+  // Git references and repository file names can contain slashes.
+  const matched = pathname.replace(/(\/(?:git\/(?:matching-refs|refs)|contents)\/)(.+)$/, (_, prefix, ref) => prefix + encodeURIComponent(ref))
   const route = providers[provider].find(entry => entry.pattern.test(method + ' ' + matched))
   assert.ok(route, 'Undeclared ' + provider + ' operation ' + method + ' ' + pathname)
   if (route.path) {
@@ -70,14 +70,17 @@ export function checkRequest(provider, method, path, data) {
   return route.route
 }
 
-function dispatch(name, inputs) {
+function dispatch(name, { command, ...inputs }) {
   assert.ok(['credentials.yml', 'deploy.yml', 'preflight.yml', 'backup-test.yml'].includes(name), 'Unexpected setup workflow')
   if (!workflows.has(name)) {
     const file = new URL('../../../.github/workflows/' + name, import.meta.url)
     workflows.set(name, parse(readFileSync(file, 'utf8')).on.workflow_dispatch.inputs)
   }
   const schema = workflows.get(name)
-  assert.ok(inputs && Object.keys(inputs).length, 'Missing workflow inputs')
+  assert.ok(Object.keys(inputs).length, 'Missing workflow inputs')
+  // The skipped token test is the only dispatch outside GitHub.dispatch.
+  if (inputs.check_dispatch !== 'true') assert.match(command, /^[a-f0-9]{12}$/)
+  assert.deepEqual([schema.command?.type, schema.command?.default], ['string', ''], name + ' must accept an optional command ID')
   for (const field of Object.keys(inputs)) assert.ok(Object.hasOwn(schema, field), 'Unknown workflow input ' + field)
   for (const [field, spec] of Object.entries(schema)) {
     if (!Object.hasOwn(inputs, field)) {
@@ -98,6 +101,9 @@ function dispatch(name, inputs) {
     assert.deepEqual(Object.keys(inputs).sort(), ['activate_revision', 'reason'])
     assert.match(inputs.activate_revision, /^[a-f0-9]{40}$/)
     assert.match(inputs.reason, /^[a-f0-9]{24}$/)
+  } else if (name === 'deploy.yml' && inputs.backup_setup) {
+    assert.deepEqual(Object.keys(inputs).sort(), ['backup_setup', 'reason'])
+    assert.ok(['verify', 'initialize'].includes(inputs.backup_setup), 'Recovering a fenced datastore is never automatic')
   } else if (name === 'deploy.yml' && !inputs.credential_rotation)
     assert.ok(inputs.check_dispatch === 'true' && inputs.trial === '', 'A test dispatch must skip every job')
 }
@@ -109,7 +115,7 @@ function trust(key) {
   assert.ok(key.tags.every(tag => /^tag:[a-z][a-z0-9-]*$/.test(tag)), 'Invalid Tailscale tag')
   if (key.keyType === 'federated') {
     assert.equal(key.issuer, 'https://token.actions.githubusercontent.com')
-    assert.match(key.subject, /^repo:[\w.-]+\/[\w.-]+:environment:(production|staging)$/)
+    assert.match(key.subject, /^repo:(?:[\w.-]+\/[\w.-]+|[\w.-]+@[1-9]\d*\/[\w.-]+@[1-9]\d*):environment:(production|staging)$/)
     assert.deepEqual(key.tags, [key.subject.endsWith(':production') ? 'tag:ci' : 'tag:backup-staging'])
     assert.deepEqual(key.scopes, ['auth_keys'])
   } else {

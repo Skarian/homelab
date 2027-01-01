@@ -69,8 +69,8 @@ def single_sign_on(services, domain, vault):
         return
     suffix = os.environ["PLATFORM_TAILNET"]
     owner = os.environ["DASHBOARD_OWNER"]
-    require(re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", owner),
-            "DASHBOARD_OWNER must be an email address")
+    require(re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|[a-zA-Z0-9_.-]+@(?:github|passkey)", owner),
+            "DASHBOARD_OWNER must be a Tailscale login, such as an email address or name@github")
     clients = {role: login(vault, f"Proxmox {role} OpenID client", f"homelab-{role}")[1] for role in ROLES}
     old = {role: previous(f"Proxmox {role} OpenID client") for role in ROLES}
     machine = services["management"]

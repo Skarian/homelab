@@ -11,7 +11,7 @@ tf=${TF_DIR:-$repo/terraform}
 source "$repo/deploy/progress.sh"
 report=${GITHUB_STEP_SUMMARY:-/dev/stderr}
 commit=$(git -C "$repo" rev-parse HEAD)
-enroll() { private_request -H "Authorization: Bearer $DEPLOY_TOKEN" "$ENROLL_URL/$1" "${@:2}"; }
+enroll() { worker_request "$ENROLL_URL/$1" "${@:2}"; }
 sync_alias() {
   local alias=$1 target=$node.$domain id record actual destination
   id=$(cloudflare "dns_records?type=CNAME&comment.exact=homelab-$node" |
@@ -70,7 +70,19 @@ prepare_access() {
     .hosts[$h].host_keys | split("\n")[] | select(. != "") |
     $fqdn + " " + (split(" ")[0:2] | join(" "))' "$work/records.json" > "$dir/known_hosts"
   printf 'Host %s\n  HostName %s\n  HostKeyAlias %s.%s\n  User root\n' "$name" "$address" "$name" "$domain" > "$dir/ssh_config"
-  printf 'Host *\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$dir/known_hosts" >> "$dir/ssh_config"
+  # One lost connection must not end a Deploy. This retries before any command runs.
+  printf 'Host *\n  ConnectTimeout 20\n  ConnectionAttempts 4\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n' "$dir/known_hosts" >> "$dir/ssh_config"
+}
+
+failed_host() {
+  local reached=0 reason=
+  ssh -n -F "$HOMELAB_SSH_CONFIG" -o BatchMode=yes -o ConnectTimeout=10 -o ConnectionAttempts=2 \
+    -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "$node" hostname -s > /dev/null 2>&1 || reached=$?
+  # Only ssh itself exits 255, when it cannot connect or loses the host.
+  if (( reached == 255 )); then
+    reason=". $node does not answer over the network now. Check its power and connection, then deploy again"
+  fi
+  progress "$node failed at $(cat "$work/stage")$reason"
 }
 
 check_access() {
@@ -94,7 +106,7 @@ configure_reports() {
            domain:(if env.LAB_DASHBOARDS=="true" then $domain else null end),
            sso:(env.LAB_SSO=="true"), bridge:(env.LAB_VM_BACKUP=="true")}' > "$work/report.json"
     fi
-    ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-F $HOMELAB_SSH_CONFIG" \
+    ANSIBLE_CONFIG=$repo/proxmox/ansible.cfg ANSIBLE_SSH_ARGS="-o ConnectTimeout=60 -F $HOMELAB_SSH_CONFIG" \
       ansible-playbook -i "$HOMELAB_INVENTORY" "$repo/proxmox/health/configure.yml"
   fi
 }
@@ -111,7 +123,7 @@ deploy_node() (
   fi
   printf '[proxmox]\n%s ansible_host=%s\n' "$node" "$node" > "$work/inventory.ini"
   export HOMELAB_SSH_CONFIG=$work/ssh_config HOMELAB_INVENTORY=$work/inventory.ini HOMELAB_NODE=$node
-  trap 'if (( $? )); then progress "$node failed at $(cat "$work/stage")"; fi' EXIT
+  trap 'if (( $? )); then failed_host; fi' EXIT
   if [[ -n ${PLATFORM_ROTATION:-} ]]; then
     progress "Checking the emergency login on $node"
     # Only the trusted SSH endpoint sees the hashes. Recheck immediately
@@ -139,7 +151,7 @@ deploy_node() (
     check_access "$node" "$address" "$work"
     exit 0
   fi
-  ROLLOUT=$(jq -nc --arg node "$node" --arg commit "$commit" '{hosts:[$node],commit:$commit,run:env.GITHUB_RUN_ID}')
+  ROLLOUT=$(jq -nc --arg node "$node" --arg commit "$commit" '{hosts:[$node],commit:$commit,run:env.GITHUB_RUN_ID,attempt:env.GITHUB_RUN_ATTEMPT}')
   export ROLLOUT
   progress "Checking guest declarations for $node"
   if [[ -z ${TEST_HOST:-} && -f $tf/hosts/$node.tf ]]; then
@@ -198,7 +210,8 @@ deploy_node() (
     if (( workload_count )); then backups='"vm"'; fi
   fi
   progress "Recording verified deployment on $node"
-  enroll "verified/$node" -X POST --data "{\"commit\":\"$commit\",\"backups\":$backups}" > /dev/null
+  enroll "verified/$node" -X POST --data "$(jq -nc --arg commit "$commit" --argjson backups "$backups" \
+    '{commit:$commit,backups:$backups,attempt:env.GITHUB_RUN_ATTEMPT}')" > /dev/null
   if [[ -z ${TEST_HOST:-}${WORKLOAD_ONLY:-} ]]; then
     set +e
     (
@@ -245,14 +258,11 @@ if [[ ! -s $work/hosts.tsv ]]; then log_event "No enrolled targets need deployme
 
 multiple=$(( $(wc -l < "$work/hosts.tsv") > 1 ))
 if (( multiple )) && [[ -n ${TEST_HOST:-} ]]; then echo "A live trial uses a single host workspace" >&2; exit 1; fi
-verify_vms=$multiple
-if (( ! multiple )) && [[ -z ${TEST_HOST:-} ]]; then
-  read -r only _ < "$work/hosts.tsv"
-  # The first VM can arrive with the enrollment. Verify it before marking
-  # this node ready even when there are no further hosts in the rollout.
-  if [[ -f $tf/hosts/$only.tf ]] && jq -e --arg n "$only" '.hosts[$n].state == "joined"' "$work/records.json" >/dev/null; then
-    verify_vms=1
-  fi
+# Verify VMs before marking a host ready, also when it is the only target.
+verify_vms=1
+if [[ -n ${TEST_HOST:-} ]]; then
+  verify_vms=0
+  log_event "Skipping the managed VM check. The live trial tests its own guests."
 fi
 
 preflight() {

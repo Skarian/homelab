@@ -1,5 +1,6 @@
 name: VM proposal
 on:
+  workflow_call: {}
   pull_request:
     branches: [main]
     paths:
@@ -26,11 +27,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: 1.14.0
           terraform_wrapper: false
-      - run: bash tests/proposal.sh
+      - if: job.workflow_repository == github.repository
+        run: bash tests/proposal.sh
       - run: bash deploy/proposal.sh hosts.json "$(git rev-parse HEAD^)" "$(git rev-parse HEAD^2)" > "$RUNNER_TEMP/proposal.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

@@ -81,7 +81,7 @@ def read_host(host, record, work):
     known = work / "known_hosts"
     known.write_text("".join(address + " " + " ".join(k.split()[:2]) + "\n"
                              for k in record["host_keys"].splitlines() if k.strip()))
-    ssh = ["ssh", "-T", "-oConnectTimeout=20", "-F", "/dev/null", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+    ssh = ["ssh", "-T", "-oConnectTimeout=20", "-oConnectionAttempts=4", "-F", "/dev/null", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
            "-oUserKnownHostsFile=" + str(known), "-oControlMaster=auto", "-oControlPersist=30",
            "-oControlPath=" + str(work / "socket"), "root@" + address]
 
@@ -176,4 +176,6 @@ if __name__ == "__main__":
         from diagnostics import describe, label
         if os.environ.get("HOMELAB_PRIVATE_CAPACITY") == "true" and sys.argv[-1] != "--check":
             sys.exit(describe(exc))  # Captured only in the private capacity object.
+        if sys.argv[-1] == "--check" and type(exc) is ValueError:
+            sys.exit(f"Invalid proposal. {exc}")  # Only fixed text from require().
         sys.exit("Invalid proposal or unavailable measurements (" + label(exc) + ")")

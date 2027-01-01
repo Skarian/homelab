@@ -234,6 +234,9 @@ def send(action, message, *, state_only=False):
 
 def save_state(body):
     env = os.environ
+    # The Worker reads this from a request header and refuses it in the body.
+    if re.fullmatch("[0-9a-f]{12}", env.get("HOMELAB_COMMAND", "")):
+        body = {**body, "command": env["HOMELAB_COMMAND"]}
     private = {k: env[k] for k in ("PATH", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL_S3")}
     private.update(AWS_DEFAULT_REGION="auto", AWS_EC2_METADATA_DISABLED="true")
     key = f"diagnostics/jobs/{body['run']}-{body['attempt']}/{body['job']}-{body['action'].replace(' ', '-')}.json"
@@ -248,6 +251,9 @@ def save_state(body):
 
 def report(action, error, advice):
     # Public output must stay useful even before enrollment exists.
+    # Only reserved test domains may show the private reason.
+    if os.environ.get("HOMELAB_TEST_DETAILS") == "true" and os.environ.get("DOMAIN", "").endswith(".test"):
+        print(describe(error), file=sys.stderr)
     try:
         receipt = send(action, describe(error))
     except Exception as problem:

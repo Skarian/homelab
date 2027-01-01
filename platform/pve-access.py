@@ -11,7 +11,7 @@ import sys
 
 
 def pve(*args):
-    value = subprocess.check_output(["pveum", *args, "--output-format", "json"], timeout=45)
+    value = subprocess.check_output(["pveum", *args, "--output-format", "json"], timeout=120)
     return json.loads(value) if value.strip() else None
 
 
@@ -37,14 +37,14 @@ def console_paths():
     return paths
 
 
-def reconcile(identities):
+def reconcile_power():
     # The owner opts a VM in through pool membership. Never grant a console at /.
     pools = {pool["poolid"]: pool for pool in pve("pool", "list")}
     require(not any(name.startswith(CONSOLE_POOL + "/") for name in pools),
             "Nested console pools could inherit the console privilege")
     if CONSOLE_POOL not in pools:
         subprocess.run(["pveum", "pool", "add", CONSOLE_POOL, "--comment", "homelab-platform"],
-                       check=True, timeout=45)
+                       check=True, timeout=120)
     else:
         console_paths()
     roles = {r["roleid"]: r for r in pve("role", "list")}
@@ -52,16 +52,21 @@ def reconcile(identities):
                          "HomelabConsole": {"VM.Console"}}.items():
         if name not in roles:
             subprocess.run(["pveum", "role", "add", name, "--privs", " ".join(sorted(rights))],
-                           check=True, timeout=45)
+                           check=True, timeout=120)
         else:
             require(set(roles[name]["privs"].split(",")) == rights,
                     f"{name} privileges differ from the expected set {sorted(rights)}")
+
+
+def reconcile(identities):
+    if MANAGER in identities:
+        reconcile_power()
     users = {u["userid"]: u for u in pve("user", "list", "--full", "1")}
     acl = pve("acl", "list")
     for user, wanted in identities.items():
         if user not in users:
             subprocess.run(["pveum", "user", "add", user, "--comment", "homelab-platform"],
-                           check=True, timeout=45)
+                           check=True, timeout=120)
         else:
             entry = users[user]
             require(entry.get("comment") == "homelab-platform" and entry["enable"] and
@@ -75,7 +80,7 @@ def reconcile(identities):
         require(existing <= desired, f"Unexpected ACLs for {user} at {sorted(existing - desired)}")
         for path, role, _ in sorted(desired - existing):
             subprocess.run(["pveum", "acl", "modify", path, "--users", user, "--roles", role,
-                            "--propagate", "1"], check=True, timeout=45)
+                            "--propagate", "1"], check=True, timeout=120)
 
 
 def verify(token, value, pem):
@@ -120,8 +125,11 @@ def verify(token, value, pem):
 def main(request):
     require(socket.gethostname().split(".")[0] == request["node"], "Connected to the wrong Proxmox host")
     roles = {MANAGER: {"PVEAuditor", "HomelabPower"}, "homelab-agent@pve": {"PVEAuditor"}}
+    # Every host has the auditor. The manager and its pool wait for PDM.
+    selected = request.get("users", list(roles))
+    require(selected and set(selected) <= set(roles), "Unexpected platform account")
     if request["action"] == "prepare":
-        reconcile(roles)
+        reconcile({user: roles[user] for user in selected})
         return {}
     if request["action"] == "issue":
         user, name = request["authid"].split("!")
@@ -136,9 +144,9 @@ def main(request):
                     "Refusing to replace a token outside the expected reservation or generation")
             pve("user", "token", "delete", user, name)
         return pve("user", "token", "add", user, name, "--privsep", "0", "--comment", marker)
-    require(request["action"] == "verify" and len(request["tokens"]) == len(roles) and
-            {token.split("!")[0] for token in request["tokens"]} == set(roles),
-            "Expected exactly the manager and auditor credentials for verification")
+    require(request["action"] == "verify" and len(request["tokens"]) == len(selected) and
+            {token.split("!")[0] for token in request["tokens"]} == set(selected),
+            "Expected exactly one credential for each selected account")
     pem = ssl.get_server_certificate(("127.0.0.1", 8006), timeout=15)
     for authid, value in request["tokens"].items():
         verify(authid, value, pem)

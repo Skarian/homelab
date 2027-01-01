@@ -4,7 +4,418 @@
     "sha256": "8a634bfb82cca96f3daf1bd69f1af36d3970b68568c035f8d4b5c8111e945e54",
     "routes": {
       "GET /user": {},
+      "GET /user/repos": {
+        "query": {
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "all",
+              "public",
+              "private"
+            ]
+          },
+          "affiliation": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "all",
+              "owner",
+              "public",
+              "private",
+              "member"
+            ]
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "created",
+              "updated",
+              "pushed",
+              "full_name"
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "per_page": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "since": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string"
+          }
+        }
+      },
+      "POST /user/repos": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "homepage": {
+              "type": "string"
+            },
+            "private": {
+              "type": "boolean"
+            },
+            "has_issues": {
+              "type": "boolean"
+            },
+            "has_projects": {
+              "type": "boolean"
+            },
+            "has_wiki": {
+              "type": "boolean"
+            },
+            "has_discussions": {
+              "type": "boolean"
+            },
+            "team_id": {
+              "type": "integer"
+            },
+            "auto_init": {
+              "type": "boolean"
+            },
+            "gitignore_template": {
+              "type": "string"
+            },
+            "license_template": {
+              "type": "string"
+            },
+            "allow_squash_merge": {
+              "type": "boolean"
+            },
+            "allow_merge_commit": {
+              "type": "boolean"
+            },
+            "allow_rebase_merge": {
+              "type": "boolean"
+            },
+            "allow_auto_merge": {
+              "type": "boolean"
+            },
+            "delete_branch_on_merge": {
+              "type": "boolean"
+            },
+            "squash_merge_commit_title": {
+              "type": "string",
+              "enum": [
+                "PR_TITLE",
+                "COMMIT_OR_PR_TITLE"
+              ]
+            },
+            "squash_merge_commit_message": {
+              "type": "string",
+              "enum": [
+                "PR_BODY",
+                "COMMIT_MESSAGES",
+                "BLANK"
+              ]
+            },
+            "merge_commit_title": {
+              "type": "string",
+              "enum": [
+                "PR_TITLE",
+                "MERGE_MESSAGE"
+              ]
+            },
+            "merge_commit_message": {
+              "type": "string",
+              "enum": [
+                "PR_BODY",
+                "PR_TITLE",
+                "BLANK"
+              ]
+            },
+            "has_downloads": {
+              "type": "boolean"
+            },
+            "is_template": {
+              "type": "boolean"
+            },
+            "hash_algorithm": {
+              "type": "string",
+              "enum": [
+                "sha1",
+                "sha256"
+              ]
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      },
       "GET /repos/{owner}/{repo}": {},
+      "PATCH /repos/{owner}/{repo}": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "homepage": {
+              "type": "string"
+            },
+            "private": {
+              "type": "boolean"
+            },
+            "visibility": {
+              "type": "string",
+              "enum": [
+                "public",
+                "private"
+              ]
+            },
+            "security_and_analysis": {
+              "type": "object",
+              "properties": {
+                "advanced_security": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "code_security": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "secret_scanning": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "secret_scanning_push_protection": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "secret_scanning_ai_detection": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "secret_scanning_non_provider_patterns": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "secret_scanning_delegated_alert_dismissal": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "secret_scanning_delegated_bypass": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "secret_scanning_delegated_bypass_options": {
+                  "type": "object",
+                  "properties": {
+                    "reviewers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "reviewer_id": {
+                            "type": "integer"
+                          },
+                          "reviewer_type": {
+                            "type": "string",
+                            "enum": [
+                              "TEAM",
+                              "ROLE"
+                            ]
+                          },
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "ALWAYS",
+                              "EXEMPT"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "reviewer_id",
+                          "reviewer_type"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "has_issues": {
+              "type": "boolean"
+            },
+            "has_projects": {
+              "type": "boolean"
+            },
+            "has_wiki": {
+              "type": "boolean"
+            },
+            "has_pull_requests": {
+              "type": "boolean"
+            },
+            "pull_request_creation_policy": {
+              "type": "string",
+              "enum": [
+                "all",
+                "collaborators_only"
+              ]
+            },
+            "is_template": {
+              "type": "boolean"
+            },
+            "default_branch": {
+              "type": "string"
+            },
+            "allow_squash_merge": {
+              "type": "boolean"
+            },
+            "allow_merge_commit": {
+              "type": "boolean"
+            },
+            "allow_rebase_merge": {
+              "type": "boolean"
+            },
+            "allow_auto_merge": {
+              "type": "boolean"
+            },
+            "delete_branch_on_merge": {
+              "type": "boolean"
+            },
+            "allow_update_branch": {
+              "type": "boolean"
+            },
+            "use_squash_pr_title_as_default": {
+              "type": "boolean"
+            },
+            "squash_merge_commit_title": {
+              "type": "string",
+              "enum": [
+                "PR_TITLE",
+                "COMMIT_OR_PR_TITLE"
+              ]
+            },
+            "squash_merge_commit_message": {
+              "type": "string",
+              "enum": [
+                "PR_BODY",
+                "COMMIT_MESSAGES",
+                "BLANK"
+              ]
+            },
+            "merge_commit_title": {
+              "type": "string",
+              "enum": [
+                "PR_TITLE",
+                "MERGE_MESSAGE"
+              ]
+            },
+            "merge_commit_message": {
+              "type": "string",
+              "enum": [
+                "PR_BODY",
+                "PR_TITLE",
+                "BLANK"
+              ]
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "allow_forking": {
+              "type": "boolean"
+            },
+            "web_commit_signoff_required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "GET /repos/{owner}/{repo}/actions/permissions": {},
+      "PUT /repos/{owner}/{repo}/actions/permissions": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "allowed_actions": {
+              "type": "string",
+              "enum": [
+                "all",
+                "local_only",
+                "selected"
+              ]
+            },
+            "sha_pinning_required": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "enabled"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "GET /repos/{owner}/{repo}/actions/oidc/customization/sub": {},
       "GET /repos/{owner}/{repo}/contents/{path}": {
         "query": {
           "ref": {
@@ -20,6 +431,30 @@
           "per_page": {
             "type": "integer"
           }
+        }
+      },
+      "GET /repos/{owner}/{repo}/git/trees/{tree_sha}": {
+        "query": {
+          "recursive": {
+            "type": "string"
+          }
+        }
+      },
+      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "sha": {
+              "type": "string"
+            },
+            "force": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "sha"
+          ],
+          "additionalProperties": false
         }
       },
       "GET /repos/{owner}/{repo}/actions/variables": {

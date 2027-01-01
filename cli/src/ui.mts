@@ -41,7 +41,8 @@ export function createUI(): UIAdapter {
         message,
         placeholder: opts?.placeholder,
         defaultValue: opts?.defaultValue,
-        validate: opts?.validate ? value => opts.validate!(value ?? '') : undefined,
+        // Clack applies the default after validation. Check the same value Enter will submit.
+        validate: opts?.validate ? value => opts.validate!(value || opts.defaultValue || '') : undefined,
         ...streams(),
       })
     },

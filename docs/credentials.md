@@ -1,22 +1,51 @@
 # Set up and rotate lab credentials
 
-Fork the repository into your personal GitHub account, enable Actions
-in your fork and clone it as `origin`. Use a trusted checkout of `main`
-on the owner's computer. [Install the Homelab CLI](cli.md#install-and-update)
-and use your existing provider sign-ins. The command keeps progress in the
-lab's 1Password vault. There is no setup server or bootstrap vault. Never run it from an
-unreviewed branch. Anyone who controls this code would have your provider
-permissions.
+[Install the Homelab CLI](cli.md#install-and-update) on the owner's computer
+and run `homelab init` from any folder. No manual GitHub setup or local Git
+clone is required. Setup creates a new public config repository under your
+personal `github.com` account (default `homelab-config`, with starter config
+files and 13 thin caller workflows pinned to one exact upstream Git SHA in
+`Skarian/homelab`) or links an existing repository you own. Protected
+`production` and `staging` environments and credentials stay on your
+repository, and progress is saved in your lab's 1Password vault. There is no
+setup server or bootstrap vault. Run setup only from a released CLI or
+reviewed code because it uses your provider permissions.
+
+## Move an unfinished lab
+
+A lab vault belongs to one repository. If setup stopped before the lab was
+ever deployed, for example in a combined `homelab` checkout, run
+`homelab init --new homelab-config` to move it to its own repository.
+
+Setup first checks that the old lab is unused. It refuses if `LAB_ENABLED` is
+true, a first deployment was requested, the enrollment Worker is published,
+`hosts.json` on `main` lists a host, a credential rotation is unfinished, a
+staging environment exists or a workflow could still be running. Nothing is
+created until those checks pass and you confirm the move.
+
+| Kept | Replaced for the new repository |
+| --- | --- |
+| Vaults, Cloudflare tokens and buckets | GitHub token. The saved one is never used again. You paste a new one and revoke the old one. |
+| Google Drive access | Tailscale trust for GitHub Actions. Setup removes the old one if it still matches the old repository, otherwise it tells you which ID to review. |
+| Installer code, passwords and contacts | 1Password service account. Setup creates a new one and asks you to revoke the old one. |
+| | LAN recovery key, if an earlier setup kept it on one computer |
+| | Saved credential check and preflight results |
+
+The old repository's files, variables and secrets stay as they are. Setup no
+longer works from there. After an interruption, use the command setup printed.
+Until the move is saved in 1Password the lab still belongs to the old
+repository, and setup checks and asks again.
 
 ## Start with a local check
 
-Run `homelab doctor` on macOS, Linux or Windows. Outside a checkout use
-`homelab doctor --tools-only`. It checks the tools on PATH and reads local
-version and help output where useful. It never signs in, installs software,
-opens a vault or runs a package manager. A tool shown as found may still
-require a login. If a tool is marked inaccessible, check it in the owner's
-normal terminal. An agent sandbox can see a shortcut and still be unable to
-run its target. Check the selected executable before proposing an upgrade.
+Run `homelab doctor` on macOS, Linux or Windows from any folder. It works
+with or without a linked repository (use `--tools-only` to skip repository
+lookup). It checks the tools on PATH and reads local version and help output
+where useful. It never signs in, installs software, opens a vault or runs a
+package manager. A tool shown as found may still require a login. If a tool is
+marked inaccessible, check it in the owner's normal terminal. An agent sandbox
+can see a shortcut and still be unable to run its target. Check the selected
+executable before proposing an upgrade.
 
 If you're unsure about logins, `homelab doctor --providers` asks to check
 GitHub and Cloudflare sessions, local Tailscale connection and 1Password
@@ -77,47 +106,68 @@ runs the command. This can be an editor or agent app. Look for “Data shared
 by 1Password”. Ask before changing that permission, then quit and reopen
 the affected app if the owner approves the change.
 
-If you know the accounts are ready, go directly to `homelab init` to
-minimize repeated reads. Add `--staging` to include [interactive staging](staging.md)
-now or later. The wizard explains each batch before proceeding.
+If you know the accounts are ready, go directly to `homelab init` from any
+folder to minimize repeated reads. Add `--staging` to include
+[interactive staging](staging.md) now or later. Pass `--repo owner/name` to
+override the repository for one command. The wizard explains each batch before
+proceeding.
 
+- **Repository choice and creation** (when unlinked) lets you create a new
+  public config repository under your personal `github.com` account (default
+  `homelab-config`, containing neutral `config/domain`, trial-only
+  `config/tunnels.json`, `terraform/placement.tf`, empty `{}` `hosts.json`,
+  `README.md` and 13 thin caller workflows pinned to one exact upstream Git
+  SHA in `Skarian/homelab`) or verify an existing repository you own. You add
+  your own VM Terraform files later. If GitHub CLI needs OAuth `workflow`
+  scope to publish the starter caller workflows, setup asks before running
+  `gh auth refresh --hostname github.com --scopes workflow` on your signed-in
+  GitHub CLI. You approve repository creation separately and choose whether to
+  save `{repo, id}` locally in `~/.config/homelab/repository.json`. If creation
+  is interrupted after GitHub returns the repository ID, setup saves that
+  numeric ID in `~/.config/homelab/creating.json` so `homelab init --new NAME`
+  can resume while the initial seed stays untouched. Failed creation requests
+  are never retried automatically.
 - **Provider settings** include GitHub ownership, workflows, variables, environment
   rules and secret names, Cloudflare zones, permissions and R2 buckets,
   and local Tailscale status. This step leaves 1Password alone.
 - **Lab vault access** lists accessible vault names and IDs to resolve
   bindings. In the selected lab and optional staging vaults it lists item
   metadata including archived items, then loads only the managed entries,
-  including their secret fields, in memory. It checks recovery vault
-  identity only. Existing Tailscale clients can be tested by requesting
+  including their secret fields, in memory. In the recovery vault it opens
+  only the public half of the LAN recovery key. Existing Tailscale clients can be tested by requesting
   short-lived tokens. The wizard also checks the recovery public key,
   workflows and applicable enrollment state.
 - **Changes** include the missing settings, grants and verification steps
-  shown in the plan. On an inactive fork, setup can [enable individual workflows](https://docs.github.com/en/rest/actions/workflows#enable-a-workflow)
+  shown in the plan. On an inactive repository, setup can
+  [enable individual workflows](https://docs.github.com/en/rest/actions/workflows#enable-a-workflow)
   for future matching events. It lists their names before approval.
   Repository and organization restrictions still apply. You can decline
   before any vault or cloud changes.
 
+`homelab init --new NAME --dry-run` previews only creating a new public
+config repository with no changes and also supports `--allow-providers --json`.
 `homelab init --dry-run` and `homelab credentials status` stop after the
-two read steps and the plan. These commands can still ask to unlock
-1Password. The plan names the Google Drive connections you still need.
-You can use a single personal Google account. The preview leaves your
-browser and Downloads folder alone and makes no Google requests.
-An [agent](cli.md#set-up-a-lab) can run approved batches for you. Have it
-explain what will happen before you approve, including any browser actions.
+provider and vault read steps and the plan. These commands can still ask to
+unlock 1Password. The plan names the Google Drive connections you still need.
+You can use a single personal Google account. The preview leaves your browser
+and Downloads folder alone and makes no Google requests. An
+[agent](cli.md#set-up-a-lab) can run approved batches for you. Have it explain
+what will happen before you approve, including any browser actions.
 
 ## What you need once
 
-Use Node.js 22.18 or later, Git, OpenSSH and the four provider tools below.
-Choose the intended account in each tool before starting. Use an owner-only
-terminal with no transcript or debug logging. The wizard uses hidden
-prompts for tokens. It shows the failing operation and provider errors,
-filters known credentials and prints the [private log path](diagnostics.md).
-Keep this output private.
+Use Node.js 22.18 or later, OpenSSH and the four provider tools below. Git is
+optional and needed only if you edit a local clone directly or rely on legacy
+checkout fallback. Choose the intended account in each tool before starting.
+Use an owner-only terminal with no transcript or debug logging. The wizard
+uses hidden prompts for tokens. It shows the failing operation and provider
+errors, filters known credentials and prints the
+[private log path](diagnostics.md). Keep this output private.
 
 | Tool | Prepare the owner session |
 | --- | --- |
 | [1Password CLI](https://developer.1password.com/docs/cli/get-started/) `op` | Enable [desktop integration](https://www.1password.dev/cli/app-integration). Doctor checks the user, vault, item and [service account](https://developer.1password.com/docs/cli/reference/management-commands/service-account/) flags. The account needs permission to create vaults and service accounts. |
-| [GitHub CLI](https://cli.github.com/manual/gh_auth_login) `gh` | Sign in as the repository owner. Your `origin` needs the current setup workflows on its default branch, `main`. Enable Actions for the fork if GitHub asks for that approval. |
+| [GitHub CLI](https://cli.github.com/manual/gh_auth_login) `gh` | Sign in to your personal `github.com` account. Setup can offer `gh auth login --web` if signed out, ask to add OAuth `workflow` scope (`gh auth refresh --hostname github.com --scopes workflow`) before publishing starter caller workflows, create your public config repository, or verify an existing repository you own. |
 | [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) `cf` | Use `cf auth login` with the active zone, R2 enabled and [account token provisioning](https://developers.cloudflare.com/changelog/post/2026-10-01-account-api-token-provisioning/) plus permission to manage the listed resources. |
 | [Tailscale](https://tailscale.com/docs/reference/tailscale-cli) `tailscale` | Connect to the lab tailnet. Check `tailscale status`. Have an administrator session available for the initial trust setup and future issuer rotations. |
 
@@ -129,10 +179,21 @@ without the local rclone executable.
 
 ## First run or an existing partial setup
 
-1. Run `homelab init`. A new fork lists the active domains in your signed-in
-   Cloudflare profile using an interactive selector, or picks the only zone
-   automatically. A preview saves nothing, so a later setup will ask again
-   if you have several domains.
+1. Run `homelab init` from any folder. When unlinked, choose to create a new
+   public `github.com` config repository (default `homelab-config`,
+   containing neutral `config/domain`, trial-only `config/tunnels.json`,
+   `terraform/placement.tf`, empty `{}` `hosts.json`, `README.md` and 13 thin
+   caller workflows pinned to one exact upstream Git SHA) or connect an
+   existing GitHub repository you own. Approve adding GitHub CLI OAuth
+   `workflow` scope if prompted, approve repository creation if creating a
+   new lab, then choose whether to remember `{repo, id}` locally in
+   `~/.config/homelab/repository.json`. After provider checks, a new
+   repository lists the active domains in your signed-in Cloudflare profile
+   using an interactive selector, or picks the only zone automatically. A
+   preview saves nothing, so a later setup will ask again if you have several
+   domains. On a second computer, run `homelab connect [OWNER/REPO]` (uses
+   GitHub only) to verify and optionally save the repository, then rerun
+   `homelab init` whenever you want to check or resume setup.
 2. Review the vault read scope and confirm with `Yes` (default is `No`).
    After discovery, review the repository, domain, tailnet, URLs, vaults,
    permissions and proposed changes, then confirm to apply. For `example.com`,
@@ -142,13 +203,10 @@ without the local rclone executable.
    with the lab.
 3. Confirm the owner, monitoring and certificate contact addresses. The
    suggested owner is the login of your local Tailscale device. Choose
-   different addresses if necessary. Pick an existing LAN recovery public
-   key or let OpenSSH generate an encrypted Ed25519 key in a new
-   `~/.ssh/homelab-recovery-*/` directory. Enter the passphrase in
-   OpenSSH. Keep a secure backup of the private key. Only the public key
-   goes into 1Password. If interrupted, select the saved `.pub` file when
-   you rerun setup. Review the Let's Encrypt agreement. These prompts run
-   before setup writes cloud resources or changes the checkout. Setup
+   different addresses if necessary. Review the Let's Encrypt agreement.
+   These prompts run before setup writes cloud resources or vault items.
+   1Password then generates the [LAN recovery
+   key](operations.md#lan-recovery-key) in the recovery vault. Setup
    generates the installer OTP, deployment and monitoring passwords, and the optional
    staging password. Never paste a password, key or one-time code into
    a GitHub workflow input or a chat.
@@ -158,10 +216,10 @@ without the local rclone executable.
    checks the exact vaults visible to the job, and probes Worker, R2,
    tunnel, DNS and Tailscale access in production. Only random request
    identifiers and the environment name are workflow inputs.
-5. You can resume with the same command. An unchanged setup reuses its successful
-   verification and performs no writes. It still reads providers. Initial
-   vault reads are batched, and the same Node process runs the CLI calls.
-   [1Password controls authorization](https://www.1password.dev/cli/app-integration-security).
+5. You can resume with `homelab init` from any folder. An unchanged setup
+   reuses its successful verification and performs no writes. It still reads
+   providers. Initial vault reads are batched, and the same Node process runs
+   the CLI calls. [1Password controls authorization](https://www.1password.dev/cli/app-integration-security).
    Keep setup in one terminal session. Locking the app or pausing for
    more than ten minutes can require another approval.
 
@@ -173,14 +231,26 @@ provider rehearsals and restore tests. Keep those checks before activation.
 
 ### Where the selection lives
 
-Setup saves the domain as the GitHub Actions repository variable
-`LAB_DOMAIN` so runners use it immediately. It also updates the local
-[`config/domain`](../config/domain) used by local
-commands. It leaves your changes to that file alone and never commits
-or pushes. You can commit this one non-secret file through your usual
-review process. Run `homelab init` in a fresh clone to synchronize the local
-file if you have not committed it. Public installer media has no lab
+GitHub's repository variable `LAB_DOMAIN` is authoritative so workflows and
+standalone CLI commands share the same domain automatically. A new config
+repository leaves [`config/domain`](../config/domain) neutral. If you work
+inside a legacy local clone that already uses `config/domain`, checkout
+fallback remains supported and setup leaves your own edits to that file
+untouched without committing or pushing. Public installer media has no lab
 configuration. Compare the address at boot with `homelab enrollment status`.
+
+When you choose to remember a verified repository, the CLI writes only
+`{repo, id}` (repository name and GitHub ID) to
+`~/.config/homelab/repository.json`. Commands resolve the repository in order,
+checking `--repo owner/name`, then `HOMELAB_REPO`, then
+`~/.config/homelab/repository.json`, and finally an optional legacy local
+checkout fallback. Protected `production` and `staging` environments and
+credentials stay on your repository. `homelab update` updates only the CLI.
+To update repository workflows manually, use a trusted release commit from
+`Skarian/homelab` `main`, check all 13 caller files plus workflow input and
+event compatibility, and review inventory, Terraform, host files, platform
+placements, tunnel routes and domain changes before merging. A raw SHA from
+someone else's fork is insufficient.
 
 Later runs reuse the pinned domain. A legacy lab with existing credentials
 and no `LAB_DOMAIN` starts from its checked-in domain. Existing
@@ -242,7 +312,7 @@ same account share the same storage and upload budget.
    It accepts one newly created `client_secret_*.json` after its size
    and modification time stabilize and checks the client ID against the
    filename. Press Enter to choose a different path or reuse a previous
-   download. Use a regular file outside the checkout. The original file
+   download. Use a regular file outside any Git repository. The original file
    stays on your computer. Keep it private.
 4. Approve [per-file Drive access](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
    in the browser using the same account. If the Drive API needs activation,

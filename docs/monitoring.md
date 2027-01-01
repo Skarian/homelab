@@ -15,8 +15,10 @@ report time unchanged.
 Monitoring is opt-in. Before enabling it, verify a destination address and a
 sending domain in [Cloudflare Email Service](https://developers.cloudflare.com/email-service/get-started/send-emails/).
 Use a unique random operations token in the dedicated vault's `monitoring`
-Login and put the verified destination in its `email` field. Set the repository
-variable `LAB_MONITORING` to `true` and run Deploy manually on main. The Worker
+Login and put the verified destination in its `email` field. `homelab init`
+saves both. Then run [`homelab feature enable monitoring`](cli.md#turn-on-features),
+which sets the repository variable `LAB_MONITORING` to `true` and runs Deploy.
+Alert emails start muted. Run `homelab alerts resume` to turn them on. The Worker
 takes the sending domain from `config/domain` or its normal deployment override.
 Disposable enrollment trials never load these credentials.
 
@@ -42,8 +44,8 @@ triggers an overdue alert on hosts with a backup requirement.
 Each host checks only the platform VMs assigned to it by Terraform. It checks
 the current VM name and tags before passing a read-only probe through the QEMU
 guest agent. The guest receives no report credential. A stopped VM, an
-unavailable agent or a failed check raises a separate incident, such as
-`first/backup/offline`. The host can still report on itself and the other VM.
+unavailable agent or a failed check that lasts 15 minutes raises a separate
+incident, such as `first/backup/offline`. Setup and a planned reboot stay quiet. The host can still report on itself and the other VM.
 The check never starts a stopped guest.
 
 The probe checks the native dashboard page, daily renewal timer and package

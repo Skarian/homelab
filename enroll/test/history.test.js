@@ -76,6 +76,10 @@ test('only one dispatch can claim, the correct run must finish, and import canno
   expect((await finish('100')).status).toBe(409)
   expect((await history())[0]).toMatchObject({ ...job, result: 'isolated', run: '100' })
   expect(JSON.stringify(await history())).not.toContain(writer.machine)
+  const next = await request()
+  expect((await claim(next)).status).toBe(200)
+  expect((await call('restore/finish', admin, { id: next, run: '100', result: 'refused' })).status).toBe(200)
+  expect((await history()).find(row => row.id === next)).toMatchObject({ result: 'refused' })
 })
 
 test('malformed, platform, same-ID, stale and superseded requests are refused', async () => {
@@ -89,4 +93,18 @@ test('malformed, platform, same-ID, stale and superseded requests are refused', 
   const id = await request()
   await session(store => { store.env.HOSTS = '{"second":{"generation":3}}' })
   expect((await claim(id)).status).toBe(409)
+})
+
+test('bulk backup reports cannot evict a pending restore or a retirement record', async () => {
+  const id = await request()
+  const retirement = { snapshot: job.snapshot, generation: 1, commit: 'b'.repeat(40), run: '789', result: 'deleted' }
+  expect((await call('retire/first', admin, retirement)).status).toBe(200)
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(admin + ':vm-backup:first:1'))
+  const reporter = new Uint8Array(hash).toHex()
+  const points = Array.from({ length: 512 }, (_, i) => `vm/${1000 + i}/2026-12-23T02:32:41Z`)
+  for (let i = 0; i < 2; i++) expect((await call('backup/first', reporter, { result: 'success', points })).status).toBe(200)
+  const rows = await history()
+  expect(rows).toHaveLength(514)
+  expect(rows.slice(0, 2).map(row => row.kind)).toEqual(['restore', 'retire'])
+  expect((await claim(id)).status).toBe(200)
 })

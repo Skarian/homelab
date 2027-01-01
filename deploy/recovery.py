@@ -20,9 +20,10 @@ def op(vault, *args, template=None):
     # Never relay the CLI response or its error text to the job log.
     protect(template)
     try:
+        # op takes even an empty pipe for a template and refuses to create an item.
+        stdin = {"input": json.dumps(template).encode()} if template else {"stdin": subprocess.DEVNULL}
         result = subprocess.run(["op", "item", *args, "--vault", vault, "--format", "json"],
-                                input=json.dumps(template).encode() if template else b"",
-                                capture_output=True, timeout=60, check=True)
+                                capture_output=True, timeout=60, check=True, **stdin)
         return protect(json.loads(result.stdout))
     except Exception as exc:
         exc.operation = "1Password item " + args[0]

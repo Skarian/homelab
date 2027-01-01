@@ -398,6 +398,24 @@ test('a replacement retires old NICs and credentials across ledger recovery', as
   expect((await claim(b)).status).toBe(200)
 })
 
+// tests/live/replacement.sh expects these exact answers from the real Worker.
+test('the console refusals at each step of a replacement match the live trial', async () => {
+  const refused = async () => {
+    const reply = await ready()
+    return [reply.status, await reply.text()]
+  }
+  await claim(a)
+  const ledger = await (await deploy('GET', '/export')).json()
+  await deploy('POST', '/import', {})
+  await deploy('POST', '/import', ledger)
+  await deploy('POST', '/open')
+  expect(await refused()).toEqual([409, 'generation used'])
+  await declare({ 'enroll-test': { generation: 2, replace_generation: 1 } })
+  expect(await refused()).toEqual([409, 'no eligible install'])
+  expect((await claim(b)).status).toBe(200)
+  expect(await refused()).toEqual([409, 'no eligible install'])
+})
+
 test('a replacement requires the recorded generation and exactly one increment', async () => {
   await declare({ 'enroll-test': { generation: 2, replace_generation: 1 } })
   expect((await refusal(a)).status).toBe(403)
@@ -496,36 +514,178 @@ test('first boot reports the failed phase without advancing enrollment or storin
   expect((await host()).retry).toBeUndefined()
 })
 
-test.each([{ run: 123 }, { dispatch_failed: true }, {}])('join dispatches once and permits verification with result %j', async result => {
+// Join, then let the host repeat it as its service does. `replies` answers each dispatch.
+const joining = (nonce, replies, listed, check) => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), async store => {
+  const sent = []
+  store.dispatchDeploy = async (reason, probe, failure) => {
+    sent.push(reason)
+    const reply = replies.shift()
+    if (reply === 'lost') throw Error('response lost')
+    if (reply === 'outage') failure.unknown = true
+    return reply.run ? reply : { dispatch_failed: true }
+  }
+  store.findDeploy = async () => listed.run
+  const join = () => store.enroll(new Request('https://test/enroll/joined', {
+    method: 'POST', headers: { Authorization: `Bearer ${nonce}` }, body: '{"node_id":"n1"}',
+  }), 'joined')
+  const host = () => store.kv.get('host:enroll-test')
+  const elapse = ms => {
+    const { dispatch, ...rest } = host()
+    store.kv.put('host:enroll-test', { ...rest, dispatch: { ...dispatch, next: dispatch.next - ms } })
+  }
+  try { await check({ join, host, elapse, sent }) }
+  finally { delete store.dispatchDeploy; delete store.findDeploy }
+})
+
+test('an accepted deployment is requested once', async () => {
   const nonce = nonceOf(await (await claim()).text())
   await keys(nonce)
-  await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), async store => {
-    const join = () => store.enroll(new Request('https://test/enroll/joined', {
-      method: 'POST', headers: { Authorization: `Bearer ${nonce}` }, body: '{"node_id":"n1"}',
-    }), 'joined')
-    let attempts = 0
-    store.dispatchDeploy = async () => {
-      attempts++
-      if (result.run || result.dispatch_failed) return result
-      throw Error('response lost')
-    }
-    try {
-      expect((await join()).status).toBe(200)
-      const host = store.kv.get('host:enroll-test')
-      expect(host).toMatchObject({ state: 'joined', node_id: 'n1', address: '100.64.0.1' })
-      expect(host.authkey).toBeUndefined()
-      expect(host.run).toBe(result.run)
-      expect(host.dispatch_failed).toBe(result.dispatch_failed)
-      expect((await join()).status).toBe(200)
-      expect(attempts).toBe(1)
-    } finally {
-      delete store.dispatchDeploy
-    }
+  await joining(nonce, [{ run: 123 }], {}, async ({ join, host, sent }) => {
+    expect((await join()).status).toBe(200)
+    expect((await join()).status).toBe(200)
+    expect(sent).toEqual(['enrolled enroll-test'])
+    expect(host()).toMatchObject({ state: 'joined', node_id: 'n1', address: '100.64.0.1', run: 123 })
+    expect(host().authkey).toBeUndefined()
   })
-  expect((await statusPage()).includes('Dispatch unconfirmed')).toBe(!result.run)
-  expect((await deploy('POST', '/verified/enroll-test', { commit: 'manual' })).status).toBe(200)
+  expect((await statusPage('application/json')).hosts[0]).toMatchObject({ state: 'joined', run: 123, last_seen: expect.any(String) })
   expect(await statusPage()).not.toContain('Dispatch unconfirmed')
-  expect((await refusal()).status).toBe(409)
+})
+
+test('a refused deployment is retried with a growing delay and shown until it succeeds', async () => {
+  const nonce = nonceOf(await (await claim()).text())
+  await keys(nonce)
+  await joining(nonce, [{ dispatch_failed: true }, { dispatch_failed: true }], {}, async ({ join, host, elapse, sent }) => {
+    expect((await join()).status).toBe(503)
+    expect(host()).toMatchObject({ state: 'joined', dispatch_failed: true })
+    expect((await join()).status).toBe(503)
+    expect(sent).toHaveLength(1)
+    elapse(30_000)
+    expect((await join()).status).toBe(503)
+    elapse(30_000)
+    expect((await join()).status).toBe(503)
+    expect(sent).toHaveLength(2)
+  })
+  expect((await statusPage('application/json')).hosts[0]).toMatchObject({ dispatch: 'refused' })
+  expect(await statusPage()).toContain('GitHub refused the deployment')
+  await joining(nonce, [{ run: 9 }], {}, async ({ join, host, elapse }) => {
+    elapse(60_000)
+    expect((await join()).status).toBe(200)
+    expect(host()).not.toHaveProperty('dispatch')
+    expect(host()).not.toHaveProperty('dispatch_failed')
+  })
+})
+
+test.each(['lost', 'outage'])('after a %s reply the Worker adopts the run it finds and otherwise waits before asking again', async reply => {
+  const nonce = nonceOf(await (await claim()).text())
+  await keys(nonce)
+  const listed = {}
+  await joining(nonce, [reply, reply], listed, async ({ join, host, elapse, sent }) => {
+    expect((await join()).status).toBe(503)
+    expect(host().dispatch_failed).toBeUndefined()
+    expect((await join()).status).toBe(503)
+    expect(sent).toHaveLength(1)
+    elapse(120_000)
+    expect((await join()).status).toBe(503)
+    expect(sent).toHaveLength(2)
+    listed.run = 456
+    expect((await join()).status).toBe(200)
+    expect(sent).toHaveLength(2)
+    expect(host().run).toBe(456)
+  })
+})
+
+test('the run lookup accepts only a deployment requested for the same host', async () => {
+  const urls = []
+  vi.stubGlobal('fetch', async url => {
+    urls.push(new URL(url))
+    return Response.json({ workflow_runs: [{ id: 5, display_title: 'Enrollment dispatch check' }, { id: 6, display_title: 'Live trial abc' },
+      { id: 7, display_title: 'Deploy' }, { id: 9, display_title: 'Enrollment deployment enrolled node1' },
+      { id: 8, display_title: 'Enrollment deployment enrolled node1' }, { id: 4, display_title: 'Enrollment deployment enrolled node10' }] })
+  })
+  try {
+    expect(await runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')),
+      store => store.findDeploy('node1', Date.UTC(2026, 11, 30, 12)))).toBe(8)
+    expect(urls[0].pathname).toBe('/repos/example/homelab/actions/workflows/deploy.yml/runs')
+    expect(urls[0].searchParams.get('created')).toBe('>=2026-12-30T11:59:58Z')
+  } finally { vi.unstubAllGlobals() }
+})
+
+test('a host that missed the reply to its join stops retrying after verification, and nobody else can', async () => {
+  const nonce = nonceOf(await (await claim()).text())
+  await keys(nonce)
+  const join = (token, node_id = 'n1') => call('POST', '/enroll/joined', token, { node_id })
+  expect((await join(nonce)).status).toBe(200)
+  await deploy('POST', '/verified/enroll-test', { commit: 'manual' })
+  const before = (await (await deploy('GET', '/hosts')).json()).hosts
+  expect(before['enroll-test']).not.toHaveProperty('retired_nonce')
+  expect((await join(nonce)).status).toBe(200)
+  expect((await join(nonce, 'n2')).status).toBe(401)
+  expect((await join('0'.repeat(64))).status).toBe(401)
+  expect((await keys(nonce)).status).toBe(401)
+  expect((await call('POST', '/enroll/retry', nonce, { phase: 'confirm', code: 1 })).status).toBe(401)
+  expect((await (await deploy('GET', '/hosts')).json()).hosts).toEqual(before)
+  await declare({ 'enroll-test': { generation: 2 } })
+  await claim()
+  expect((await join(nonce)).status).toBe(401)
+})
+
+const diagnosed = async action => (await (await deploy('GET', '/diagnostics')).json()).events.filter(e => e.action === action)
+const forget = () => runInDurableObject(env.STORE.get(env.STORE.idFromName('enrollment')), store => {
+  store.memory.faults.clear()
+  for (const [key] of store.kv.list({ prefix: 'diag:' })) store.kv.delete(key)
+})
+
+test('a used generation and a changed approval are explained on the console and in the lab history', async () => {
+  await forget()
+  await claim()
+  for (let i = 0; i < 3; i++) {
+    const reply = await ready()
+    expect([reply.status, await reply.text()]).toEqual([409, 'generation used'])
+  }
+  const used = await diagnosed('Start another install')
+  expect(used).toHaveLength(1)
+  expect(used[0]).toMatchObject({ host: 'enroll-test', generation: 1, message: expect.stringContaining('already used') })
+  // Another machine learns nothing about the bound one.
+  expect(await (await call('POST', '/ready', '', { network_interfaces: [{ mac: b }] })).text()).toBe('no eligible install')
+})
+
+test('only a live install grant can add an installer console failure', async () => {
+  await forget()
+  const send = (token, detail = 'Disk changed') => call('POST', '/installer', token, { detail })
+  expect((await send('')).status).toBe(401)
+  const { token } = await (await authorize(new TOTP({ secret: seed }).generate())).json()
+  expect((await send('wrong')).status).toBe(401)
+  expect((await send(token, 5)).status).toBe(400)
+  expect((await send(token, 'Disk changed ' + token + 'x'.repeat(9000))).status).toBe(200)
+  const [entry] = await diagnosed('Installer console')
+  expect(entry).toMatchObject({ host: 'enroll-test', generation: 1 })
+  expect(entry.message).not.toContain(token)
+  expect(entry.message.length).toBeLessThan(4100)
+  await deploy('POST', '/close')
+  expect((await send(token)).status).toBe(401)
+})
+
+test('a stalled or failed Proxmox install is visible before first boot', async () => {
+  await forget()
+  const nonce = nonceOf(await (await claim()).text())
+  await call('POST', '/enroll/progress', nonce, { phase: 'installer' })
+  const view = async () => (await statusPage('application/json')).hosts[0]
+  expect(await view()).toMatchObject({ state: 'answered', phase: 'installer', last_seen: expect.any(String) })
+  await call('POST', '/enroll/retry', nonce, { phase: 'installer', code: 1, detail: 'no space on /dev/sda' })
+  expect(await view()).toMatchObject({ retry: { phase: 'installer', code: 1, count: 1 } })
+  expect(JSON.stringify(await view())).not.toContain('no space')
+  expect(await diagnosed('Proxmox installer')).toHaveLength(1)
+})
+
+test('deployment progress keeps an optional run attempt', async () => {
+  const nonce = nonceOf(await (await claim()).text())
+  await keys(nonce)
+  const send = fields => deploy('POST', '/progress', { hosts: ['enroll-test'], commit: 'c1', run: '5', stage: 'Apply', ...fields })
+  await send({})
+  expect((await (await deploy('GET', '/hosts')).json()).hosts['enroll-test'].deployment).not.toHaveProperty('attempt')
+  await send({ attempt: 2 })
+  expect((await statusPage('application/json')).hosts[0]).toMatchObject({ run: '5', attempt: '2', stage: 'Apply' })
+  expect((await send({ attempt: 'many' })).status).toBe(400)
 })
 
 async function statusPage(accept = 'text/html') {
@@ -552,7 +712,35 @@ test('owner enrollment checks disclose generations and lockout without machine c
   const nonce = nonceOf(await (await claim()).text())
   expect((await keys(nonce)).status).toBe(200)
   await declare({ 'enroll-test': { generation: 2 } })
-  expect((await read()).hosts).toEqual([{ ...pending, generation: 2, recorded: 1, state: 'registered' }])
+  expect((await read()).hosts).toEqual([{ ...pending, generation: 2, recorded: 1 }])
+  expect(await statusPage()).toContain('Waiting for USB, generation 2')
+})
+
+test('opening enrollment is bound to the hosts the owner reviewed', async () => {
+  const pending = { name: 'enroll-test', generation: 1, recorded: null, state: 'pending' }
+  const read = () => statusPage('application/json')
+  const open = approved => exports.default.fetch('https://enroll.test/open', { method: 'POST', body: JSON.stringify({ approved }),
+    headers: { Authorization: 'Bearer deploy-test-token', Accept: 'application/json' } })
+  await deploy('POST', '/close')
+  await declare({ second: { generation: 1 } })
+  expect((await open([pending])).status).toBe(409)
+  expect((await read()).open).toBe(false)
+  for (const invalid of [null, 'enroll-test', [null], []]) expect((await open(invalid)).status).toBe(409)
+
+  // A valid approval stops applying when a later deployment changes the target.
+  await declare(hosts)
+  expect((await open([pending])).status).toBe(200)
+  expect((await ready()).status).toBe(200)
+  const code = new TOTP({ secret: seed }).generate()
+  const { token } = await (await authorize(code)).json()
+  await declare({ second: { generation: 1 } })
+  expect(await (await ready()).text()).toBe('approval changed')
+  expect((await answer(a, token)).status).toBe(409)
+  expect(await read()).toMatchObject({ open: true, stale: true })
+  expect((await open([{ ...pending, name: 'second' }])).status).toBe(200)
+  expect(await read()).not.toHaveProperty('stale')
+  expect((await ready()).status).toBe(200)
+  expect(await (await deploy('GET', '/export')).json()).not.toHaveProperty('approval')
 })
 
 test('only a whole-VM report can satisfy the VM deadline and redeploy preserves its evidence', async () => {

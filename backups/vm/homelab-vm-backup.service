@@ -9,3 +9,4 @@ TimeoutStartSec=18h
 TimeoutStopSec=5min
 UMask=0077
 ExecStart=/usr/local/sbin/homelab-vm-backup
+ExecStopPost=/usr/local/sbin/homelab-vm-backup --deliver

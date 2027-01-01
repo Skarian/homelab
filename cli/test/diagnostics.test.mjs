@@ -195,7 +195,7 @@ test('an HTTPS rejection retains a long nested message, operation, request ID, s
 test('full child stderr, exit, cause and timeout survive. Command data, stdout and environment stay private', async t => {
   const { io, dir } = setup(t)
   await io.run('node', ['-e', 'console.log("private stdout")'])
-  assert.equal(readdirSync(dir).length, 0)
+  assert.match(readFileSync(io.diagnostics.path, 'utf8'), /"event":"exit"/)
   const script = "process.stdin.resume(); console.log('sensitive stdout'); console.error('line one\\nline two', process.env.CLIENT_SECRET, 'tskey-api-test-secret'); process.exitCode = 7"
   await assert.rejects(io.run('node', ['-e', script, 'argument-should-stay-private'],
     { data: 'input-should-stay-private', env: { CLIENT_SECRET: secret }, reason: 'Command failed' }), /exit 7\nline one\nline two/)
@@ -278,7 +278,7 @@ test('Cloudflare envelopes with successful process exit keep nested errors inclu
   assert.doesNotMatch(readFileSync(io.diagnostics.path, 'utf8'), /NEVER_ECHO/)
 })
 
-test('private logging failures cannot replace the original error and successful commands create no files', t => {
+test('private logging failures cannot replace the original error', t => {
   const { dir } = setup(t)
   const file = join(dir, 'ordinary-file')
   writeFileSync(file, 'untouched')
@@ -306,13 +306,16 @@ test('the installed entry point returns one JSON diagnostic, and logs replays th
   const log = run('logs')
   assert.equal(log.data.path, result.diagnostics.file)
   assert.equal(log.data.events[0].command, 'health')
-  assert.match(log.data.events.at(-1).message, /explicitly/)
+  assert.match(log.data.events.at(-2).message, /explicitly/)
+  assert.deepEqual([log.data.events.at(-1).event, log.data.events.at(-1).exit], ['finish', 1])
+  assert.equal(log.data.events[0].id, result.diagnostics.id)
+  assert.ok(log.data.path.endsWith(result.diagnostics.id + '.jsonl'))
   writeFileSync(log.data.path, '{"message":"NEVER_ECHO', { flag: 'a' })
   const partial = run('logs')
   assert.equal(partial.ok, false)
   assert.deepEqual(partial.data.events, log.data.events)
   assert.match(partial.data.issues[0], /invalid diagnostic record on line/)
-  assert.deepEqual(readdirSync(dir), [log.data.path.split(/[\\/]/).at(-1)])
+  assert.deepEqual(readdirSync(dir).filter(name => name !== 'logs'), [log.data.path.split(/[\\/]/).at(-1)])
 })
 
 test('logs reads only matching R2 keys and the requested attempt using the owner profile, without touching the vault', async t => {

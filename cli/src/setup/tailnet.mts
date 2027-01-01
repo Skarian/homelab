@@ -18,6 +18,13 @@ export const federation = {
 const host = 'api.tailscale.com'
 const idPattern = /^[A-Za-z0-9_-]+$/
 
+export function trustBinding(env: Environment) {
+  const fields = federation[env.name].slice(0, 2).map(key => env.get(key))
+  // Retain existing name-only receipts. A subject change needs fresh verification.
+  if (env.github.subject !== 'repo:' + env.github.repo) fields.push(env.github.subject)
+  return fields
+}
+
 export async function verifyClient(io: IO, client: string, secret: string) {
   const result = await io.request(host, '/api/v2/oauth/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -67,8 +74,8 @@ export class Tailnet implements Issuer {
     const complete = Object.values(slots).every(([title]) => clientFields.every(k => journal.vault.get(title, k)))
     const binding = this.policyBinding(journal.vault.get('dashboards', 'owner'))
     const targets = staging ? [env, staging] : [env]
-    return !complete || !!(staging && !staging.get('STAGING_VIP')) || targets.some(target => {
-      const pair = federation[target.name].slice(0, 2).map(k => target.get(k))
+    return !complete || !!journal.state.moved?.trust || !!(staging && !staging.get('STAGING_VIP')) || targets.some(target => {
+      const pair = trustBinding(target)
       return !pair.every(Boolean) || stable(journal.state.trust?.[target.name]) !== stable(pair) ||
         journal.state.policy?.[target.name] !== binding
     })
@@ -162,8 +169,9 @@ export class Tailnet implements Issuer {
   async federation(env: Environment) {
     const [client, audience, tag] = federation[env.name]
     const target = 'GitHub Actions trust for ' + env.name + ' (' + tag + ')'
+    check(env.github.subject, 'Check the GitHub Actions OIDC subject before creating Tailscale trust.')
     const spec = { keyType: 'federated', issuer: 'https://token.actions.githubusercontent.com',
-      subject: `repo:${env.github.repo}:environment:${env.name}`, scopes: ['auth_keys'], tags: [tag] }
+      subject: env.github.subject + ':environment:' + env.name, scopes: ['auth_keys'], tags: [tag] }
     // GitHub permits longer names, dots and underscores. Preserve existing
     // labels when possible, and always bind the actual, unmodified subject.
     const prefix = `homelab-${env.name}-`
@@ -192,13 +200,33 @@ export class Tailnet implements Issuer {
       const policy = journal.state.policy ??= {}
       for (const target of staging ? [env, staging] : [env]) {
         await this.io.stage('Checking GitHub Actions trust for ' + target.name + '...', () => this.federation(target))
-        saved[target.name] = federation[target.name].slice(0, 2).map(k => target.get(k))
+        saved[target.name] = trustBinding(target)
         policy[target.name] = this.policyBinding(owner)
       }
+      await this.retireMoved(journal)
     }
     await this.io.working('Checking Tailscale clients and saving credentials...', () =>
       issue(journal, this, Object.entries(slots).map(([slot, [title]]) => [slot, title, clientFields]), rotate))
     await env.setVariable('PLATFORM_TAILNET', this.suffix)
+  }
+
+  // After a move, remove the trust for the old repository. Delete only the
+  // recorded credential, and only if it still belongs to that repository.
+  private async retireMoved(journal: Journal) {
+    const old = journal.state.moved?.trust
+    if (!old) return
+    // Save the new trust first, so an interruption cannot lose both.
+    await journal.save()
+    const rows = (await this.api('list existing trust credentials', 'tailnet/-/keys?all=true'))?.keys
+    check(Array.isArray(rows), 'Tailscale returned an invalid credential list. Check trust credentials before retrying.')
+    if (rows.some(row => row?.id === old.id && !row.invalid)) {
+      const key = await this.details(old.id, 'the old GitHub trust')
+      if (key?.id === old.id && key.keyType === 'federated' && key.subject === old.subject)
+        await this.api('revoke the old GitHub trust', 'tailnet/-/keys/' + old.id, 'DELETE')
+      else this.io.warn(`Tailscale credential ${old.id} no longer matches ${old.subject}. Setup left it alone. Review it at ${this.console}.`)
+    }
+    delete journal.state.moved.trust
+    await journal.save()
   }
 
   async finalize(journal: Journal) {

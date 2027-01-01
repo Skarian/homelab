@@ -16,6 +16,8 @@ import dashboards
 import enrollment
 import recovery
 
+# Read before setUp clears the environment. A lab's own repository only holds callers.
+WORKFLOWS = Path(os.environ.get("HOMELAB_WORKFLOWS", Path(__file__).resolve().parents[1] / ".github/workflows"))
 REFERENCE = "42bced4d-4f19-4233-a9b0-21b95d0b7944"
 ENV = dict(HOMELAB_REPORT_ERRORS="true", GITHUB_ACTIONS="true", GITHUB_REF="refs/heads/main",
            GITHUB_RUN_ID="12345", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="deploy", DOMAIN="lab.test", GITHUB_SHA="a"*40,
@@ -123,6 +125,11 @@ subprocess.run([sys.executable, "-c", "import sys;print('hidden-stdout'); print(
                        {"GITHUB_REF": "refs/pull/1/merge"}, {"GITHUB_ACTIONS": ""}, {"HOMELAB_REPORT_ERRORS": ""}):
             with patch.dict(os.environ, change):
                 self.assertIn("No private upload", diag.report("Deploy", ValueError("internal"), "Check."))
+        for domain, shown in (("lab.test", True), ("lab.example.com", False), ("lab.test.example.com", False)):
+            with patch.dict(os.environ, DOMAIN=domain, HOMELAB_TEST_DETAILS="true", LIVE_TEST="1"), \
+                    patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertNotIn("internal", diag.report("Deploy", ValueError("internal"), "Check."))
+                self.assertEqual("internal" in err.getvalue(), shown)
         post.assert_not_called()
 
     @patch("enrollment.enrollment", side_effect=OSError("hidden-connection"))
@@ -163,6 +170,32 @@ subprocess.run([sys.executable, "-c", "import sys;print('hidden-stdout'); print(
             self.assertEqual(save.call_args.args[0]["message"], large)
             self.assertEqual(save.call_count, 2)
             post.assert_called_once()
+
+    def test_command_id_reaches_records_and_the_worker_only_when_valid(self):
+        for command, expected in (("0123456789ab", "0123456789ab"), ("", None), ("0123456789AB", None), ("x\r\nEvil: 1", None)):
+            with patch.dict(os.environ, HOMELAB_COMMAND=command), patch("enrollment.http.client.HTTPSConnection") as conn:
+                response = conn.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps({"id": REFERENCE}).encode()
+                diag.send("Deploy", "failed")
+                request = conn.return_value.request.call_args.kwargs
+                self.assertEqual(request["headers"].get("X-Homelab-Command"), expected)
+                # The Worker refuses any other field with HTTP 400.
+                self.assertEqual(set(json.loads(request["body"])), {"action", "message", "run", "attempt", "job", "commit"})
+                saved = {}
+                with patch("subprocess.run", side_effect=lambda args, **_: saved.update(json.loads(Path(args[-1]).read_text()))), \
+                        patch.dict(os.environ, AWS_ACCESS_KEY_ID="id", AWS_SECRET_ACCESS_KEY="key", AWS_ENDPOINT_URL_S3="https://r2.test"):
+                    diag.send("Deploy", "failed", state_only=True)
+                self.assertEqual(saved.get("command"), expected)
+
+    def test_first_activation_and_tunnel_errors_have_a_private_destination(self):
+        text = (WORKFLOWS / "deploy.yml").read_text(encoding="utf-8")
+        forward = text[text.index("- &reporting-step"):text.index("- name: Remove temporary recovery hashes")]
+        for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL_S3"):
+            self.assertIn(name + ": ", forward)
+        tunnel = text[text.index("- name: Reconcile the declared Cloudflare tunnels"):]
+        self.assertIn("HOMELAB_REPORT_ERRORS: 'true'", tunnel[:tunnel.index("- *reporting-login")])
+        self.assertIn("if: failure() && env.HOMELAB_ERROR_QUEUED == 'true'\n", text)
 
     @patch("enrollment.enrollment")
     def test_failure_before_deployment_credentials_only_queues_a_private_file(self, post):

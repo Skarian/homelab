@@ -22,8 +22,12 @@ import tailnet
 class PrivateAccess(unittest.TestCase):
     def test_owner_and_issuer_never_fall_back_to_another_realm(self):
         issuer = "https://homelab-idp.lab.ts.net"
-        owner = "owner@lab.test"
-        for role in ("management", "backup"):
+        for role, owner, claim in (
+            ("management", "owner@lab.test", "owner@lab.test"), ("backup", "owner@lab.test", "owner@lab.test"),
+            # The pinned issuer sends these forms for logins without an email address.
+            ("management", "alice@github", "alice@github.homelab-idp.lab.ts.net"),
+            ("backup", "alice@passkey", "alice@passkey.homelab-idp.lab.ts.net"),
+        ):
             members, grants, registrations, tokens = [], [], [], []
 
             def api(path, method="GET", data=None):
@@ -34,7 +38,7 @@ class PrivateAccess(unittest.TestCase):
                     return registrations[0]
                 if path == "access/domains":
                     return [{"realm": "pam"}]
-                if path == "access/users/owner%40lab.test%40tailscale/token":
+                if path == f"access/users/{claim.replace('@', '%40')}%40tailscale/token":
                     return tokens
                 rows = {"config/access/openid": registrations, "access/users": members,
                         "access/acl": grants}[path]
@@ -55,7 +59,7 @@ class PrivateAccess(unittest.TestCase):
             self.assertEqual(configure(), {"realm": "tailscale"})
             self.assertEqual([len(registrations), len(members), len(grants)], [1, 1, 1])
             self.assertFalse(registrations[0]["autocreate"])
-            self.assertEqual(grants[0]["ugid"], "owner@lab.test@tailscale")
+            self.assertEqual(grants[0]["ugid"], claim + "@tailscale")
             self.assertEqual(grants[0]["roleid"], "Administrator" if role == "management" else "Audit")
             with self.assertRaisesRegex(ValueError, "unrelated"):
                 identity.realm(api, role, issuer, owner, "b"*32, "wrong"*6)
@@ -79,6 +83,16 @@ class PrivateAccess(unittest.TestCase):
             members.append({"userid": "other@lab.test@tailscale"})
             with self.assertRaises(ValueError):
                 configure()
+
+    def test_owner_login_stays_strict(self):
+        for owner in ("alice", "alice@gitlab", "alice@github.", "a b@github", "alice@github\n", "@passkey",
+                      "alice/x@github", "alice@evil@github", "\u00e9ve@github", "owner@lab"):
+            with self.subTest(owner), self.assertRaisesRegex(ValueError, "Invalid owner login"):
+                identity.realm(Mock(), "backup", "https://homelab-idp.lab.ts.net", owner, "a"*32)
+            with patch.dict(os.environ, PLATFORM_TAILNET="lab.ts.net", DASHBOARD_OWNER=owner), \
+                    patch("dashboards.login") as login, self.assertRaisesRegex(ValueError, "must be a Tailscale login"):
+                dashboards.single_sign_on({"management": Mock()}, "lab.test", "vault")
+            login.assert_not_called()
 
     @patch("identity.public_key", return_value={"kid": "local"})
     @patch("identity.discovery")
@@ -200,6 +214,20 @@ class PrivateAccess(unittest.TestCase):
             else:
                 with self.assertRaises(ValueError):
                     certificates.account(api, "https://acme.lab.test", "test@lab.test", "terms")
+
+    @patch("certificates.time.sleep")
+    def test_a_failed_acme_order_is_retried_but_not_forever(self, _sleep):
+        failed = {"status": "stopped", "exitstatus": "wrong length for y"}
+        api = Mock(side_effect=["UPID:a", failed, "UPID:b", {"status": "stopped", "exitstatus": "OK"}])
+        certificates.order(api, "config/acme/account", "POST", {})
+        self.assertEqual(api.call_count, 4)
+        api = Mock(side_effect=["UPID:a", failed] * 3)
+        with self.assertRaisesRegex(ValueError, "wrong length"):
+            certificates.order(api, "config/acme/account", "POST", {})
+        with patch("certificates.time.monotonic", side_effect=[0, 1, 2, 61]):
+            api = Mock(side_effect=["UPID:a", failed])
+            with self.assertRaises(ValueError):
+                certificates.order(api, "config/acme/account", "POST", {})
 
     def test_dns_rejects_other_names_and_addresses_before_connecting(self):
         for name, address in [("work.lab.test", "100.100.0.1"), ("home.lab.test", "100.63.255.255"),

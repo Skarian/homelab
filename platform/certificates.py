@@ -37,11 +37,25 @@ def wait(api, task):
     raise TimeoutError(f"Native ACME task {task} did not finish within 240s. Last state {status}") from last_failure
 
 
+def order(api, *request):
+    # A dropped connection, or an account key the server rejects, passes on a new try.
+    # Stop early enough for the caller, which allows six minutes in total.
+    started = time.monotonic()
+    for attempt in range(3):
+        try:
+            return wait(api, api(*request))
+        except ValueError as error:
+            if attempt == 2 or time.monotonic() - started > 60:
+                raise
+            print(f"{error}. Trying again.", file=sys.stderr)
+            time.sleep(5)
+
+
 def account(api, directory, contact, terms):
     if PROFILE not in {a["name"] for a in api("config/acme/account")}:
         require(contact and terms, "An ACME contact and accepted terms are required")
-        wait(api, api("config/acme/account", "POST", {"name": PROFILE, "directory": directory,
-                                                      "contact": contact, "tos_url": terms}))
+        order(api, "config/acme/account", "POST", {"name": PROFILE, "directory": directory,
+                                                   "contact": contact, "tos_url": terms})
     entry = api("config/acme/account/" + PROFILE)
     # Let's Encrypt no longer retains contact addresses on all accounts.
     require(entry["directory"] == directory and entry["account"]["status"] == "valid"
@@ -79,9 +93,9 @@ def certificate(dashboard, fqdn):
     cert, = [c for c in api(endpoint + "info") if c["filename"] == filename]
     if [name.removeprefix("DNS: ") for name in cert["san"]] != [fqdn]:
         require(cert["issuer"] == cert["subject"], "Refuse to replace an unrelated certificate")
-        wait(api, api(endpoint + "acme/certificate", "POST", {"force": False}))
+        order(api, endpoint + "acme/certificate", "POST", {"force": False})
     elif cert["notafter"] <= time.time() + 21 * 86400:
-        wait(api, api(endpoint + "acme/certificate", "PUT", {"force": True}))
+        order(api, endpoint + "acme/certificate", "PUT", {"force": True})
     context = ssl.create_default_context()
     for attempt in range(10):
         try:

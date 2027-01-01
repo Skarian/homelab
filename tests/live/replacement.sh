@@ -32,11 +32,12 @@ wait_for_guest() {
     sleep 15
   done
 }
+# The Worker names a used generation. Every other refusal stays generic.
 expect_old_nic_refused() {
-  local code
+  local code reason=$1
   code=$(curl -sS -o "$work/refusal" -w '%{http_code}' --data-binary "@$work/replay.json" "$ENROLL_URL/ready")
-  test "$code" = 409
-  grep -Fx 'no eligible install' "$work/refusal"
+  [[ $code == 409 && $(<"$work/refusal") == "$reason" ]] ||
+    { echo "Expected refusal 409 '$reason', got $code '$(head -c 200 "$work/refusal")'" >&2; return 1; }
 }
 
 # The callback is still waiting for ready-2.json. Reboot the empty QEMU
@@ -153,7 +154,7 @@ boot_test_host() {
   echo "$vm_pid" > "$vm/pid"
   enter_address "boot-$1" "${ENROLL_URL#https://}" "${ENROLL_URL#https://}" 'Installer code'
   progress "Virtual USB boot to installer prompt took $((SECONDS-usb_start)) seconds"
-  if [[ $1 == 2 ]]; then expect_old_nic_refused; fi
+  if [[ $1 == 2 ]]; then expect_old_nic_refused 'no eligible install'; fi
   enter_code "boot-$1"
   grep -aFx "iso-test:Host $TEST_HOST, generation $1" <(tr -d '\r' < "$vm/serial")
   grep -aF '/dev/vda (163840 MiB)' "$vm/serial"
@@ -224,7 +225,7 @@ replace_test_host() {
   trial_api hosts | jq -e --arg h "$TEST_HOST" '.open == false and .hosts[$h].state == "verified"'
   trial_api open -X POST
   jq --arg k "host:$TEST_HOST" '{network_interfaces:[{mac:.[$k].macs[0]}]}' "$work/restored.json" > "$work/replay.json"
-  expect_old_nic_refused
+  expect_old_nic_refused 'generation used'
   progress "Replay refused. Authorizing generation 2 on a blank disk with a new NIC"
   jq '.vars.HOSTS |= (fromjson | .[].generation=2 | .[].replace_generation=1 | tojson)' "$work/wrangler.json" > "$work/reinstall.json"
   trial_login 2
@@ -232,7 +233,7 @@ replace_test_host() {
   mv "$work/next.json" "$work/secrets.json"
   publish "$work/reinstall.json"
   boot_test_host 2
-  expect_old_nic_refused
+  expect_old_nic_refused 'no eligible install'
   trial_api hosts | jq -e --arg h "$TEST_HOST" '.hosts[$h]' > "$work/replacement.json"
   jq -e '.macs == ["52:54:00:12:34:52"] and .retired_macs == ["52:54:00:12:34:51"]' "$work/replacement.json"
   progress "Full recovery took $((SECONDS-start)) seconds. Verified the encrypted Delphi backup and Terraform adoption."

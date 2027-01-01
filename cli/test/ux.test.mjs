@@ -15,6 +15,8 @@ import { usb } from '../dist/usb.mjs'
 import { doctor } from '../dist/doctor.mjs'
 import { installRelease, releaseInfo } from '../dist/update.mjs'
 import { Providers, domain } from './providers.mjs'
+import { Standalone } from './rehearsal/github.mjs'
+import { remember } from '../dist/repository.mjs'
 
 const nativeEnv = process.env
 const fixtureKeys = [
@@ -131,6 +133,31 @@ test('real Clack prompts enforce default-deny confirm, arrow-key select, default
     assert.equal(token, secret)
     assert.equal(screen().includes(secret), false)
   })
+})
+
+test('repository prompt validates the name Enter will select for new, taken and interrupted labs', { timeout: 5000 }, async t => {
+  for (const scenario of ['new', 'taken', 'resume']) {
+    const p = new Standalone(t)
+    p.created = scenario !== 'new'
+    if (scenario === 'resume') {
+      p.repo = 'owner/second-lab'
+      remember(p, p.repo, p.repoId, true)
+    }
+    await withTTY(async ({ io, send, screen }) => {
+      p.ask = (message, options) => {
+        if (scenario === 'taken') send('\r', 'second-lab', '\r')
+        else send('\r')
+        return io.ask(message, options)
+      }
+      const { data } = await p.execute('init', { 'dry-run': true })
+      assert.equal(data.repo, scenario === 'new' ? 'owner/homelab-config' : 'owner/second-lab')
+      assert.equal(data.create, scenario !== 'resume')
+      const rendered = stripVTControlCharacters(screen())
+      assert.ok(rendered.includes(scenario === 'resume' ? '(default second-lab)' : '(default homelab-config)'))
+      assert.equal(rendered.includes('already exists'), scenario === 'taken')
+      assert.doesNotMatch(rendered, /Use letters, numbers/)
+    })
+  }
 })
 
 test('help groups commands by task and unknown commands suggest close matches without echoing secrets', () => {
@@ -400,14 +427,15 @@ test('dry-run and prepare follow-up commands preserve exact groups, flags and --
   assert.match(initPreview.text, /homelab init --staging --domain example\.test/)
   assert.doesNotMatch(initPreview.text, /--yes|--allow-/)
   assert.doesNotMatch(initPreview.text, /no hosts active/i)
-  const readPrompts = p.output.filter(line => line.includes('(read-only)'))
+  const readPrompts = p.output.filter(line => /^Check (your GitHub|1Password for)/.test(line))
   assert.equal(readPrompts.length, 2)
   assert.doesNotMatch(readPrompts[0], /Step 1 of 2|Step 2 of 2/)
   assert.doesNotMatch(readPrompts[1], /Step 1 of 2|Step 2 of 2/)
-  assert.match(readPrompts[0], /GitHub\s+ownership/)
-  assert.match(readPrompts[1], /Secrets\s+managed lab items in example\.test/)
-  assert.match(readPrompts[1], /Recovery\s+verify .* ID only/)
-  assert.match(readPrompts[1], /unlock this terminal/)
+  assert.match(readPrompts[0], /GitHub.*repository.*secret names/)
+  assert.doesNotMatch(readPrompts[0], /owner\/homelab/)
+  assert.match(readPrompts[1], /example\.test vault exists.*managed homelab credentials/)
+  assert.match(readPrompts[1], /recovery vault.*only the public half of its LAN recovery key/)
+  assert.match(readPrompts[1], /ask you to unlock/)
   assert.doesNotMatch(initPreview.text, /Pin repository domain|Connect Tailscale trust/)
 
   const completed = await p.execute('init', { staging: true })
@@ -427,7 +455,9 @@ test('dry-run and prepare follow-up commands preserve exact groups, flags and --
   p.failCheck = true
   await assert.rejects(p.rotate(['cloudflare']), /did not pass/)
   const st = await p.execute('credentials status')
-  const resumeId = st.data.resume.split(' ').at(-1)
+  const resumeArgs = parse(st.data.resume.split(' ').slice(1)).args
+  assert.equal(resumeArgs.repo, p.repo)
+  const resumeId = resumeArgs.resume
   const rotResume = await p.rotate([], { resume: resumeId, 'dry-run': true })
   assert.match(rotResume.text, new RegExp(`homelab credentials rotate --resume ${resumeId}\\b`))
   p.failCheck = false

@@ -7,6 +7,7 @@ import { Providers, domain, pair } from './providers.mjs'
 // Interrupt after a provider has committed a write, before the wizard gets
 // its answer. Count the inert GitHub token check too, which creates a run.
 class Interrupted extends Providers {
+  listingDelay = 0
   writesSeen = 0
   ownerCalls = 0
   serviceCalls = 0
@@ -47,7 +48,7 @@ class Interrupted extends Providers {
     this.deny = i
     let failure
     await assert.rejects(run(this), error => {
-      assert.match(error.message, /Could not verify your 1Password sign-in|1Password op (?:item|vault) .+ failed\.|Check permission to create 1Password service accounts|Could not confirm the final rotation record/)
+      assert.match(error.message, /Could not verify your 1Password sign-in|1Password op (?:item|vault) .+ failed\.|Could not read the LAN recovery public key|Check permission to create 1Password service accounts|Could not confirm the final rotation record/)
       failure = error
       return true
     })
@@ -95,7 +96,7 @@ async function rehearse(t, mode, denyAccess) {
   assert.ok(count > 0)
   if (denyAccess) {
     assert.equal(complete.serviceCalls, staging ? 2 : 1)
-    assert.ok(count <= (staging ? 140 : 100), 'Review the owner call budget')
+    assert.ok(count <= (staging ? 145 : 105), 'Review the owner call budget. Made ' + count)
   }
   for (let i = 1; i <= count; i++) {
     const p = fixture()
@@ -115,12 +116,14 @@ async function rehearse(t, mode, denyAccess) {
       assert.equal(p.writes.length, prior)
       p.ownerReviewed = true
     }
+    // A token saved before its test run was confirmed is tested again.
+    const retested = p.vaults.length && p.item(0, 'github')?.fields.some(f => f.label === 'homelab-test' && f.value === 'pending')
     await run(p)
     await p.proof()
     if (staging) await p.proof('staging')
     for (const k of ['vaults', 'tokens', 'keys', 'access', 'services', 'records', 'buckets'])
       assert.equal(Object.keys(p[k]).length, Object.keys(complete[k]).length, k + ' after write ' + i)
-    assert.equal(p.jobs.length, complete.jobs.length + Number(!!p.lostCheck))
+    assert.equal(p.jobs.length, complete.jobs.length + Number(!!p.lostCheck || !!retested))
     assert.equal(p.jobs.filter(j => j.conclusion === 'success').length, staging ? 2 : 1)
     const before = p.snapshot()
     await run(p)

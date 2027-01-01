@@ -9,6 +9,9 @@ sed -n "/^cat > .*homelab-enroll <<'EOF'/,/^EOF$/p" enroll/src/first-boot.sh |
 printf 'URIs: https://enterprise.proxmox.com/debian/pve\nComponents: pve-enterprise\n' > "$tmp/pve-enterprise.sources"
 printf 'URIs: https://enterprise.proxmox.com/debian/ceph-squid\nComponents: enterprise\n' > "$tmp/ceph.sources"
 touch "$tmp/nonce"
+# The test must not configure packages on this machine.
+dpkg() { test "$*" = '--configure -a'; }
+export -f dpkg
 echo fake > "$tmp/authkey"
 curl() {
   case "$*" in
@@ -29,6 +32,17 @@ grep -Fxq 'URIs: http://download.proxmox.com/debian/pve' "$tmp/pve-enterprise.so
 grep -Fxq 'URIs: http://download.proxmox.com/debian/ceph-squid' "$tmp/ceph.sources"
 jq -se 'map(.phase) == ["download","install","install"] and last.code == 100 and
   (last.detail | contains("401 Unauthorized"))' "$tmp/events"
+
+# systemd ends a stalled attempt with SIGTERM. It has to leave a report.
+: > "$tmp/events"
+mkdir "$tmp/slow"
+printf '#!/bin/sh\nexec sleep 30\n' > "$tmp/slow/sh"
+chmod +x "$tmp/slow/sh"
+status=0
+(cd "$tmp" && PATH="$tmp/slow:$PATH" setsid timeout 3 bash ./service) || status=$?
+test "$status" = 124
+jq -se 'last | .phase == "install" and .code == 143 and (.detail | contains("time limit"))' "$tmp/events"
+grep -Fxq 'TimeoutStartSec=30min' enroll/src/first-boot.sh
 bash tests/live/cleanup.sh 123-1
 grep -q 'dns_records/owned ' "$tmp/deleted"
 grep -q 'scripts/enroll-test-123-1 ' "$tmp/deleted"
@@ -57,7 +71,9 @@ tailscale() {
     *) return 1 ;;
   esac
 }
-export -f lsblk systemctl curl tailscale
+# The stubs are shell functions, which the real timeout cannot run.
+timeout() { [[ $1 != -k ]] || shift 2; shift; "$@"; }
+export -f lsblk systemctl curl tailscale timeout
 backend=Running bash "$tmp/service"
 test -s "$tmp/confirmed"
 test ! -e "$tmp/authkey"

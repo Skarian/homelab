@@ -20,6 +20,7 @@ on:
       - "!tests/proxmox/writer.sh"
       - "!tests/proxmox/platform.sh"
       - "!terraform/platform.tf"
+      - "!terraform/placement.tf"
       - "!proxmox/**/*.md"
       - "!tests/**/*.md"
   workflow_dispatch:

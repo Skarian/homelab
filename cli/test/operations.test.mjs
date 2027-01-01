@@ -14,6 +14,7 @@ const restoreArgs = { source: 'first', snapshot, to: 'second', storage: 'local-l
 const node = { name: 'first', state: 'verified', generation: 2, address: '100.64.0.2', ca }
 
 class Fixture extends IO {
+  pollDelay = 0
   rows = [{ ...node }]
   calls = []
   dispatches = []
@@ -88,13 +89,12 @@ class Fixture extends IO {
       assert.equal(path, '/api2/json/pve/remotes/first/nodes')
       return { data: this.nodes }
     }
-    const row = this.rows.find(r => host === r.name + '.' + domain)
+    const row = this.rows.find(r => host === r.name + '.' + this.lab.domain)
     assert.equal(opts.address, row.address)
     assert.equal(opts.ca, ca)
     assert.equal(opts.port, 8006)
     assert.equal(opts.headers.Authorization, 'PVEAPIToken=homelab-agent@pve!g' + row.generation + '=' + secret)
     const key = path.slice(('/api2/json/nodes/' + row.name + '/').length)
-    if (key === 'hardware/usb') throw new Stop('Forbidden')
     assert.ok(Object.hasOwn(this.pve, key), key)
     return { data: structuredClone(this.pve[key]) }
   }
@@ -109,6 +109,12 @@ test('health uses the current generation and the Worker 15-minute deadline even 
   f.state.enabled = false
   const sample = f.state.reports.first
   assert.equal((await health(f.lab, 'health', false)).exit, 0)
+  f.state.reports.first.appliances = { management: { ready: true }, backup: null }
+  const starting = await health(f.lab, 'health', false)
+  assert.equal(starting.exit, 4)
+  assert.match(starting.text, /first backup VM is not ready\. It may still be starting/)
+  assert.doesNotMatch(starting.text, /management VM is not ready/)
+  delete f.state.reports.first.appliances
   sample.at = Date.now() - 900_000
   const stale = await health(f.lab, 'health', false)
   assert.equal(stale.exit, 4)
@@ -210,6 +216,8 @@ test('host and VM output omit the CA and unselected config including pending sec
   assert.equal((await inspectHost(f.lab, 'first')).data.guests.length, 2)
   const hardware = await devices(f.lab, 'first')
   assert.deepEqual(hardware.data.unavailable, ['usb'])
+  assert.match(hardware.text, /ssh root@first\.\S+ pvesh get \/nodes\/first\/hardware\/usb/)
+  assert.doesNotMatch(hardware.text, /Unavailable/)
   assert.equal(hardware.data.pci[0].iommugroup, 5)
   const result = JSON.stringify([await hosts(f.lab), vm, hardware])
   assert.ok(!result.includes('CERTIFICATE') && !result.includes(secret))
@@ -246,10 +254,19 @@ test('power matches the trusted Python receipt format and never auto-confirms fr
   const { data: { confirm } } = await request({ 'dry-run': true })
   assert.deepEqual(f.dispatches, [])
   await assert.rejects(request({ confirm: '1700000000-wrong' }), /expired/)
+  f.lab.repo = 'owner/second-lab'
+  await assert.rejects(request({ confirm }), /selected lab changed/)
+  f.lab.repo = repo
+  f.lab.domain = 'second.test'
+  await assert.rejects(request({ confirm }), /selected lab changed/)
+  f.lab.domain = domain
+  assert.deepEqual(f.dispatches, [])
   const result = await request({ confirm })
   assert.equal(result.data.run, 123)
+  const receipt = confirmation(['first', '2', '202', 'shutdown'], ['202:delphi:running'], Number(confirm.split('-')[0]))
+  assert.notEqual(receipt, confirm)
   assert.deepEqual(f.dispatches, [['actions/workflows/power.yml/dispatches', { ref: 'main',
-    inputs: { node: 'first', target: '202', generation: '2', action: 'shutdown', confirm } }]])
+    inputs: { node: 'first', target: '202', generation: '2', action: 'shutdown', confirm: receipt, command: f.diagnostics.id } }]])
 })
 
 test('host impact includes containers and onboot, and a stale, pending or busy request cannot dispatch', async () => {
@@ -290,7 +307,7 @@ test('restore can recover from a retired host with only private metadata and an 
   assert.equal(attempts.length, 1)
   assert.equal(attempts[0][2].method, 'POST')
   assert.deepEqual(attempts[0][2].data, job)
-  assert.deepEqual(f.dispatches, [['actions/workflows/restore.yml/dispatches', { ref: 'main', inputs: { request: ticket } }]])
+  assert.deepEqual(f.dispatches, [['actions/workflows/restore.yml/dispatches', { ref: 'main', inputs: { request: ticket, command: f.diagnostics.id } }]])
 })
 
 test('unsafe targets, ambiguous namespaces and wrong repo or actor fail before a restore request', async () => {
@@ -334,7 +351,7 @@ test('an agent can prepare a private request without GitHub and the owner can re
   await approve(f.lab, ticket)
   job.result = 'running'
   await assert.rejects(approve(f.lab, ticket), /unclaimed/)
-  assert.deepEqual(f.dispatches, [['actions/workflows/restore.yml/dispatches', { ref: 'main', inputs: { request: ticket } }]])
+  assert.deepEqual(f.dispatches, [['actions/workflows/restore.yml/dispatches', { ref: 'main', inputs: { request: ticket, command: f.diagnostics.id } }]])
 })
 
 test('staging checks owner, switch and time bounds and cancels only the selected owner session', async () => {
@@ -345,7 +362,7 @@ test('staging checks owner, switch and time bounds and cancels only the selected
   f.settings.LAB_STAGING = 'true'
   await assert.rejects(staging(f.lab, 'start', { minutes: '301' }), { exit: 2 })
   await staging(f.lab, 'start', {})
-  assert.deepEqual(f.dispatches[0][1], { ref: 'main', inputs: { minutes: '300' } })
+  assert.deepEqual(f.dispatches[0][1], { ref: 'main', inputs: { minutes: '300', command: f.diagnostics.id } })
   const run = { actor: { login: 'owner' }, path: '.github/workflows/staging.yml',
     status: 'in_progress', id: 42, run_attempt: 1, event: 'workflow_dispatch', head_branch: 'main' }
   f.active.push(run, { ...run, id: 43, actor: { login: 'stranger' } }, { ...run, id: 44, run_attempt: 2 })
@@ -354,4 +371,115 @@ test('staging checks owner, switch and time bounds and cancels only the selected
   await assert.rejects(staging(f.lab, 'stop', { run: '43' }), /Choose one/)
   await staging(f.lab, 'stop', { run: '42' })
   assert.deepEqual(f.calls.at(-1).slice(0, 2), ['actions/runs/42/cancel', 'POST'])
+})
+
+const disabled = f => {
+  const request = f.request.bind(f)
+  f.request = (host, path, opts) => {
+    if (path !== '/alerts') return request(host, path, opts)
+    assert.deepEqual(opts.absent, [409])
+    return null
+  }
+}
+
+test('without monitoring, health and status still list hosts and alerts explains the switch', async () => {
+  const f = new Fixture()
+  disabled(f)
+  const result = await health(f.lab, 'health', false)
+  assert.equal(result.exit, 0)
+  assert.deepEqual([result.data.healthy, result.data.monitoring, result.data.hosts[0].status], [null, false, 'unmonitored'])
+  assert.match(result.text, /Monitoring is off.*homelab feature enable monitoring/)
+  assert.equal((await health(f.lab, 'health', true)).data.hosts[0].status, 'online')
+  f.nodes[0].status = 'offline'
+  assert.equal((await health(f.lab, 'health', true)).exit, 4)
+  const waiting = new Fixture()
+  disabled(waiting)
+  waiting.rows.push({ name: 'pending', generation: 1, state: 'pending' })
+  assert.equal((await health(waiting.lab, 'health', false)).exit, 4)
+  assert.equal((await health(waiting.lab, 'status', false)).exit, 0)
+  await assert.rejects(alerts(f.lab, 'list'), /Monitoring is off/)
+})
+
+test('pending security updates on a host come with the command that installs them', async () => {
+  const f = new Fixture()
+  f.state.active = ['first/security', 'first/management/security']
+  const { text } = await health(f.lab, 'health', false)
+  assert.equal(text.match(/apt-get dist-upgrade/g).length, 1)
+  assert.match(text, /ssh root@first\.[\w.]+ 'apt-get update && apt-get dist-upgrade'/)
+  f.state.active = ['first/disk']
+  assert.doesNotMatch((await health(f.lab, 'health', false)).text, /apt-get/)
+})
+
+test('a missing live reader keeps the monitoring results', async () => {
+  const f = new Fixture()
+  f.lab.pdm = async () => { throw new Stop('The recovery vault has no read-only Datacenter Manager login.') }
+  const result = await health(f.lab, 'health', true)
+  assert.equal(result.exit, 4)
+  assert.equal(result.data.hosts[0].status, 'healthy')
+  assert.match(result.text, /Live check unavailable[\s\S]*no read-only Datacenter Manager login/)
+  f.lab.pdm = async () => { throw new Stop('stop', 'cancelled', 130) }
+  await assert.rejects(health(f.lab, 'health', true), { code: 'cancelled' })
+})
+
+test('the datacenter reader follows a rebuilt management VM and names what is missing', async () => {
+  const f = new Fixture()
+  const { HOMELAB_PDM_READER, HOMELAB_PVE_READERS } = process.env
+  delete process.env.HOMELAB_PDM_READER
+  delete process.env.HOMELAB_PVE_READERS
+  try {
+    const vault = 'r'.repeat(26), item = (id, at, state) => ({ id: id.repeat(26), title: 'Proxmox management reader ' + id.repeat(32), created_at: at, state })
+    let items = [item('a', '2026-01-01T00:00:00Z'), item('b', '2026-02-01T00:00:00Z'), item('c', '2026-03-01T00:00:00Z', 'ARCHIVED')]
+    let revoked = 'b', wrong = false
+    f.lab.ownerVaults = async () => ({ recovery: vault })
+    f.run = (tool, args) => {
+      assert.equal(tool, 'op')
+      if (args[1] === 'list') return JSON.stringify(items)
+      const found = items.find(i => i.id === args[2])
+      return JSON.stringify({ ...found, vault: { id: vault }, fields: [
+        { label: 'username', value: wrong ? 'root@pam' : 'operations@pdm!agent' }, { label: 'password', value: found.id[0].repeat(36) }] })
+    }
+    f.request = async (host, path, opts) => {
+      assert.deepEqual(opts.absent, [401])
+      const used = opts.headers.Authorization.at(-1)
+      f.calls.push(used)
+      return used === revoked ? null : { data: [] }
+    }
+    await f.lab.pdm('resources/list')
+    await f.lab.pdm('resources/list')
+    assert.deepEqual(f.calls, ['b', 'a', 'a'])
+    const fresh = () => { f.lab = Object.assign(new Lab(f, domain, repo, false), { ownerVaults: f.lab.ownerVaults }) }
+    fresh(); wrong = true
+    await assert.rejects(f.lab.pdm('resources/list'))
+    fresh(); wrong = false; items = items.slice(2)
+    await assert.rejects(f.lab.pdm('resources/list'), /archived/)
+    fresh(); items = []
+    await assert.rejects(f.lab.pdm('resources/list'), /has no read-only Datacenter Manager login[\s\S]*LAB_PLATFORM/)
+    fresh(); items = [item('b', '2026-02-01T00:00:00Z')]
+    await assert.rejects(f.lab.pdm('resources/list'), /refused every saved/)
+  } finally { Object.assign(process.env, { HOMELAB_PDM_READER, HOMELAB_PVE_READERS }) }
+})
+
+test('switched-off power and backups are explained before any host login is read', async () => {
+  const f = new Fixture()
+  f.lab = new Lab(f, domain, repo, false, secret)
+  f.settings.LAB_POWER = 'false'
+  f.settings.LAB_VM_BACKUP = 'false'
+  await assert.rejects(power(f.lab, 'vm', 'stop', 'delphi', { 'dry-run': true }), /Power commands are disabled[\s\S]*LAB_POWER/)
+  await assert.rejects(restore(f.lab, '202', restoreArgs), /backups and restores are disabled[\s\S]*LAB_VM_BACKUP/)
+  assert.ok(f.calls.every(([path]) => path === 'actions/variables'))
+})
+
+test('the final backup of a retired VM can be listed and restored', async () => {
+  const f = new Fixture()
+  f.destination()
+  f.yes = true
+  const final = snapshot.replace('12:30:10', '20:00:00')
+  f.events.push({ kind: 'retire', at: Date.now(), source: 'first', generation: 2, result: 'prepared', snapshot: final },
+    { kind: 'retire', at: Date.now(), source: 'first', generation: 2, result: 'deleted', snapshot: final })
+  const list = await backups(f.lab, 'list', {})
+  assert.deepEqual(list.data.points.map(p => [p.snapshot, p.final]), [[final, true], [snapshot, false]])
+  assert.match(list.text, /final, VM retired/)
+  await restore(f.lab, '202', { ...restoreArgs, source: undefined, snapshot: final })
+  assert.equal(f.calls.find(c => c[1] === '/request-restore')[2].data.snapshot, final)
+  await assert.rejects(restore(f.lab, '555', { ...restoreArgs, source: undefined, snapshot: undefined }), /No backup of VM 555/)
 })

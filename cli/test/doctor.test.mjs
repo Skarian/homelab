@@ -5,6 +5,7 @@ import { doctor } from '../dist/doctor.mjs'
 import { Stop } from '../dist/io.mjs'
 import { opAccessError } from '../dist/sessions.mjs'
 import { credentials, options } from '../dist/setup/wizard.mjs'
+import { readField } from '../dist/vault.mjs'
 import { Providers, domain, secret } from './providers.mjs'
 
 const present = () => ['synthetic']
@@ -259,7 +260,8 @@ test('a signed-out Cloudflare response with exit zero gives browser, effect and 
       return true
     })
   }
-  assert.deepEqual(p.reads, ['cf auth whoami', 'cf auth whoami'])
+  assert.match(p.reads[0], /gh api .*GET \/user$/)
+  assert.deepEqual(p.reads.filter(cmd => !cmd.startsWith('gh ')), ['cf auth whoami', 'cf auth whoami'])
   const report = await p.doctor(accounts)
   assert.equal(report.exit, 4)
   assert.match(report.text, /cf auth login/)
@@ -302,15 +304,15 @@ test('status, preview, setup and rotation cannot read accounts or vaults before 
   p.yes = true
   for (const command of ['credentials status', 'init', 'credentials rotate']) {
     p.calls = []
-    p.decline = 'Inspect GitHub, Cloudflare and Tailscale'
+    p.decline = 'Check GitHub, Cloudflare and Tailscale'
     await assert.rejects(p.execute(command), { exit: 130 })
     assert.deepEqual(p.reads, [])
-    p.decline = 'Inspect 1Password for'
+    p.decline = 'Check 1Password vaults'
     await assert.rejects(p.execute(command, { 'dry-run': true }), { exit: 130 })
     assert.ok(p.reads.includes('cf auth whoami'))
     assert.ok(p.reads.every(cmd => !cmd.startsWith('op ')))
-    assert.match(p.output.at(-1), /Secrets\s+managed lab items in example\.test/)
-    assert.match(p.output.at(-1), /Recovery\s+verify .* ID only/)
+    assert.match(p.output.at(-1), /example\.test vault exists.*managed homelab credentials/)
+    assert.match(p.output.at(-1), /recovery vault.*only the public half of its LAN recovery key/)
   }
   assert.deepEqual(p.writes, [])
 })
@@ -321,7 +323,8 @@ test('one approved batch may combine both reads in JSON mode but cannot authoriz
   const first = { staging: true, domain, 'dry-run': true }
   await assert.rejects(p.execute('init', first), err => {
     assert.equal(err.exit, 3)
-    assert.match(err.guidance.effect, /owner\/homelab.*production and staging/)
+    assert.match(err.guidance.effect, /production and staging/)
+    assert.doesNotMatch(err.guidance.effect, /owner\/homelab/)
     assert.match(err.guidance.retry, /--staging --domain example\.test --dry-run --allow-providers/)
     return true
   })
@@ -346,15 +349,16 @@ test('one approved batch may combine both reads in JSON mode but cannot authoriz
   assert.deepEqual(p.writes, [])
 })
 
-test('first setup and reconciliation never list recovery items and still require approval', async t => {
+test('setup opens only its own key in the recovery vault and still requires approval', async t => {
   const p = new Checks(t)
   await p.execute()
-  assert.ok(!p.reads.some(c => c.startsWith('op item ') && c.includes(p.vaults[1].id)))
+  const opened = p.reads.filter(c => /^op (item get|read) /.test(c) && c.includes(p.vaults[1].id))
+  assert.deepEqual(opened, [`op read op://${p.vaults[1].id}/${p.item(1, 'Homelab LAN recovery key').id}/public key`])
   const before = p.snapshot()
   p.calls = []
   p.decline = 'Apply these'
   await assert.rejects(p.execute(), { exit: 130 })
-  assert.match(p.output.at(-1), /Required entries are already in place/)
+  assert.match(p.output.at(-1), /Everything required for this lab is already in place/)
   assert.ok(!p.reads.some(c => c.startsWith('op user ')))
   assert.equal(p.reads.filter(c => c.startsWith('op item get - ')).length, 1)
   assert.ok(!p.reads.some(c => c.includes(p.vaults[1].id)))
@@ -364,7 +368,6 @@ test('first setup and reconciliation never list recovery items and still require
 test('one batch previews eight existing items, keeps sectioned credentials and edits them in place', async t => {
   const p = new Checks(t)
   p.partialLab()
-  const recovery = structuredClone(p.item(0, 'recovery'))
   const api = structuredClone(p.item(0, 'cloudflare').fields[0])
   const before = p.snapshot()
   p.json = true
@@ -372,13 +375,14 @@ test('one batch previews eight existing items, keeps sectioned credentials and e
   assert.deepEqual(p.snapshot(), before)
   assert.equal(p.reads.filter(c => c.startsWith('op item get ')).length, 1)
   assert.equal(Object.keys(p.items[p.vaults[0].id]).length, 8)
-  assert.match(plan.text, /cloudflare \(tunnels-token\)/)
+  assert.match(plan.text, /1Password vault .*Cloudflare API and tunnel tokens/)
+  assert.doesNotMatch(plan.text, /tunnels-token|rclone-config|client-secret/)
   assert.ok(plan.data.gaps.some(g => g.includes('cloudflare/tunnels-token')))
   assert.doesNotMatch(plan.text, /recovery\/public-key|SSH public key|cloudflare\/api-token|NEVER_ECHO/)
   p.json = false
   await p.execute()
   await p.proof()
-  assert.deepEqual(p.item(0, 'recovery'), recovery)
+  assert.equal(readField(p.item(0, 'recovery'), 'public-key'), readField(p.item(1, 'Homelab LAN recovery key'), 'public key'))
   assert.deepEqual(p.item(0, 'cloudflare').fields[0], api)
   await p.rotate(['cloudflare'])
   await p.proof()
@@ -551,7 +555,7 @@ test('init offers one GitHub browser sign-in only after a confirmed sign-in erro
     const p = new Checks(t)
     const calls = []
     const run = p.run.bind(p)
-    if (scenario === 'declined') p.decline = 'Sign in to GitHub'
+    if (scenario === 'declined') p.decline = 'GitHub sign-in'
     p.run = (tool, args, options) => {
       if (tool === 'gh' && args.at(-1) === '/user' && (!calls.length || scenario === 'unresolved')) {
         const message = scenario === 'outage' ? 'Connection refused' : scenario === 'expired' ?

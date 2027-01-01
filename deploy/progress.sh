@@ -5,6 +5,11 @@ if [[ -n ${HOMELAB_PRIVATE_LOG:-}${LIVE_TEST:-}${TRIAL:-} ]]; then
   set -E
   trap 'printf "%s line %s exit %s pipeline [%s] host %s\n" "${BASH_SOURCE[0]##*/}" "$LINENO" "$?" "${PIPESTATUS[*]}" "${HOMELAB_NODE:-fleet}" >&2' ERR
 fi
+# Correlate Worker records with the homelab command that started this run.
+[[ ${HOMELAB_COMMAND:-} =~ ^[0-9a-f]{12}$ ]] || unset HOMELAB_COMMAND
+worker_request() {
+  private_request -H "Authorization: Bearer $DEPLOY_TOKEN" ${HOMELAB_COMMAND:+-H "X-Homelab-Command: $HOMELAB_COMMAND"} "$@"
+}
 log_event() {
   if [[ -n ${HOMELAB_PRIVATE_LOG:-} ]]; then
     printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$HOMELAB_PRIVATE_LOG"
@@ -17,7 +22,7 @@ progress() {
   log_event "$*"
   if [[ -n ${ROLLOUT:-} ]]; then
     jq -c --arg stage "$*" '. + {stage:$stage}' <<<"$ROLLOUT" |
-      private_request --max-time 10 -H "Authorization: Bearer $DEPLOY_TOKEN" --data-binary @- "$ENROLL_URL/progress" >/dev/null ||
+      worker_request --max-time 10 --data-binary @- "$ENROLL_URL/progress" >/dev/null ||
       log_event "Worker status update failed"
   fi
 }

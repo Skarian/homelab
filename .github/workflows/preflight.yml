@@ -1,6 +1,13 @@
 name: Enrollment preflight
 run-name: ${{ inputs.receipt && format('Enrollment preflight {0}', inputs.receipt) || '' }}
 on:
+  workflow_call:
+    inputs:
+      receipt: { type: string }
+      check_recovery: { type: boolean, default: false }
+      command: { type: string, default: '' }
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   workflow_dispatch:
     inputs:
       receipt:
@@ -10,6 +17,13 @@ on:
         description: Also create or reuse two test Logins in the approved recovery vault
         type: boolean
         default: false
+      command:
+        description: Public ID of the homelab command that started this run
+        type: string
+        default: ''
+env:
+  HOMELAB_COMMAND: ${{ inputs.command }}
+
 permissions: {}
 
 jobs:
@@ -29,12 +43,15 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /.github/workflows/
             /config/domain
             /config/production.sh
             /deploy/recovery.py
             /deploy/diagnostics.py
             /deploy/enrollment.py
             /tests/preflight-vault.py
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - &production
         name: Resolve the lab domain and production vault
         env:
@@ -81,8 +98,11 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /.github/workflows/
             /config/domain
             /config/production.sh
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
@@ -108,6 +128,7 @@ jobs:
             [[ $RECEIPT =~ ^[0-9a-f]{24}$ ]] || { echo 'Invalid preflight attempt ID.' >&2; exit 1; }
             args+=(-f "inputs[receipt]=$RECEIPT")
           fi
+          if [[ ${HOMELAB_COMMAND:-} =~ ^[0-9a-f]{12}$ ]]; then args+=(-f "inputs[command]=$HOMELAB_COMMAND"); fi
           export GH_TOKEN="${DISPATCH_TOKEN:?}"
           api() { gh api -H 'X-GitHub-Api-Version: 2026-03-10' "repos/$GITHUB_REPOSITORY/actions/$1" "${@:2}"; }
           check=$(api workflows/deploy.yml/dispatches -f ref=main -f 'inputs[check_dispatch]=true' \

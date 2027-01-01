@@ -1,6 +1,14 @@
 name: Backup staging
 
 on:
+  workflow_call:
+    inputs:
+      revision: { type: string }
+      minutes: { type: number, default: 300 }
+      command: { type: string, default: '' }
+    secrets:
+      STAGING_VAULT_TOKEN: { required: true }
+      STAGING_DENIED_FILE: { required: true }
   workflow_dispatch:
     inputs:
       revision:
@@ -10,9 +18,16 @@ on:
         description: Minutes after recovery, shortened if needed for cleanup (1 to 300)
         type: number
         default: 300
+      command:
+        description: Public ID of the homelab command that started this run
+        type: string
+        default: ''
 
 # Never preempt the owner of the one staging service.
 concurrency: backup-staging
+env:
+  HOMELAB_COMMAND: ${{ inputs.command }}
+
 permissions:
   contents: read
 
@@ -38,19 +53,24 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Check the reviewed revision, job budget and runner capacity
-        env:
-          DOMAIN: ${{ vars.LAB_DOMAIN }}
+      - name: Select the reviewed configuration before loading its automation
         run: |
           set -euo pipefail
-          source tests/backup/staging/session.sh
-          expiry "$(date +%s)" "$STAGING_MINUTES" "$STAGING_DEADLINE" >/dev/null
           [[ $STAGING_REVISION =~ ^[a-f0-9]{40}$ ]]
           git rev-list --first-parent "$GITHUB_SHA" | grep -Fx "$STAGING_REVISION"
           # Only run revisions with this same isolation and cleanup contract.
           git diff --exit-code --quiet "$GITHUB_SHA" "$STAGING_REVISION" -- \
             .github/workflows/staging*.yml tests/backup tests/live/backup.sh deploy/restore.py backups/vm/restore_guest.py
           git switch --detach "$STAGING_REVISION"
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
+      - name: Check the job budget and runner capacity
+        env:
+          DOMAIN: ${{ vars.LAB_DOMAIN }}
+        run: |
+          set -euo pipefail
+          source tests/backup/staging/session.sh
+          expiry "$(date +%s)" "$STAGING_MINUTES" "$STAGING_DEADLINE" >/dev/null
           domain=${DOMAIN:-$(<config/domain)}
           [[ $domain =~ ^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$ && $domain != *.invalid ]]
           echo "STAGING_DOMAIN=$domain" >> "$GITHUB_ENV"
@@ -61,7 +81,7 @@ jobs:
           awk '/^MemTotal:/{exit !($2>=12*1024*1024)}' /proc/meminfo
           df -Pk "$RUNNER_TEMP" | awk 'NR==2{exit !($4>=12*1024*1024)}'
       - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
-      - uses: ./tests/backup/pve
+      - uses: $/tests/backup/pve
       - id: join
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
         with:

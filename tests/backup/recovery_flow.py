@@ -74,10 +74,18 @@ class Flow(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             run(RuntimeError("interrupted"))
         self.assertEqual(worker.call_args.args[3]["result"], "unconfirmed")
+        with self.assertRaises(restore.Refused) as refused:
+            run(restore.Refused("Insufficient capacity. Short by 1 vCPU(s)"))
+        self.assertEqual(worker.call_args.args[3]["result"], "refused")
+        self.assertIn("Nothing was created", restore.advice(refused.exception))
+        self.assertNotIn("1 vCPU", restore.advice(refused.exception))
+        self.assertIn("could not reach the backup VM", restore.advice(restore.Refused(
+            "pvesm exit 2\nerror fetching datastores - 500 Can't connect to backup.lab.test:443 (Connection timed out)")))
+        self.assertIn("unconfirmed", restore.advice(RuntimeError("Connection timed out")))
         manifest.return_value = '{"second":{"generation":3}}'
         with self.assertRaises(ValueError):
             run(None)
-        self.assertEqual(credentials.call_count, 2)
+        self.assertEqual(credentials.call_count, 3)
 
     def test_credentials_never_created_or_in_argv(self):
         with patch("restore.recovery.find", return_value=None), patch("restore.recovery.op") as op:
@@ -92,6 +100,9 @@ class Flow(unittest.TestCase):
                 self.assertNotIn(secret, argv)
             self.assertNotIn("OP_SERVICE_ACCOUNT_TOKEN", run.call_args.kwargs["env"])
             self.assertEqual(json.loads(run.call_args.kwargs["input"])["access"], ACCESS)
+            run.return_value.stdout = b'{"refused":"Target ID in use"}'
+            with self.assertRaisesRegex(restore.Refused, "Target ID in use"):
+                restore.deliver(["ssh", "destination"], JOB, ACCESS)
             run.side_effect = subprocess.CalledProcessError(1, "private", stderr=(
                 b'  File "/run/secret/restore_guest.py", line 72, in operation\nValueError: secret\n'))
             with patch.object(sys, "stderr", new_callable=StringIO) as error, self.assertRaises(subprocess.CalledProcessError):
@@ -142,6 +153,14 @@ class Flow(unittest.TestCase):
                 guest.restore(JOB, ACCESS)
             command.assert_not_called()
             self.assertEqual(closed, [True])
+            get.return_value = [POINT]
+            inventory.return_value = {**CURRENT, "cpus": 3}
+            with self.assertRaisesRegex(guest.Refused, "Insufficient capacity. Short by 1 vCPU"):
+                guest.restore(JOB, ACCESS)
+            self.assertNotIn("create", [c.args[1] for c in command.call_args_list])
+            inventory.return_value = CURRENT
+            command.reset_mock()
+            closed.pop()
             live = {**COPY, "net0": "virtio,link_down=1", "net1": "virtio,link_down=1",
                     "usb0": "host=1-3", "hostpci0": "mapping=graphics", "serial1": "/dev/ttyS0"}
             get.side_effect = [[POINT], live, {"status": "stopped"}, COPY, {"status": "stopped"}]
@@ -173,6 +192,16 @@ class Flow(unittest.TestCase):
             self.assertEqual(commands[-1], ("pvesm", "remove", "recover-" + JOB["id"]))
             self.assertFalse(list(Path(tmp).iterdir()))
             self.assertNotIn(ACCESS["token"], repr(commands))
+
+            def unreachable(*args):
+                if args[:2] == ("pvesm", "set"):
+                    raise subprocess.CalledProcessError(2, args, stderr=b"Can't connect to backup.lab.test:443")
+                return command(*args)
+            with patch.object(guest, "command", unreachable), self.assertRaisesRegex(guest.Refused, "Can't connect"):
+                with guest.temporary_store(JOB, {**ACCESS, "key": base64.b64encode(b"key").decode()}):
+                    self.fail("The store was never ready")
+            self.assertEqual(commands[-1], ("pvesm", "remove", "recover-" + JOB["id"]))
+            self.assertFalse(list(Path(tmp).iterdir()))
 
 
 if __name__ == "__main__":

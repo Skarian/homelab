@@ -88,7 +88,7 @@ PY
 
 # A host without a workload file can own infrastructure.
 rm terraform/hosts/{first,second}.tf
-sed -i '/management .*node = null/s/node = null/node = "first"/; /backup .*node = null/s/node = null/node = "second"/' terraform/platform.tf
+sed -i '/management /s/= null/= "first"/; /backup /s/= null/= "second"/' terraform/placement.tf
 git add terraform
 git commit -qm placement
 bash deploy/proposal.sh hosts.json "$(git rev-parse HEAD^)" "$(git rev-parse HEAD)" > split

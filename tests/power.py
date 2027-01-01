@@ -37,15 +37,29 @@ class Power(unittest.TestCase):
         reserve.assert_called_once()
         self.assertEqual(sleep.call_count, 4)
         self.assertEqual([c.args for c in api.call_args_list if len(c.args) == 2],
-                         [("nodes/first/qemu/202/status/reboot", {})])
+                         [("nodes/first/qemu/202/status/reboot", {"timeout": 100})])
         self.assertIn("UPID%3Afirst%3Aexample", api.call_args_list[4].args[0])
+
+    @patch("power.time.sleep")
+    def test_a_booting_vm_gets_time_to_hear_the_request_and_is_checked_again(self, sleep):
+        request = ["first", "2", "202", "shutdown"]
+        api = Mock(side_effect=[{**VM, "uptime": 10}, {**VM, "uptime": 91}, [], [], TASK, OK, OFF])
+        power.execute(api, request, confirm(request, "202:delphi:running"), Mock())
+        sleep.assert_called_once_with(80)
+        api = Mock(side_effect=[{**VM, "uptime": 0}, OFF])
+        with self.assertRaisesRegex(RuntimeError, "Wrong VM or power state"):
+            power.execute(api, request, confirm(request, "202:delphi:running"), Mock())
+        api = Mock(side_effect=[{**VM, "uptime": 500}, [], [], TASK, OK, OFF])
+        power.execute(api, request, confirm(request, "202:delphi:running"), Mock())
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [80, 90])
 
     def test_start_and_graceful_shutdown_only(self):
         for action, before, after in (("start", OFF, VM), ("shutdown", VM, OFF)):
             request = ["first", "2", "202", action]
             api = Mock(side_effect=[before, [], [], TASK, OK, after])
             power.execute(api, request, confirm(request, "202:delphi:" + before["status"]), Mock())
-            self.assertEqual(api.call_args_list[3].args, ("nodes/first/qemu/202/status/" + action, {}))
+            self.assertEqual(api.call_args_list[3].args, ("nodes/first/qemu/202/status/" + action,
+                                                                {} if action == "start" else {"timeout": 100}))
         for action, target in (("stop", "202"), ("start", "host"), ("delete", "202"), ("shutdown", "../")):
             with self.assertRaises(RuntimeError):
                 power.validate("first", "2", target, action)
@@ -109,6 +123,30 @@ class Power(unittest.TestCase):
                 power.execute(api, request, confirm(request, "202:delphi:running"), Mock())
             self.assertEqual(api.call_count, len(events) + 3)
 
+    def test_a_guest_that_missed_the_signal_is_asked_again(self):
+        request = ["first", "2", "202", "reboot"]
+        missed = {**OK, "exitstatus": "VM quit/powerdown failed - got timeout"}
+        new = {**VM, "pid": 26}
+
+        def run(*events):
+            api = Mock(side_effect=[VM, [], [], *events])
+            reserve = Mock()
+            try:
+                power.execute(api, request, confirm(request, "202:delphi:running"), reserve)
+            finally:
+                reserve.assert_called_once()
+                self.sent = sum(len(c.args) == 2 for c in api.call_args_list)
+        run(TASK, missed, VM, TASK, OK, new)
+        self.assertEqual(self.sent, 2)
+        with self.assertRaisesRegex(power.Ignored, "still running"):
+            run(*[TASK, missed, VM] * power.STOP_TRIES)
+        self.assertEqual(self.sent, power.STOP_TRIES)
+        # Any other state after a timeout is not a VM that ignored the request.
+        for after in (OFF, new, {**VM, "pid": None}):
+            with self.assertRaisesRegex(power.PowerSent, "may have accepted"):
+                run(TASK, missed, after)
+            self.assertEqual(self.sent, 1)
+
     def test_refuse_reruns_branches_and_other_actors_before_looking_up_credentials(self):
         env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
                "GITHUB_ACTOR": "owner", "GITHUB_REPOSITORY_OWNER": "owner", "GITHUB_RUN_ATTEMPT": "1"}
@@ -162,7 +200,7 @@ class Power(unittest.TestCase):
         self.assertEqual(worker.request.call_args.args, ("POST", "/power/first"))
         self.assertEqual(json.loads(worker.request.call_args.kwargs["body"]),
                          {"generation": 2, "issued": int(stamp.partition("-")[0])})
-        self.assertEqual(api.call_args_list[3].args, ("nodes/first/qemu/202/status/shutdown", {}))
+        self.assertEqual(api.call_args_list[3].args, ("nodes/first/qemu/202/status/shutdown", {"timeout": 100}))
 
 
 if __name__ == "__main__":

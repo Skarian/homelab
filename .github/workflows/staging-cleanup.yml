@@ -3,6 +3,10 @@ name: Staging recovery cleanup
 # The owner can cancel a session at any point. A lost runner cannot rely on
 # its shell trap or a final step. Repeating this job checks the same attempt.
 on:
+  workflow_call:
+    secrets:
+      STAGING_VAULT_TOKEN: { required: true }
+      STAGING_DENIED_FILE: { required: true }
   workflow_run:
     workflows: [Backup staging]
     types: [completed]
@@ -28,6 +32,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - run: docker build -t homelab-pbs-trial:4.2.16 tests/backup
       - id: stage
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c

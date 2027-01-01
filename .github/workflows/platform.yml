@@ -30,6 +30,7 @@ on:
       - deploy/validate-plan.jq
       - proxmox/**
       - terraform/platform.tf
+      - terraform/placement.tf
       - tests/proxmox/connected.sh
       - tests/proxmox/platform.sh
       - tests/proxmox/cluster.yml

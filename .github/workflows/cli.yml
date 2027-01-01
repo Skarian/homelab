@@ -4,15 +4,16 @@ on:
   pull_request:
     paths:
       - cli/**
-      - .github/workflows/cli.yml
-      - .github/workflows/credentials.yml
-      - .github/workflows/preflight.yml
-      - .github/workflows/enrollment.yml
-      - .github/workflows/backup-test.yml
-      - .github/workflows/deploy.yml
+      - .github/workflows/**
+      - .github/actions/assemble/**
+      - tests/config-repository.py
       - enroll/src/**
       - enroll/package*.json
       - enroll/wrangler.jsonc
+      - deploy/commission.py
+      - deploy/diagnostics.py
+      - terraform/platform.tf
+      - terraform/placement.tf
       - deploy/power.py
       - deploy/rotation.py
       - tests/test_credentials_rotation.py
@@ -28,6 +29,13 @@ permissions:
   contents: read
 
 jobs:
+  config:
+    name: homelab
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/config-check.yml
+
   test:
     strategy:
       fail-fast: false
@@ -60,6 +68,7 @@ jobs:
             backups/vm
             tests
             config
+            terraform
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
@@ -146,7 +155,7 @@ jobs:
     if: >-
       github.repository == 'Skarian/homelab' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: test
+    needs: [test, config]
     concurrency: homelab-cli-release
     permissions:
       actions: read

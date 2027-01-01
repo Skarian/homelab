@@ -9,7 +9,7 @@ export TF_VAR_pve_endpoint=https://127.0.0.1:1 TF_VAR_pve_api_token='proposal@pv
 export TF_IN_AUTOMATION=true TF_INPUT=false
 mkdir "$work/plugins"
 export TF_PLUGIN_CACHE_DIR=$work/plugins
-git diff --no-renames --name-only "$base" HEAD -- terraform hosts.json > "$work/changes"
+git diff --no-renames --name-only "$base" HEAD -- terraform hosts.json .github/workflows > "$work/changes"
 (shopt -s nullglob; jq -se -f config/validate-hosts.jq --args terraform/hosts/*.tf < "$manifest" >/dev/null)
 for name in $(jq -r 'keys[]' "$manifest"); do
   target=terraform/hosts/$name.tf

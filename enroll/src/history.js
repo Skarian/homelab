@@ -1,4 +1,5 @@
 import { hostFailure, rejected, requestObject } from './diagnostics.js'
+import { operator } from './health.js'
 
 // Only the owner workflow can claim a restore. The operations credential
 // can read private history and prepare inert, short-lived requests.
@@ -16,7 +17,12 @@ const verified = (store, name, generation) => {
     JSON.parse(store.env.HOSTS ?? '{}')[name]?.generation === generation
 }
 const read = store => store.kv.get('history') ?? []
-const save = (store, rows) => store.kv.put('history', rows.slice(-512))
+// Backups report often and in bulk. They must not push out restore requests
+// or the record of a retired VM's last backup.
+const save = (store, rows) => {
+  const keep = new Set([true, false].flatMap(backup => rows.filter(row => (row.kind === 'backup') === backup).slice(-512)))
+  store.kv.put('history', rows.filter(row => keep.has(row)))
+}
 const add = (store, event) => save(store, [...read(store), { ...event, at: Date.now() }])
 
 export function recordBackup(store, source, generation, body, token) {
@@ -40,8 +46,7 @@ export function recordBackup(store, source, generation, body, token) {
 }
 
 export async function history(request) {
-  if (this.env.MONITORING !== 'true' || !this.env.OPERATIONS_TOKEN ||
-      request.headers.get('Authorization') !== 'Bearer ' + this.env.OPERATIONS_TOKEN)
+  if (!operator(this, request))
     return response({ error: 'unauthorized' }, 401)
   if (request.method === 'GET') return response(read(this))
   const { source, snapshot, destination, generation, target, storage } = await requestObject(request)
@@ -102,7 +107,7 @@ export async function restore(request, step) {
   }
   if (step !== 'finish') return refuse('Expected claim or finish')
   if (job.run !== run || job.result !== 'running') return refuse('The restore is not running under this workflow run ID')
-  if (!['isolated', 'unconfirmed'].includes(result)) return refuse('Unknown restore outcome')
+  if (!['isolated', 'refused', 'unconfirmed'].includes(result)) return refuse('Unknown restore outcome')
   Object.assign(job, { result, finished: now })
   save(this, rows)
   return response({ recorded: true })

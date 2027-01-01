@@ -32,9 +32,12 @@ suggest() {
   fi
 }
 
+bare() { [ "$(lsblk -nro TYPE "$1")" = disk ]; }
+
 # Offer ordinary old OS / data partitions for explicit reuse only. Refuse
 # arrays, pools, active consumers, managed data and unknown filesystems.
 reusable() {
+  printf '%s\n' "$properties" | grep -qE '^ID_FS_LABEL=homelab-data$|^ID_FS_TYPE=(LVM|zfs|.*raid|crypto)' && return 1
   layout=$(lsblk -nro TYPE,RO "$1") || return 1
   printf '%s\n' "$layout" | awk '
     NR == 1 && $1 == "disk" && $2 == 0 {next}
@@ -50,6 +53,47 @@ reusable() {
     !/^$|^(ntfs|vfat|exfat|ext[234]|xfs|swap)$/ {bad=1}
     END {exit bad}'
 }
+
+# Say why each disk was refused for reuse. Policy stays in reusable().
+refusal() {
+  case $(readlink -f "$device") in */usb*) echo 'USB drive, never erased'; return;; esac
+  properties=$(udevadm info -q property "$device")
+  printf '%s\n' "$properties" | grep -qE '^(ID_BUS=usb|ID_PATH=.*usb.*)$' && { echo 'USB drive, never erased'; return; }
+  [ "$(cat "$device/removable")" = 0 ] || { echo 'removable drive'; return; }
+  [ "$(cat "$device/ro")" = 0 ] || { echo 'read-only'; return; }
+  [ "$(cat "$device/size")" -gt 0 ] || { echo 'reports no capacity'; return; }
+  disk=/dev/$name
+  if { printf '%s\n' "$properties"; lsblk -nro LABEL "$disk"; } | grep -qE '^(ID_FS_LABEL=)?homelab-data$'; then
+    echo 'holds a homelab-data volume'
+    return
+  fi
+  found=$(printf '%s\n' "$properties" | sed -n 's/^ID_FS_TYPE=//p'; lsblk -nro FSTYPE "$disk"; lsblk -nro TYPE "$disk")
+  case "$found" in
+    *LUKS*|*crypt*) echo 'holds a LUKS encrypted volume';;
+    *BitLocker*) echo 'holds a BitLocker encrypted volume';;
+    *raid*) echo 'member of a RAID array';;
+    *zfs*) echo 'member of a ZFS pool';;
+    *LVM*|*lvm*) echo 'holds LVM volumes, usually an earlier Proxmox or Linux install';;
+    *btrfs*) echo 'holds a btrfs filesystem';;
+    *) if [ -n "$(lsblk -nro MOUNTPOINTS "$disk" | tr -d '[:space:]')" ]; then echo 'in use, mounted'
+      elif ! printf '%s\n' "$properties" | grep -qE '^ID_(WWN|SERIAL)=.+'; then echo 'reports no serial number'
+      elif reusable "$disk"; then echo 'available with reuse'
+      else echo 'holds an unrecognized volume'; fi;;
+  esac
+}
+if [ "$reuse" = explain ]; then
+  internal=''
+  for device in /sys/block/*; do
+    name=${device##*/}
+    case $(readlink -f "$device") in */virtual/*) continue;; esac
+    udevadm info -q property "$device" | grep -qx ID_CDROM=1 && continue
+    why=$(refusal)
+    case "$why" in USB*) ;; *) internal=yes;; esac
+    printf '%s (%s MiB) %s\n' "$name" "$(( $(cat "$device/size") / 2048 ))" "$why"
+  done
+  [ -n "$internal" ] || echo 'No internal disk is visible. If one is fitted, firmware RAID mode (RAID On, Intel RST or VMD) can hide it. Use AHCI or NVMe mode.'
+  exit
+fi
 
 candidates=$(for device in /sys/block/*; do
   name=${device##*/}
@@ -72,14 +116,13 @@ candidates=$(for device in /sys/block/*; do
   if [ -n "$reuse" ]; then
     [ "$reuse" = list ] || [ "$reuse" = "$name" ] || continue
     [ "$fingerprint" != unknown ] || continue
-    printf '%s\n' "$properties" | grep -qE '^ID_FS_LABEL=homelab-data$|^ID_FS_TYPE=(LVM|zfs|.*raid|crypto)' && continue
     reusable "/dev/$name" || continue
   elif [ -n "$retry" ]; then
     [ "$fingerprint" = "$retry" ] || continue
   elif [ -n "$partition" ]; then
     os_layout "/dev/$name" || continue
   else
-    [ "$(lsblk -nro TYPE "/dev/$name")" = disk ] || continue
+    bare "/dev/$name" || continue
     printf '%s\n' "$properties" | grep -qE '^ID_(FS_TYPE|PART_TABLE_TYPE|FS_LABEL)=' && continue
   fi
   sequence=$(cat "$device/diskseq")
@@ -105,7 +148,17 @@ selected=$(printf '%s\n' "$candidates" | LC_ALL=C sort -k1,1n -k2,2 | while read
   elif [ -n "$partition" ] || { [ -n "$retry" ] && os_layout "/dev/$name"; }; then
     mode=system
   elif [ -n "$retry" ]; then
-    [ "$(lsblk -nro TYPE "/dev/$name")" = disk ] || continue
+    # An interrupted install can leave the earlier data in place. Return it
+    # as reuse, which the console confirms by device name again.
+    properties=$(udevadm info -q property "/sys/block/$name")
+    set -- $confirmed
+    if [ "${3:-candidate}" = candidate ] && bare "/dev/$name" && { [ -n "$confirmed" ] || suggest "/dev/$name"; }; then
+      mode=candidate
+    elif [ "${3:-reuse}" = reuse ] && reusable "/dev/$name"; then
+      mode=reuse
+    else
+      continue
+    fi
   fi
   target="$name $sectors $mode $revision"
   if [ -n "$confirmed" ]; then

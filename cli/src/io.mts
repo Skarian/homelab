@@ -3,7 +3,8 @@ import { randomBytes, createHash } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { request as https } from 'node:https'
 import { homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { createUI } from './ui.mts'
 import { Diagnostics, operation, providerMessage } from './diagnostics.mts'
 
@@ -35,6 +36,22 @@ export function check(ok: unknown, reason: string): asserts ok {
 }
 export function usage(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Stop(reason, 'usage', 2)
+}
+
+// A lost connection, rate limit or server error can pass by itself. A refusal
+// or a missing sign-in cannot.
+export const transient = (error: unknown) => error instanceof Stop && error.code === 'provider' &&
+  !/\bHTTP 4(?!08|29)\d\d\b|gh auth login/.test(error.message)
+
+// Only for requests that are safe to repeat.
+export async function retried<T>(io: IO, task: () => Promise<T>, tries: number): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await task() }
+    catch (error) {
+      if (attempt >= tries || !transient(error)) throw error
+      await delay(io.pollDelay)
+    }
+  }
 }
 
 // Wait for all reads before closing the log. A fast failure must not hide a
@@ -83,7 +100,7 @@ export const install: Strings = {
   cf: 'Install Cloudflare CLI with npm install -g cf or add it to your PATH.',
   tailscale: 'Install the Tailscale CLI or add it to your PATH.',
   rclone: 'Install rclone from rclone.org/downloads to connect Google Drive.',
-  git: 'Install Git and run from your lab repo with a github.com origin.',
+  git: 'Install Git to use a local checkout, or run homelab connect.',
   ssh: 'Install OpenSSH and add a trusted SSH config alias for this VM.',
   'ssh-keygen': 'Install OpenSSH so setup can check your recovery SSH public key.',
   openssl: 'Install OpenSSL to validate staging HTTPS certificates.',
@@ -202,6 +219,7 @@ export interface RunOptions {
   reason?: string
   failure?: (stderr: string, code?: string) => Stop | undefined
   isolated?: boolean
+  noInput?: boolean
 }
 export interface HttpOptions {
   activity?: string
@@ -213,6 +231,8 @@ export interface HttpOptions {
   headers?: Strings
   data?: unknown
   accept?: number[]
+  // Statuses that mean the feature is off. Return null, like a missing page.
+  absent?: number[]
   reason: string
   address?: string
   ca?: string
@@ -230,9 +250,23 @@ export function localFile(path: string, max = 131072): string {
   return realpathSync(file)
 }
 
-export function outsideCheckout(root: string, path: string) {
-  const rel = relative(root, path)
-  check(isAbsolute(rel) || rel.startsWith('..' + sep), 'Keep private files outside your Git repository first.')
+// A command can start in the user's home directory. Check the actual
+// location of a key or download, including nested repos and linked worktrees.
+function gitRoot(dir: string) {
+  for (;;) {
+    try {
+      if (lstatSync(join(dir, '.git'), { throwIfNoEntry: false })) return dir
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    }
+    const parent = dirname(dir)
+    if (parent === dir) return
+    dir = parent
+  }
+}
+
+export function outsideCheckout(path: string) {
+  check(!gitRoot(dirname(path)), 'Keep private files outside your Git repository first.')
 }
 
 export function readDomain(root: string) {
@@ -242,6 +276,12 @@ export function readDomain(root: string) {
 }
 
 export class IO {
+  // Time GitHub gets to list a dispatched run before we send it again.
+  listingDelay = 120_000
+  // Pause between checks of a remote job or service.
+  pollDelay = 10_000
+  // Keeps a suggested command on the lab chosen for this one.
+  repoFlag = ''
   diagnostics = new Diagnostics()
   private activeSpinner?: SpinnerHandle
   private pending = new Map<symbol, string>()
@@ -351,14 +391,7 @@ export class IO {
     return this.ui().progress(max, safe(message))
   }
 
-  // Passphrases stay between OpenSSH and the owner's terminal. Capture only
-  // the public half when deriving a key for a local comparison.
-  async openSSH(args: string[]) {
-    check(['-y', '-p', '-t'].includes(args[0]), 'Unsupported recovery key operation.')
-    return this.terminal('ssh-keygen', args)
-  }
-
-  async terminal(tool: 'ssh-keygen' | 'cf' | 'gh', args: string[]) {
+  async terminal(tool: 'cf' | 'gh', args: string[]) {
     if (!this.interactive) throw new Stop('Use a private terminal for ' + tool + '.', 'input_required', 3)
     const cmd = executable(tool)
     check(cmd, install[tool])
@@ -367,34 +400,20 @@ export class IO {
     delete env.SSH_ASKPASS
     delete env.SSH_ASKPASS_REQUIRE
     if (tool === 'gh') delete env.GH_PROMPT_DISABLED
-    const derive = tool === 'ssh-keygen' && args[0] === '-y'
     const name = operation(tool, args)
     this.diagnostics.event('process', { name })
-    return new Promise<string>((resolve, reject) => {
-      let output = ''
+    return new Promise<void>((resolve, reject) => {
       const child = spawn(cmd[0], [...cmd.slice(1), ...args], {
-        cwd: this.cwd, env, stdio: ['inherit', derive ? 'pipe' : 'inherit', 'inherit'],
+        cwd: this.cwd, env, stdio: 'inherit',
       })
-      child.stdout?.on('data', chunk => { output += chunk })
       child.once('error', error => reject(new Stop(this.diagnostics.failure(name, this.diagnostics.describe(error)))))
       child.once('close', (code, signal) => {
         if (code !== 0) return reject(new Stop(this.diagnostics.failure(name,
           name + ' stopped (' + (signal || 'exit ' + code) + '). Check the message above and retry.')))
         this.diagnostics.event('exit', { name, exit: 0 })
-        resolve(output.trim())
+        resolve()
       })
     })
-  }
-
-  async unlocksWithoutPassphrase(path: string) {
-    try {
-      await this.runChild('ssh-keygen', ['-y', '-P', '', '-f', path], { timeout: 10 })
-      return true
-    } catch (error) {
-      const err = error as { stderr?: string }
-      if (/incorrect passphrase|bad passphrase/i.test(err.stderr ?? '')) return false
-      throw new Stop(this.diagnostics.failure('Check recovery key protection', err.stderr ?? this.diagnostics.describe(error)))
-    }
   }
 
   async run(tool: string, args: string[], options: RunOptions = {}): Promise<string> {
@@ -447,6 +466,17 @@ export class IO {
       ? ['/bin/bash', '-p', '-c', 'exec "$@" < <(/bin/cat)', 'homelab-op', ...cmd, ...args]
       : [...cmd, ...args]
     const input = body(options.data)
+    // op takes even an empty pipe for a template and refuses to generate a key.
+    if (options.noInput) return new Promise<string>((resolve, reject) => {
+      let stdout = '', stderr = ''
+      const child = spawn(program, argv, { cwd: options.cwd ?? this.cwd, timeout: (options.timeout ?? 90) * 1000,
+        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: options.isolated ? options.env : childEnv(tool, options.env) })
+      child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+      child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+      child.once('error', reject)
+      child.once('close', (code, signal) => code === 0 ? resolve(stdout.trim()) :
+        reject(Object.assign(new Error(tool + ' failed'), { code: code ?? undefined, signal, killed: child.killed, stdout, stderr })))
+    })
     return new Promise<string>((resolve, reject) => {
       let inputError: Error | undefined
       const child = execFile(program, argv, {
@@ -495,6 +525,8 @@ export class IO {
   private async send(host: string, path: string, opts: HttpOptions, name: string, started: number): Promise<any> {
     const { data, reason, bearer, ca, address } = opts
     const headers = { 'User-Agent': 'homelab', ...opts.headers,
+      // Only the lab's own Worker gets this ID, never another provider.
+      ...(host.startsWith('enroll.') && { 'X-Homelab-Command': this.diagnostics.id }),
       ...(bearer && { Authorization: 'Bearer ' + bearer }),
       ...(data !== undefined && typeof data !== 'string' && { 'Content-Type': 'application/json' }) }
     return new Promise((resolve, reject) => {
@@ -503,7 +535,8 @@ export class IO {
         headers: { ...headers, Host: host + (opts.port ? ':' + opts.port : '') },
         signal: AbortSignal.timeout(30_000) }, response => {
         const status = response.statusCode ?? 0
-        const accepted = (opts.accept ?? [200]).includes(status)
+        const absent = status === 404 || !!opts.absent?.includes(status)
+        const accepted = (opts.accept ?? [200]).includes(status) || !!opts.absent?.includes(status)
         const header = (key: string) => String(response.headers[key] ?? '')
         const requestId = header('x-request-id') || header('x-tailscale-request-id') || header('x-github-request-id') || header('cf-ray')
         const reference = header('x-homelab-error')
@@ -529,12 +562,12 @@ export class IO {
             // interpretation to the caller, including the request reference.
             return resolve({ text: raw, etag: header('etag'), status, context, requestId })
           }
-          if (!accepted || (status >= 400 && status !== 404)) {
+          if (!accepted || (status >= 400 && !absent)) {
             const message = providerMessage(raw, trace) || response.statusMessage || 'Empty error response'
             const detail = trace.failure(name, [message, context].filter(Boolean).join('\n'), fields)
             if (!accepted) return reject(new Stop(`${reason} (HTTP ${status})\n${name}\n${detail}`, 'provider'))
           }
-          if (status === 404) return resolve(null)
+          if (absent) return resolve(null)
           try {
             const value = size ? JSON.parse(raw) : {}
             trace.protectFields(value)
@@ -551,10 +584,16 @@ export class IO {
   }
 
   async checkout() {
-    this.cwd = realpathSync(await this.run('git', ['rev-parse', '--show-toplevel']))
+    // Native resolution expands Windows short paths and drive-letter aliases
+    // without folding distinct case-sensitive directory names together.
+    const root = gitRoot(realpathSync.native(this.cwd))
+    if (!root || !existsSync(join(root, 'config/domain'))) return
+    const reported = realpathSync.native(await this.run('git', ['rev-parse', '--show-toplevel']))
+    check(reported === root, 'Git reported a different project folder. Run homelab connect.')
+    this.cwd = root
     const origin = await this.run('git', ['remote', 'get-url', 'origin'])
     const repo = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(origin)?.[1]
-    check(repo && repoPattern.test(repo), install.git)
+    check(repo && repoPattern.test(repo), 'Expected a github.com origin for this checkout. Run homelab connect to choose a lab.')
     return repo
   }
 
@@ -566,6 +605,8 @@ export class IO {
     const opts: AskOptions = typeof hiddenOrOpts === 'boolean' ? { hidden: hiddenOrOpts } : hiddenOrOpts
     if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
     this.activeSpinner?.clear()
+    // Record which question is waiting, never the answer.
+    this.diagnostics.event('prompt', { message })
     const ui = this.ui()
     const answer = opts.hidden ? await ui.password(safe(message), opts) : await ui.text(safe(message), opts)
     if (ui.isCancel(answer)) throw new Stop(this.cancelHint ?? 'Cancelled. No changes were made.', 'cancelled', 130)
@@ -579,6 +620,7 @@ export class IO {
     if (opts.allowYes && this.yes) return
     if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
     this.activeSpinner?.clear()
+    this.diagnostics.event('prompt', { message })
     const ui = this.ui()
     const ok = await ui.confirm(safe(message), { active: opts.active ? safe(opts.active) : undefined, inactive: opts.inactive ? safe(opts.inactive) : undefined })
     if (ui.isCancel(ok) || ok !== true)
@@ -588,6 +630,7 @@ export class IO {
   async choose<T extends string>(message: string, choices: Choice<T>[], initialValue?: T): Promise<T> {
     if (!this.interactive) throw new Stop('Run this in a private interactive terminal. ' + safe(message), 'input_required', 3)
     this.activeSpinner?.clear()
+    this.diagnostics.event('prompt', { message })
     const ui = this.ui()
     const clean = choices.map(c => ({ value: c.value, label: safe(c.label), ...(c.hint ? { hint: safe(c.hint) } : {}) }))
     const selected = await ui.select<T>(safe(message), clean, initialValue)
@@ -623,7 +666,7 @@ export class IO {
       this.diagnostics.capture('Open the selected file', error)
       throw new Stop('Could not open that file. Check its path and permissions, then run the same command to resume.')
     }
-    if (privateFile) outsideCheckout(this.cwd, path)
+    if (privateFile) outsideCheckout(path)
     check(!pattern || pattern.test(path), 'That file has the wrong extension. Choose the matching file.')
     return path
   }

@@ -35,7 +35,7 @@ echo 'PASS: local confirmation and domain checks'
 
 # Exercise only the console request helper, with a local curl replacement.
 client=$(mktemp -d)
-trap 'rm -f "$client/curl" "$client/request" "$client/out" "$client/body" "$client/body.err"; rmdir "$client"' EXIT
+trap 'rm -f "$client/curl" "$client/request" "$client/loop" "$client/told" "$client/out" "$client/body" "$client/body.err"; rmdir "$client"' EXIT
 sed -n '/^request() {/,/^}/p' installer/src/authorize.sh > "$client/request"
 . "$client/request"
 reply=$client/body
@@ -69,3 +69,49 @@ test "$status" = 000
 test "$(grep -c 'curl exit 60.*certificate chain failed' "$client/out")" = 1
 if grep -Eq 'secret-code|private-grant|unsafe-reference' "$client/out"; then exit 1; fi
 echo 'PASS: transport failure, status and private reference reach the installer console'
+
+# Drive the waiting loop. Outages keep waiting and name the next step.
+sed -n "/^previous=''/,/^done/p" installer/src/authorize.sh > "$client/loop"
+wait_for() {
+  replies=$1
+  : > "$client/out"
+  (
+    sleep() { :; }
+    request() {
+      status=${replies%% *}
+      replies=${replies#* }
+      case "$status" in *:*) printf '%s' "${status#*:}" | tr _ ' ' > "$reply"; status=${status%%:*};; esac
+    }
+    . "$client/loop"
+  )
+}
+wait_for '502 503 500 522 000 200 '
+grep -q 'Enrollment service error' "$client/out"
+wait_for '409:generation_used 409:approval_changed 409:no_eligible_install 200 '
+test "$(grep -c . "$client/out")" = 3
+grep -q 'generation was already used.*raise the generation' "$client/out"
+grep -q 'hosts changed.*enrollment open again' "$client/out"
+grep -q 'No eligible install' "$client/out"
+for code in 400 401 404 429; do
+  if wait_for "$code 200 "; then echo "Kept waiting after HTTP $code" >&2; exit 1; fi
+done
+echo 'PASS: outages retry, refusals explain the next step, permanent errors stop'
+
+# The installer watcher reports a stop with the end of its log, once delivered.
+sed -n '/^tell() {/,/^}/p; /^watch_install() {/,/^}/p' installer/src/authorize.sh > "$client/loop"
+. "$client/loop"
+url=https://enroll.lab.test
+cat > "$client/curl" <<'STUB'
+#!/bin/sh
+grep -q 'Authorization: Bearer first-boot-secret' || exit 1
+while [ "$1" != --data ]; do shift; done
+printf '%s\n' "$2" >> "${0%/*}/told"
+[ "$(wc -l < "${0%/*}/told")" != 2 ]
+STUB
+sleep() { :; }
+polls=0
+installing() { polls=$((polls + 1)); [ "$polls" -gt 2 ] && [ "$polls" -lt 6 ]; }
+watch_install first-boot-secret
+jq -se 'length == 3 and .[0] == {phase: "installer"} and .[1] == .[2] and .[2].phase == "installer" and
+  .[2].code == 1 and (.[2].detail | contains("stopped without restarting"))' "$client/told" > /dev/null
+echo 'PASS: a stopped Proxmox install is reported and redelivered'

@@ -44,7 +44,7 @@ export async function services(t, lab, hosts) {
   const { x } = generateKeyPairSync('x25519').publicKey.export({ format: 'jwk' })
   function github(method, url, data, headers) {
     checkRequest('github', method, url, data)
-    const path = url.replace(/^\/repos\/owner\/homelab\/?/, '').split('?')[0]
+    const path = url.replace(/^\/repos\/owner\/homelab-config\/?/, '').split('?')[0]
     if (path === 'environments/production/secrets/public-key' && method === 'GET')
       return { key_id: '42', key: Buffer.from(x, 'base64url').toString('base64') }
     if (path === 'environments/production/secrets/OP_SERVICE_ACCOUNT_TOKEN' && method === 'PUT') {
@@ -84,6 +84,7 @@ export async function services(t, lab, hosts) {
       res.writeHead(403)
       return res.end(JSON.stringify({ message: 'Fixture lacks repository secrets access' }))
     }
+    if (host === 'api.github.com' && url === '/user') res.setHeader('X-OAuth-Scopes', 'repo, workflow')
     if (host === 'api.github.com' && bearer === 'fixture-gh')
       return res.end(JSON.stringify(github(method, url, data, headers)))
     if (data && typeof data !== 'string') assert.match(type, /^application\/json/)

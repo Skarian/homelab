@@ -74,7 +74,8 @@ def attach(request, directory, *, busy=False):
         env["PBS_FINGERPRINT"] = pin
     points = json.loads(run("proxmox-backup-client", "snapshot", "list", "--ns", node,
                             "--output-format", "json", env=env))
-    require(all(p.get("fingerprint") == expected for p in points),
+    # PBS lists a backup that is still running without a size or key.
+    require(all(p.get("fingerprint") == expected for p in points if not busy or p.get("size") is not None),
             "A stored backup needs a different recovery key")
     stored = PRIV / (STORE + ".pw")
     replace = not stored.exists() or stored.read_text().strip() != request["token"]

@@ -18,7 +18,7 @@ enter_address() {
 enter_code() {
   local code
   code=$(cd "$project_root/enroll" && SEED=${seed:?} node --input-type=module -e 'import { TOTP } from "otpauth"; console.log(new TOTP({secret:process.env.SEED}).generate())')
-  send_keys "$1" "$code" 'Type erase'
+  send_keys "$1" "$code" "${2:-Type erase}"
 }
 
 console_wait() {

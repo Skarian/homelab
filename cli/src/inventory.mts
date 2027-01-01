@@ -79,7 +79,7 @@ export async function inspectVm(lab: Lab, selector: string, name?: string): Prom
 export async function ssh(lab: Lab, selector: string, args: Data): Promise<Result> {
   usage(lab.io.interactive, 'vm ssh requires an interactive terminal. Use vm inspect --json for scripts.')
   const vm = await lab.vm(selector, args.host)
-  check(vm.status === 'running', `VM ${vm.name} is stopped. Start it first with homelab vm start ${vm.name}.`)
+  check(vm.status === 'running', `VM ${vm.name} is stopped. Start it first with homelab vm start ${vm.name}${lab.io.repoFlag}.`)
   const alias = args.alias ?? vm.name
   usage(vmName.test(alias) && (args.user === undefined || /^[a-z_][a-z0-9_-]{0,31}$/i.test(args.user)),
     'Use an SSH config alias and optional username without extra SSH flags.')
@@ -153,9 +153,6 @@ export async function devices(lab: Lab, name: string): Promise<Result> {
     ['pci', 'PCI devices', 'hardware/pci?pci-class-blacklist=',
       ['id', 'vendor', 'device', 'subsystem_vendor', 'subsystem_device', 'device_name', 'iommugroup'],
       ['SLOT', 'VENDOR', 'DEVICE', 'SUBVENDOR', 'SUBDEVICE', 'NAME', 'IOMMU']],
-    ['usb', 'USB devices', 'hardware/usb',
-      ['busnum', 'usbpath', 'vendid', 'prodid', 'manufacturer', 'product'],
-      ['BUS', 'PORT', 'VENDOR', 'PRODUCT', 'MANUFACTURER', 'NAME']],
   ] as const
   const results: Data = {}, unavailable: string[] = [], sections: string[] = []
   for (const [category, title, path, keys, labels] of requests) {
@@ -173,6 +170,10 @@ export async function devices(lab: Lab, name: string): Promise<Result> {
     ]))
   }
   check(sections.length, 'No device inventory available. Check Proxmox reader access and connectivity.')
-  if (unavailable.length) sections.push('Unavailable with current access  ' + unavailable.join(', '))
+  // Proxmox requires Sys.Modify to list USB devices. The reader never has it.
+  sections.push(section('USB devices', ['Proxmox shows these to root only. Run',
+    `  ssh root@${name}.${lab.domain} pvesh get /nodes/${name}/hardware/usb`]))
+  unavailable.push('usb')
+  if (unavailable.length > 1) sections.push('Unavailable with current access  ' + unavailable.slice(0, -1).join(', '))
   return { data: { host: name, ...results, unavailable }, text: sections.join('\n\n') }
 }

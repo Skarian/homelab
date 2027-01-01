@@ -2,7 +2,7 @@
   "name": "@skarian/homelab",
   "version": "1.6.0",
   "private": true,
-  "description": "Set up, inspect and operate a Homelab fork",
+  "description": "Set up, inspect and operate your homelab",
   "repository": "https://github.com/Skarian/homelab",
   "type": "module",
   "engines": {
@@ -15,7 +15,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && node build-ui.mjs",
+    "build": "tsc -p tsconfig.json && node build-ui.mjs && node build-starter.mjs",
     "test": "node --test test/*.test.mjs",
     "check": "npm run build && npm test",
     "bundle": "npm run build && npm pack --ignore-scripts"

@@ -1,7 +1,21 @@
 name: Deploy
-run-name: ${{ inputs.check_dispatch && 'Enrollment dispatch check' || inputs.credential_rotation && format('Credential rollout {0}', inputs.receipt) || inputs.activate_revision && format('First deployment {0}', inputs.reason) || inputs.live_test && inputs.receipt && format('Live trial {0}', inputs.receipt) || '' }}
+run-name: ${{ inputs.check_dispatch && 'Enrollment dispatch check' || inputs.credential_rotation && format('Credential rollout {0}', inputs.receipt) || inputs.activate_revision && format('First deployment {0}', inputs.reason) || inputs.live_test && inputs.receipt && format('Live trial {0}', inputs.receipt) || startsWith(inputs.reason, 'enrolled ') && format('Enrollment deployment {0}', inputs.reason) || '' }}
 
 on:
+  workflow_call:
+    inputs:
+      check_dispatch: { type: boolean, default: false }
+      tunnels_only: { type: boolean, default: false }
+      backup_setup: { type: string, default: verify }
+      live_test: { type: boolean, default: false }
+      trial: { type: string }
+      reason: { type: string }
+      activate_revision: { type: string }
+      credential_rotation: { type: string }
+      receipt: { type: string }
+      command: { type: string, default: '' }
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: { required: true }
   push:
     branches: [main]
     paths-ignore: ["**/*.md"]
@@ -39,6 +53,13 @@ on:
       receipt:
         description: Public attempt ID from homelab credentials rotate or preflight
         type: string
+      command:
+        description: Public ID of the homelab command that started this run
+        type: string
+        default: ''
+
+env:
+  HOMELAB_COMMAND: ${{ inputs.command }}
 
 permissions:
   contents: read
@@ -96,8 +117,11 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
+          # Host selection and the check for an outdated rerun need the history.
+          fetch-depth: ${{ (inputs.live_test || inputs.trial) && '1' || '0' }}
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - name: Limit first deployment to the approved main revision and one new host
         if: inputs.activate_revision
         env:
@@ -105,10 +129,19 @@ jobs:
           ATTEMPT: ${{ inputs.reason }}
           ENABLED: ${{ vars.LAB_ENABLED }}
           CONFLICT: ${{ inputs.live_test || inputs.trial || inputs.credential_rotation || inputs.receipt || '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           [[ $GITHUB_ACTOR == "$GITHUB_REPOSITORY_OWNER" && $GITHUB_RUN_ATTEMPT == 1 &&
              $ATTEMPT =~ ^[0-9a-f]{24}$ && $GITHUB_SHA == "$REVISION" && $ENABLED != true && -z $CONFLICT ]] || {
             echo 'Run homelab activate as the owner against the approved commit on main.' >&2
+            exit 1
+          }
+          # One approval publishes once. Queued duplicates run after the original.
+          earlier=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&event=workflow_dispatch&per_page=100" |
+            jq --arg title "First deployment $ATTEMPT" --argjson run "$GITHUB_RUN_ID" '[.workflow_runs[] |
+              select(.display_title == $title and .id < $run and .conclusion != "cancelled")] | length')
+          [[ $earlier == 0 ]] || {
+            echo 'An earlier run already used this approval. Run homelab activate to follow it.' >&2
             exit 1
           }
           jq -e 'type == "object" and length == 1 and all(.[]; .generation == 1 and .replace_generation == null)' hosts.json >/dev/null
@@ -214,14 +247,22 @@ jobs:
           DISPATCH_TOKEN: op://${{ env.VAULT }}/github/actions-token
           RECOVERY_SSH_KEY: op://${{ env.VAULT }}/recovery/public-key
 
-      - name: Read the private monitoring settings
-        if: ${{ !inputs.live_test && !inputs.trial && vars.LAB_MONITORING == 'true' }}
+      - name: Read the private operations login
+        if: ${{ !inputs.live_test && !inputs.trial }}
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
           export-env: true
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           OPERATIONS_TOKEN: op://${{ env.VAULT }}/monitoring/password
+
+      - name: Read the alert destination
+        if: ${{ !inputs.live_test && !inputs.trial && vars.LAB_MONITORING == 'true' }}
+        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
+        with:
+          export-env: true
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           ALERT_TO: op://${{ env.VAULT }}/monitoring/email
 
       - name: Publish enrollment and deploy
@@ -248,8 +289,16 @@ jobs:
           RCLONE_DRIVE_CONFIG: ${{ steps.trial_drive.outputs.DRIVE }}
         timeout-minutes: 30
         run: bash tests/backup/run.sh clean
+      - name: Give every deployed host its read-only login
+        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work }}
+        env:
+          PLATFORM_WORK: ${{ steps.hosts.outputs.platform_work }}
+          PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          RECOVERY_VAULT_ID: ${{ vars.RECOVERY_VAULT_ID }}
+        run: python3 -B deploy/commission.py --readers "$PLATFORM_WORK"
       - name: Read credentials for private dashboard access
-        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work && vars.LAB_DASHBOARDS == 'true' }}
+        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform && vars.LAB_DASHBOARDS == 'true' }}
         id: private
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
@@ -262,7 +311,7 @@ jobs:
           PLATFORM_CLIENT_SECRET: op://${{ env.VAULT }}/dashboards/client-secret
 
       - name: Read the authorized owner login
-        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work && vars.LAB_SSO == 'true' }}
+        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform && vars.LAB_SSO == 'true' }}
         id: owner
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
@@ -272,7 +321,7 @@ jobs:
           DASHBOARD_OWNER: op://${{ env.VAULT }}/dashboards/owner
 
       - name: Read the dedicated backup server grant
-        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work && vars.LAB_VM_BACKUP == 'true' }}
+        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform && vars.LAB_VM_BACKUP == 'true' }}
         id: vm_drive
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
@@ -281,7 +330,7 @@ jobs:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           VM_DRIVE: op://${{ env.VAULT }}/vm-backup/rclone-config
       - name: Register the fleet using the verified platform VM sessions
-        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform_work }}
+        if: ${{ !inputs.live_test && !inputs.trial && steps.hosts.outputs.platform }}
         env:
           PLATFORM_WORK: ${{ steps.hosts.outputs.platform_work }}
           LAB_DASHBOARDS: ${{ vars.LAB_DASHBOARDS }}
@@ -311,8 +360,8 @@ jobs:
           PLATFORM_ROTATION: ${{ steps.rotation.outputs.platform }}
         run: python3 -B deploy/rotation.py confirm
       - &reporting-login
-        name: Read the deployment login only for a queued private error
-        if: failure() && env.HOMELAB_ERROR_QUEUED == 'true' && !inputs.live_test && !inputs.trial
+        name: Read the reporting credentials only for a queued private error
+        if: failure() && env.HOMELAB_ERROR_QUEUED == 'true'
         id: diagnostic
         uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
@@ -320,11 +369,17 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           DEPLOY_TOKEN: op://${{ env.VAULT }}/deploy-token/password
+          AWS_ACCESS_KEY_ID: op://${{ env.VAULT }}/terraform/access-key-id
+          AWS_SECRET_ACCESS_KEY: op://${{ env.VAULT }}/terraform/secret-access-key
       - &reporting-step
         name: Forward the queued error to private lab history
         if: failure() && steps.diagnostic.outcome == 'success'
         env:
           DEPLOY_TOKEN: ${{ steps.diagnostic.outputs.DEPLOY_TOKEN }}
+          # The first activation has no Worker yet. Private state keeps the error then.
+          AWS_ENDPOINT_URL_S3: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          AWS_ACCESS_KEY_ID: ${{ steps.diagnostic.outputs.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.diagnostic.outputs.AWS_SECRET_ACCESS_KEY }}
           HOMELAB_REPORT_ERRORS: 'true'
         run: python3 -B deploy/diagnostics.py forward
       - name: Remove temporary recovery hashes
@@ -347,9 +402,12 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            /.github/workflows/
             /config/domain
             /config/production.sh
           sparse-checkout-cone-mode: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         id: reporting
@@ -366,8 +424,8 @@ jobs:
         run: |
           url="https://enroll.$DOMAIN/event/deployment"
           printf 'Authorization: Bearer %s\n' "${DEPLOY_TOKEN:?}" |
-            curl --retry 3 --retry-connrefused -fsS -H @- -o /dev/null "$url" \
-              --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID}')"
+            curl --retry 3 --retry-connrefused -fsS -H @- -H "X-Homelab-Command: $HOMELAB_COMMAND" -o /dev/null "$url" \
+              --data "$(jq -nc '{ok:(env.OK == "true"),run:env.GITHUB_RUN_ID,attempt:env.GITHUB_RUN_ATTEMPT}')"
 
   public-tunnel:
     if: github.ref == 'refs/heads/main' && !inputs.check_dispatch && !inputs.trial && !inputs.credential_rotation && !inputs.activate_revision && (inputs.tunnels_only || inputs.live_test || vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan')
@@ -385,17 +443,30 @@ jobs:
         run: |
           echo 'Use tunnels_only with LAB_TUNNELS set to plan or true, without live_test or datastore setup.' >&2
           exit 1
+      - name: Refuse to rerun outdated tunnel settings over newer ones
+        if: github.run_attempt != '1' && !inputs.live_test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          [[ $latest == "$GITHUB_SHA" ]] || {
+            echo 'Main has moved on since this run. Start a new Deploy from main instead of a rerun.' >&2
+            exit 1
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /.github/workflows/
             /config/domain
             /config/production.sh
             /config/tunnels.json
             /deploy/tunnels.py
             /deploy/diagnostics.py
             /deploy/enrollment.py
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         if: vars.LAB_TUNNELS == 'true' || vars.LAB_TUNNELS == 'plan' || (inputs.live_test && inputs.receipt)
@@ -409,7 +480,7 @@ jobs:
         if: steps.tunnels.outcome == 'success'
         env:
           CF_TUNNEL_API_TOKEN: ${{ steps.tunnels.outputs.CF_TUNNEL_API_TOKEN }}
-          HOMELAB_REPORT_ERRORS: ${{ !inputs.live_test && 'true' || '' }}
+          HOMELAB_REPORT_ERRORS: 'true'
           LAB_DOMAIN: ${{ env.DOMAIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
@@ -466,6 +537,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: $/.github/actions/assemble
+        if: job.workflow_repository != github.repository
       - *production
       - uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c
         with:
