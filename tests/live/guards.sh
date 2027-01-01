@@ -26,12 +26,12 @@ source tests/live/replacement.sh
 (
   # A refusal must stop the trial unless both its code and its text match.
   export ENROLL_URL=https://enroll-test-91-1.lab.test
-  curl() { printf '%s' "$body" > "$tmp/refusal"; printf '%s' "$code"; }
-  code=409 body='generation used'
+  curl() { printf '%s' "$body" > "$tmp/refusal"; printf '%s' "$http"; }
+  http=409 body='generation used'
   expect_old_nic_refused 'generation used'
   if expect_old_nic_refused 'no eligible install' 2>"$tmp/mismatch"; then exit 1; fi
   grep -Fq "got 409 'generation used'" "$tmp/mismatch"
-  code=200
+  http=200
   if expect_old_nic_refused 'generation used' 2>/dev/null; then exit 1; fi
 )
 trial_api() {
