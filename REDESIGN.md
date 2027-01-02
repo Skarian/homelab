@@ -17,7 +17,7 @@ redesign is finished. Nothing below is built yet.
 ### The lab repo
 
 ```
-AGENTS.md              how to deploy, back up and restore
+AGENTS.md              short guides, such as how to back up and restore
 keys.env               where each key is in 1Password
 servers/
   proxmox-1/           one folder per Proxmox server
@@ -34,27 +34,32 @@ servers/
 - `pool_id = "backup"` turns on nightly backups. Without it, the VM is not backed up.
 - PCIe and USB devices use the provider's own device settings.
 
-### Deploy
+### The `homelab` command
 
-Three commands, run from the lab repo on your own computer. This example deploys `proxmox-1`:
+It has two commands. Both only run other tools, print each command before running it, and keep no settings or progress of their own. Anything that is a single command in another tool stays a guide.
 
-```
-op run --env-file=keys.env -- tofu -chdir=servers/proxmox-1 apply
-git push ssh://root@proxmox-1/srv/lab main
-ssh root@proxmox-1 ansible-playbook /srv/lab/servers/proxmox-1/server.yml
-```
+`homelab add-server <name>` prepares a newly installed server:
 
-1. OpenTofu creates, changes or deletes VMs.
-2. The lab repo is copied to the server.
-3. Ansible sets up the server, then its VMs. It reaches the VMs through Proxmox, so they need no SSH key or network address.
+1. Waits for it to appear on Tailscale
+2. Makes its root password and saves it in 1Password
+3. Creates its folder in `servers/`
+4. Opens the pull request
 
-There is no `homelab` command. Other jobs are short guides in the lab repo's `AGENTS.md`.
+`homelab deploy <name>` applies the merged changes to one server:
+
+1. Gets the latest `main`
+2. Runs OpenTofu, which creates, changes or deletes VMs
+3. Sends the lab repo to the server with `git push`
+4. Runs Ansible on the server, which sets up the server and then its VMs. It reaches the VMs through Proxmox, so they need no SSH key or network address.
 
 ### Servers
 
 - Every server is reached over Tailscale SSH.
-- The USB installer and its Cloudflare Worker stay: one public image for every server, a 6-digit code, the smallest disk, and a confirmation before anything is erased.
-- The installer screen gets a cleaner design, and the image uses a current Proxmox version.
+- One public USB image installs every server. You type your domain, a 6-digit code and a name for the server, check the selected disk, and type `erase`.
+- The selected disk is the smallest internal one.
+- A server does not have to be listed anywhere before it is installed.
+- The 6-digit code is checked by a small Cloudflare Worker, which also lets the server join Tailscale.
+- Each server has its own root password. They are all in one 1Password item, with one field per server.
 
 ### Backups
 
@@ -68,7 +73,7 @@ There is no `homelab` command. Other jobs are short guides in the lab repo's `AG
 
 ## To decide
 
-1. What to trim from the USB installer and the Worker
+1. What to trim from the Worker
 2. The backup server, and where its encryption key lives
 3. Monitoring and alerts
 4. First-time setup of accounts and keys
