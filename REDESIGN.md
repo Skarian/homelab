@@ -2,7 +2,7 @@
 
 The homelab is being rebuilt to do the same job with about a third of the code.
 This file tracks what is decided and what is left. It is deleted when the
-redesign is finished. The old code is on `main` until then. Only the `homelab` command and the Worker are written, and neither has been used with a real server.
+redesign is finished. The old code is on `main` until then. The `homelab` command, the Worker and the USB installer are written. None of them has been used with a real server.
 
 ## Rules
 
@@ -61,8 +61,9 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 ### Servers
 
 - Every server is reached over Tailscale SSH.
-- One public USB image installs every server. You type your domain, an 8-digit code and a name for the server, check the selected disk, and type `erase`.
-- The selected disk is the smallest internal one.
+- One public USB image installs every server. A GitHub Action builds it from the newest Proxmox installer. It asks for your domain, an 8-digit code and a name for the server, then you choose a disk and type `erase`.
+- The smallest internal disk is the default.
+- At its first start, the server joins Tailscale and installs Ansible and Git. Its other settings are in the lab repo's `server.yml`.
 - A server does not have to be listed anywhere before it is installed.
 - A small Cloudflare Worker checks the code and answers with a one-time Tailscale key. It allows 5 tries a minute and remembers nothing else.
 - Each server has its own root password, in the 1Password item `Server Root Passwords`. The code is in the item `USB Installer Enrollment`.
@@ -79,12 +80,11 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 
 ## To decide
 
-1. The USB installer
-2. The backup server, and where its encryption key lives
-3. Monitoring and alerts
-4. Dashboards and sign-in
-5. Public websites
-6. Server updates
+1. The backup server, and where its encryption key lives
+2. Monitoring and alerts
+3. Dashboards and sign-in
+4. Public websites
+5. Server updates
 
 ## Not tested yet
 
@@ -94,4 +94,6 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 4. OpenTofu's encrypted record in Cloudflare R2
 5. `homelab setup` with real accounts. It has only run with stand-ins
 6. 1Password showing 8-digit codes
-7. The guides in `GUIDES.md`. The backup guides also need the backup server, which isn't built yet
+7. Building the USB image, starting a machine from it and the server's first start
+8. The starter `server.yml`
+9. The guides in `GUIDES.md`. The backup guides also need the backup server, which isn't built yet

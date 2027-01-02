@@ -58,6 +58,7 @@ function openPullRequest(server: string): void {
   for (const file of readdirSync(starterFiles)) {
     const content = readFileSync(new URL(file, starterFiles), 'utf8')
       .replaceAll('proxmox-1', server)
+      .replaceAll('Etc/UTC', Intl.DateTimeFormat().resolvedOptions().timeZone)
       .replaceAll('example-com-opentofu', resourceName(labDomain(), 'opentofu'))
     writeFileSync(`${folder}/${file}`, content)
   }

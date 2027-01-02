@@ -1,9 +1,44 @@
 - hosts: localhost
   tasks:
-    - name: Use the free Proxmox updates
-      ansible.builtin.deb822_repository:
-        name: proxmox
-        uris: http://download.proxmox.com/debian/pve
-        suites: trixie
-        components: pve-no-subscription
-        signed_by: /usr/share/keyrings/proxmox-archive-keyring.gpg
+    - name: Set the time zone
+      community.general.timezone:
+        name: Etc/UTC
+
+    - name: Turn off SSH passwords
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/00-homelab.conf
+        content: |
+          PermitRootLogin prohibit-password
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+        mode: "0644"
+      notify: Reload SSH
+
+    - name: Install the DHCP client
+      ansible.builtin.apt:
+        name: isc-dhcp-client
+
+    - name: Keep the server's own address up to date
+      ansible.builtin.copy:
+        dest: /etc/dhcp/dhclient-exit-hooks.d/homelab
+        content: |
+          if [ "$interface" = vmbr0 ] && [ -n "$new_ip_address" ]; then
+            sed -i -E "s/^[0-9.]+([[:space:]]+$(hostname)\.)/$new_ip_address\1/" /etc/hosts
+          fi
+        mode: "0755"
+
+    - name: Get the network address from the router
+      ansible.builtin.replace:
+        path: /etc/network/interfaces
+        regexp: '^iface vmbr0 inet static\n\s+address .*\n\s+gateway .*$'
+        replace: iface vmbr0 inet dhcp
+      notify: Reload the network
+
+  handlers:
+    - name: Reload SSH
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded
+
+    - name: Reload the network
+      ansible.builtin.command: systemd-run ifreload -a

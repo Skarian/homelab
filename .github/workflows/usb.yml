@@ -1,0 +1,22 @@
+name: Build the USB image
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build
+        run: >-
+          docker run --rm --volume "$PWD:/repo" debian:trixie
+          /repo/usb/build.sh /repo/homelab-usb.iso
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view usb || gh release create usb --title "USB installer" --notes "Installs Proxmox and adds the server to your homelab." --latest=false
+          gh release upload usb homelab-usb.iso --clobber

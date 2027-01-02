@@ -16,10 +16,19 @@ numbers:
 ssh root@proxmox-1 qm list
 ```
 
+## Make the USB
+
+One USB installs all your servers.
+
+1. Download the image:
+   https://github.com/Skarian/homelab/releases/download/usb/homelab-usb.iso
+2. Write it to a USB drive of 4 GB or more with [balenaEtcher](https://etcher.balena.io).
+   This erases the drive.
+
 ## Add a server
 
-1. Start the new machine from the homelab USB and answer the questions on its
-   screen. It asks for an 8-digit code, which is in 1Password:
+1. Connect the new machine to your network with a cable, start it from the
+   homelab USB and answer the questions on its screen. It asks for an 8-digit code, which is in 1Password:
    - Vault: `example.com`
    - Item: `USB Installer Enrollment`
    - Field: `one-time password`
@@ -61,14 +70,17 @@ ssh root@proxmox-1 vzdump 48213 --storage backups
 This replaces everything on the VM with the backup.
 
 1. List the VM's backups and copy the name of the one you want:
+
    ```
    ssh root@proxmox-1 pvesm list backups --vmid 48213
    ```
 2. Stop the VM:
+
    ```
    ssh root@proxmox-1 qm stop 48213
    ```
 3. Restore it, using the name you copied:
+
    ```
    ssh root@proxmox-1 qmrestore backups:backup/vm/48213/2027-01-01T03:00:00Z 48213 --force --start
    ```
