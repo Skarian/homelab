@@ -2,7 +2,7 @@
 
 The homelab is being rebuilt to do the same job with about a third of the code.
 This file tracks what is decided and what is left. It is deleted when the
-redesign is finished. Nothing below is built yet.
+redesign is finished. Only the `homelab` command is written, and it has not been used on a real server.
 
 ## Rules
 
@@ -36,21 +36,18 @@ servers/
 
 ### The `homelab` command
 
-It has two commands. Both only run other tools, print each command before running it, and keep no settings or progress of their own. Anything that is a single command in another tool stays a guide.
+It has two commands. They run git, OpenTofu, Ansible and a few other tools, show those tools' own output, and stop at the first one that fails.
 
-`homelab add-server <name>` prepares a newly installed server:
+`homelab enroll` adds newly installed servers. It finds every machine on Tailscale with the tag `server` that has no folder in `servers/`. For each one it:
 
-1. Waits for it to appear on Tailscale
-2. Makes its root password and saves it in 1Password
-3. Creates its folder in `servers/`
-4. Opens the pull request
+1. Makes a root password, saves it in 1Password and sets it on the server
+2. Opens a pull request that adds the server's folder
 
-`homelab deploy <name>` applies the merged changes to one server:
+`homelab deploy` applies the merged changes to every server, or to one with `homelab deploy <server>`. For each server it:
 
-1. Gets the latest `main`
-2. Runs OpenTofu, which creates, changes or deletes VMs
-3. Sends the lab repo to the server with `git push`
-4. Runs Ansible on the server, which sets up the server and then its VMs. It reaches the VMs through Proxmox, so they need no SSH key or network address.
+1. Runs OpenTofu, which creates, changes or deletes VMs
+2. Sends the lab repo to the server with `git push`
+3. Runs Ansible on the server, which sets up the server and then its VMs. It reaches the VMs through Proxmox, so they need no SSH key or network address.
 
 ### Servers
 
@@ -59,7 +56,7 @@ It has two commands. Both only run other tools, print each command before runnin
 - The selected disk is the smallest internal one.
 - A server does not have to be listed anywhere before it is installed.
 - The 6-digit code is checked by a small Cloudflare Worker, which also lets the server join Tailscale.
-- Each server has its own root password. They are all in one 1Password item, with one field per server.
+- Each server has its own root password, in the 1Password item `Server Root Passwords`. The 6-digit code is in the item `USB Installer Enrollment`.
 
 ### Backups
 

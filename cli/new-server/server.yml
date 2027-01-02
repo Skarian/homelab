@@ -1,0 +1,9 @@
+- hosts: localhost
+  tasks:
+    - name: Use the free Proxmox updates
+      ansible.builtin.deb822_repository:
+        name: proxmox
+        uris: http://download.proxmox.com/debian/pve
+        suites: trixie
+        components: pve-no-subscription
+        signed_by: /usr/share/keyrings/proxmox-archive-keyring.gpg
