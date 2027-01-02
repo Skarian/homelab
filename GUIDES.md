@@ -38,10 +38,19 @@ One USB installs all your servers.
    request that adds the server.
 3. Merge the pull request, then run `homelab deploy`.
 
+## Add a disk to a server
+
+1. Turn off the server, put the disk in and turn the server on again.
+2. Run `homelab deploy <server>` and answer `y` when it asks about the new disk.
+
+If it doesn't ask, the disk isn't empty. Open https://<server>:8006, select the
+server, then **Disks**, then the disk, and choose **Wipe Disk**. This erases the
+disk. Then deploy again.
+
 ## Reinstall a server
 
-This erases the server, including its VMs. VMs with backups can be restored
-afterwards.
+This erases the server, including its VMs and every disk that stores them. VMs
+with backups can be restored afterwards.
 
 1. Remove the old server from Tailscale:
    https://login.tailscale.com/admin/machines
@@ -72,6 +81,7 @@ its certificate, which is expected.
 
 Both ask for the server's password. Sign in as `root` with the password from
 1Password:
+
 - Vault: `<domain>`
 - Item: `Server Root Passwords`
 - Field: `<server>`

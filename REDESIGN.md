@@ -52,17 +52,20 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 1. Makes a root password, saves it in 1Password and sets it on the server
 2. Opens a pull request that adds the server's folder
 
-`homelab deploy` applies the merged changes to every server, or to one with `homelab deploy <server>`. For each server it:
+`homelab deploy` applies the merged changes to every server, or to one with `homelab deploy <server>`. It:
 
-1. Runs OpenTofu, which creates, changes or deletes VMs
-2. Sends the lab repo to the server with `git push`
-3. Runs Ansible on the server, which sets up the server and then its VMs. It reaches the VMs through Proxmox, so they need no SSH key or network address.
+1. Sends the lab repo to each server with `git push` and runs Ansible there, which sets up the server. When it finds a new blank disk, it asks whether to add it to the server's VM storage
+2. Stops if a server's VMs need more memory or disk space than it has, or more than 2 cores for each CPU thread. 2 GB of memory is kept for Proxmox
+3. Runs OpenTofu for each server, which creates, changes or deletes VMs
+4. Sets up what is inside the VMs with Ansible, through Proxmox's guest agent, so they need no SSH key or network address. This step is not written yet
 
 ### Servers
 
 - Every server is reached over Tailscale SSH. If Tailscale is down, `proxmox-1.local` works on the home network, with the root password.
 - One public USB image installs every server. A GitHub Action builds it from the newest Proxmox installer. It asks for your domain, an 8-digit code and a name for the server, then you choose a disk and type `erase`.
 - The smallest internal disk is the default.
+- All disks that store VMs form one storage, Proxmox's `local-lvm`. Installing on one of them erases all of them.
+- New VMs install the guest agent at their first start, because Debian's image doesn't include it.
 - At its first start, the server joins Tailscale and installs Ansible and Git. Its other settings are in the lab repo's `server.yml`.
 - A server does not have to be listed anywhere before it is installed.
 - A small Cloudflare Worker checks the code and answers with a one-time Tailscale key. It allows 5 tries a minute and remembers nothing else.
@@ -85,15 +88,16 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 3. Dashboards and sign-in
 4. Public websites
 5. Server updates
+6. HTTPS for everything, perhaps with Cloudflare's certificates in place of Let's Encrypt
 
 ## Not tested yet
 
 1. Copying the lab repo to a real server with `git push`
-2. Ansible setting up a VM through Proxmox
+2. Ansible setting up a VM through Proxmox. The Ansible add-on for this needs a newer version than Debian includes
 3. OpenTofu accepting a VM after a restore
 4. OpenTofu's encrypted record in Cloudflare R2
 5. `homelab setup` with real accounts. It has only run with stand-ins
 6. 1Password showing 8-digit codes
 7. Building the USB image, starting a machine from it and the server's first start
-8. The starter `server.yml`
+8. The starter `server.yml`, including adding disks and installing the guest agent
 9. The guides in `GUIDES.md`. The backup guides also need the backup server, which isn't built yet
