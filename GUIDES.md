@@ -43,6 +43,9 @@ One USB installs all your servers.
 1. Turn off the server, put the disk in and turn the server on again.
 2. Run `homelab deploy <server>` and answer `y` when it asks about the new disk.
 
+To answer without being asked, run `homelab deploy <server> --use-disk <disk>`
+with the disk's name from the question, such as `sdb`.
+
 If it doesn't ask, the disk isn't empty. Open https://<server>:8006, select the
 server, then **Disks**, then the disk, and choose **Wipe Disk**. This erases the
 disk. Then deploy again.
@@ -97,6 +100,22 @@ an extra backup:
 ```
 ssh root@<server> vzdump <vm-number> --storage backups
 ```
+
+## Change how long backups are kept
+
+Each VM keeps one backup a day for 7 days, one a week for 4 weeks and one a
+month for 6 months. Older ones are deleted.
+
+1. In `servers/<server>/backup.yml`, change these numbers:
+
+   ```
+   keep_daily: 7
+   keep_weekly: 4
+   keep_monthly: 6
+   ```
+2. Merge the change, then run `homelab deploy <server>`.
+
+With lower numbers, the extra backups are deleted the next night.
 
 ## Restore a VM
 

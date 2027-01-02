@@ -50,14 +50,14 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 `homelab enroll` adds newly installed servers. It finds every machine on Tailscale with the tag `server` that has no folder in `servers/`. For each one it:
 
 1. Makes a root password, saves it in 1Password and sets it on the server
-2. Opens a pull request that adds the server's folder
+2. Opens a pull request that adds the server's folder. The first server's folder includes the backup VM
 
 `homelab deploy` applies the merged changes to every server, or to one with `homelab deploy <server>`. It:
 
-1. Sends the lab repo to each server with `git push` and runs Ansible there, which sets up the server. When it finds a new blank disk, it asks whether to add it to the server's VM storage
+1. Sends the lab repo to each server with `git push` and runs Ansible there, which sets up the server. When it finds a new blank disk, it asks whether to add it to the server's VM storage. `--use-disk` answers in advance, so agents can use it too
 2. Stops if a server's VMs need more memory or disk space than it has, or more than 2 cores for each CPU thread. 2 GB of memory is kept for Proxmox
 3. Runs OpenTofu for each server, which creates, changes or deletes VMs
-4. Sets up what is inside the VMs with Ansible, through Proxmox's guest agent, so they need no SSH key or network address. This step is not written yet
+4. Sets up what is inside the VMs with Ansible, through Proxmox's guest agent, so they need no SSH key or network address
 
 ### Servers
 
@@ -74,6 +74,10 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 ### Backups
 
 - Proxmox runs them every night. They are encrypted, then stored in Google Drive.
+- One backup VM serves every server. It runs Proxmox Backup Server, and rclone connects that to Google Drive. Nothing on it is irreplaceable, so it can be deleted or moved to another server.
+- Each server has its own encryption key, on that server and in 1Password.
+- `backup.yml` sets how long backups are kept: 7 daily, 4 weekly and 6 monthly ones at first.
+- Not written yet: connecting servers to the backup VM, their encryption keys and the nightly job.
 - A restore puts a backup over an existing VM. Moving a VM to another server is a deploy there, followed by a restore.
 
 ### OpenTofu's record of what exists
@@ -83,17 +87,16 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 
 ## To decide
 
-1. The backup server, and where its encryption key lives
-2. Monitoring and alerts
-3. Dashboards and sign-in
-4. Public websites
-5. Server updates
-6. HTTPS for everything, perhaps with Cloudflare's certificates in place of Let's Encrypt
+1. Monitoring and alerts
+2. Dashboards and sign-in
+3. Public websites
+4. Server updates
+5. HTTPS for everything, perhaps with Cloudflare's certificates in place of Let's Encrypt
 
 ## Not tested yet
 
 1. Copying the lab repo to a real server with `git push`
-2. Ansible setting up a VM through Proxmox. The Ansible add-on for this needs a newer version than Debian includes
+2. Ansible setting up a VM through Proxmox, including the backup VM
 3. OpenTofu accepting a VM after a restore
 4. OpenTofu's encrypted record in Cloudflare R2
 5. `homelab setup` with real accounts. It has only run with stand-ins
