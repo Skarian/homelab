@@ -53,7 +53,12 @@ function setUpVms(server: string): void {
 function setUpVm(server: string, vm: string, keys: Record<string, string> = {}): void {
   const rootPassword = secret(passwordsItem, server)
   const inventory = ['--inventory', '/etc/ansible/vms.proxmox.yml']
-  runPlaybook(server, vm, { PROXMOX_PASSWORD: rootPassword, ...keys }, inventory)
+  runPlaybook(
+    server,
+    `servers/${server}/${vm}.yml`,
+    { PROXMOX_PASSWORD: rootPassword, ...keys },
+    inventory,
+  )
 }
 
 function setUpBackupVm(server: string): void {
@@ -67,7 +72,7 @@ function setUpBackupVm(server: string): void {
 }
 
 function scheduleBackups(server: string): void {
-  runPlaybook(server, 'backup-schedule', {
+  runPlaybook(server, 'backup-schedule.yml', {
     BACKUP_KEY: secret(backupKeysItem, server),
     BACKUP_LOGIN: secret(backupLoginsItem, server),
   })
@@ -75,13 +80,12 @@ function scheduleBackups(server: string): void {
 
 function runPlaybook(
   server: string,
-  name: string,
+  file: string,
   keys: Record<string, string>,
   options: string[] = [],
 ): void {
   const connection = ['-o', 'SendEnv=PROXMOX_PASSWORD BACKUP_*', `root@${server}`]
-  const playbook = `/srv/lab/servers/${server}/${name}.yml`
-  const command = ['ssh', ...connection, 'ansible-playbook', ...options, playbook]
+  const command = ['ssh', ...connection, 'ansible-playbook', ...options, `/srv/lab/${file}`]
   runWithEnv(keys, 'op', 'run', '--', ...command)
 }
 

@@ -19,6 +19,7 @@ redesign is finished. The old code is on `main` until then. The `homelab` comman
 ```
 AGENTS.md              a link to the guides in this repo
 domain                 the homelab's domain, which also names its 1Password vault
+backup-schedule.yml    when every server backs up its VMs
 servers/
   proxmox-1/           one folder per Proxmox server
     server.tf          the server's settings
@@ -79,7 +80,7 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 - Each server has its own encryption key, on that server and in the 1Password item `Backup Encryption Keys`. Without it, that server's backups can't be restored.
 - Each server has its own login, in `Backup Logins`, which only reaches that server's backups.
 - Servers reach the backup VM over Tailscale, where it is called `backup`. A new backup VM takes the place of the old one there.
-- `backup-schedule.yml` connects a server to the backup VM and sets when backups start.
+- One `backup-schedule.yml` for the whole lab connects each server to the backup VM and sets when backups start.
 - `backup.yml` sets how long backups are kept: 7 daily, 4 weekly and 6 monthly ones at first.
 - Not written yet: commands to back up and restore a VM.
 - A restore puts a backup over an existing VM. Moving a VM to another server is a deploy there, followed by a restore.

@@ -101,8 +101,8 @@ connected devices. You can also sign in with a keyboard and monitor.
    ```
 2. Merge the change, then run `homelab deploy <server>`.
 
-Backups start at 03:00. To change that, edit `start_time` in
-`servers/<server>/backup-schedule.yml`, merge and deploy.
+Backups start at 03:00 on every server. To change that, edit `start_time` in
+`backup-schedule.yml`, merge and run `homelab deploy`.
 
 To see your backups, open https://backup:8007.
 
