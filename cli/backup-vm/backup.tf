@@ -19,7 +19,7 @@ resource "proxmox_virtual_environment_vm" "backup" {
   }
 
   disk {
-    interface    = "scsi1"
+    interface    = "virtio1"
     datastore_id = "local-lvm"
     size         = 64
     serial       = "cache"

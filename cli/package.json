@@ -12,6 +12,7 @@
     "homelab": "dist/homelab.js"
   },
   "files": [
+    "backup-vm",
     "dist",
     "new-repo",
     "new-server"

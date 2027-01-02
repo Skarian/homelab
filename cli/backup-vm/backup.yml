@@ -1,0 +1,154 @@
+- hosts: backup
+  vars:
+    keep_daily: 7
+    keep_weekly: 4
+    keep_monthly: 6
+
+  tasks:
+    - name: Format the second disk
+      community.general.filesystem:
+        dev: /dev/disk/by-id/virtio-cache
+        fstype: ext4
+
+    - name: Mount it for copies of recent backup data
+      ansible.posix.mount:
+        src: /dev/disk/by-id/virtio-cache
+        path: /srv/cache
+        fstype: ext4
+        state: mounted
+
+    - name: Turn off Proxmox's paid update source
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/pbs-enterprise.sources
+        content: |
+          Types: deb
+          URIs: https://enterprise.proxmox.com/debian/pbs
+          Suites: trixie
+          Components: pbs-enterprise
+          Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+          Enabled: no
+
+    - name: Trust Proxmox's packages
+      ansible.builtin.get_url:
+        url: https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg
+        dest: /usr/share/keyrings/proxmox-backup.gpg
+
+    - name: Add Proxmox's free update source
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/proxmox-backup.list
+        content: |
+          deb [signed-by=/usr/share/keyrings/proxmox-backup.gpg] http://download.proxmox.com/debian/pbs trixie pbs-no-subscription
+
+    - name: Install Proxmox Backup Server
+      ansible.builtin.apt:
+        name: proxmox-backup-server
+        install_recommends: false
+        update_cache: true
+
+    - name: Install rclone
+      ansible.builtin.apt:
+        deb: https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-amd64.deb
+
+    - name: Create the folder for the connection's keys
+      ansible.builtin.file:
+        path: /etc/google-drive
+        state: directory
+        mode: "0700"
+
+    - name: Save the Google Drive sign-in
+      ansible.builtin.copy:
+        dest: /etc/google-drive/rclone.conf
+        content: "{{ lookup('ansible.builtin.env', 'GOOGLE_DRIVE') }}"
+        mode: "0600"
+      no_log: true
+      notify: Restart the Google Drive connection
+
+    - name: Create the keys between Proxmox Backup Server and rclone
+      ansible.builtin.shell: |
+        set -e
+        openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj /CN=localhost \
+          -addext subjectAltName=IP:127.0.0.1 -keyout tls.key -out tls.pem
+        openssl rand -hex 32 >secret
+        echo "RCLONE_AUTH_KEY='\"homelab,$(cat secret)\"'" >login
+      args:
+        chdir: /etc/google-drive
+        creates: login
+
+    - name: Describe the Google Drive connection
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/google-drive.service
+        content: |
+          [Unit]
+          Description=Google Drive storage for backups
+          Wants=network-online.target
+          After=network-online.target
+          Before=proxmox-backup-proxy.service
+
+          [Service]
+          DynamicUser=yes
+          RuntimeDirectory=google-drive
+          LoadCredential=rclone.conf:/etc/google-drive/rclone.conf
+          LoadCredential=tls.pem:/etc/google-drive/tls.pem
+          LoadCredential=tls.key:/etc/google-drive/tls.key
+          EnvironmentFile=/etc/google-drive/login
+          Environment=RCLONE_CONFIG=%t/google-drive/rclone.conf
+          ExecStartPre=install -m 600 %d/rclone.conf %t/google-drive/rclone.conf
+          ExecStartPre=rclone mkdir drive:example-com-backups/homelab
+          ExecStart=rclone serve s3 drive:example-com-backups --addr 127.0.0.1:9443 --cert %d/tls.pem --key %d/tls.key --vfs-cache-mode off
+          Restart=on-failure
+          RestartSec=15
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart the Google Drive connection
+
+    - name: Apply connection changes now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Start the Google Drive connection
+      ansible.builtin.systemd_service:
+        name: google-drive
+        state: started
+        enabled: true
+
+    - name: Wait for the Google Drive connection
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 9443
+
+    - name: Give Proxmox Backup Server the connection
+      ansible.builtin.shell: |
+        proxmox-backup-manager s3 endpoint create google-drive --endpoint 127.0.0.1 --port 9443 \
+          --path-style true --region us-east-1 --access-key homelab --secret-key "$(cat /etc/google-drive/secret)" \
+          --fingerprint "$(openssl x509 -in /etc/google-drive/tls.pem -noout -fingerprint -sha256 | cut -d= -f2)"
+      args:
+        creates: /etc/proxmox-backup/s3.cfg
+
+    - name: Open the backups in Google Drive, or start an empty store
+      ansible.builtin.shell: |
+        set -e
+        saved=$(rclone lsf drive:example-com-backups/homelab --config /run/google-drive/rclone.conf)
+        proxmox-backup-manager datastore create homelab /srv/cache/homelab \
+          --backend type=s3,client=google-drive,bucket=homelab --gc-schedule 'sun 13:00' \
+          ${saved:+--reuse-datastore true --overwrite-in-use true}
+      args:
+        creates: /etc/proxmox-backup/datastore.cfg
+
+    - name: Delete old backups every day
+      ansible.builtin.shell: |
+        if proxmox-backup-manager prune-job show homelab >/dev/null 2>&1; then action=update; else action=create; fi
+        proxmox-backup-manager prune-job $action homelab --store homelab --schedule daily \
+          --keep-daily {{ keep_daily }} --keep-weekly {{ keep_weekly }} --keep-monthly {{ keep_monthly }}
+      changed_when: false
+
+    - name: Check every week that backups are readable
+      ansible.builtin.command:
+        cmd: proxmox-backup-manager verify-job create homelab --store homelab --schedule 'sat 13:00' --outdated-after 21
+        creates: /etc/proxmox-backup/verification.cfg
+
+  handlers:
+    - name: Restart the Google Drive connection
+      ansible.builtin.systemd_service:
+        name: google-drive
+        state: restarted
+        daemon_reload: true
