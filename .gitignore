@@ -3,8 +3,10 @@
 *.pem
 *.tfstate*
 *.tgz
+.dev.vars
 .env
 .terraform.lock.hcl
 .terraform/
+.wrangler/
 dist/
 node_modules/

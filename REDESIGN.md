@@ -2,7 +2,7 @@
 
 The homelab is being rebuilt to do the same job with about a third of the code.
 This file tracks what is decided and what is left. It is deleted when the
-redesign is finished. The old code is on `main` until then. Only the `homelab` command is written, and it has not been used on a real server.
+redesign is finished. The old code is on `main` until then. Only the `homelab` command and the Worker are written, and neither has been used with a real server.
 
 ## Rules
 
@@ -52,11 +52,12 @@ It has two commands. They run git, OpenTofu, Ansible and a few other tools, show
 ### Servers
 
 - Every server is reached over Tailscale SSH.
-- One public USB image installs every server. You type your domain, a 6-digit code and a name for the server, check the selected disk, and type `erase`.
+- One public USB image installs every server. You type your domain, an 8-digit code and a name for the server, check the selected disk, and type `erase`.
 - The selected disk is the smallest internal one.
 - A server does not have to be listed anywhere before it is installed.
-- The 6-digit code is checked by a small Cloudflare Worker, which also lets the server join Tailscale.
-- Each server has its own root password, in the 1Password item `Server Root Passwords`. The 6-digit code is in the item `USB Installer Enrollment`.
+- A small Cloudflare Worker checks the code and answers with a one-time Tailscale key. It allows 5 tries a minute and remembers nothing else.
+- Machines tagged `server` cannot reach other devices on Tailscale.
+- Each server has its own root password, in the 1Password item `Server Root Passwords`. The code is in the item `USB Installer Enrollment`.
 
 ### Backups
 
@@ -70,7 +71,7 @@ It has two commands. They run git, OpenTofu, Ansible and a few other tools, show
 
 ## To decide
 
-1. What to trim from the Worker
+1. The USB installer
 2. The backup server, and where its encryption key lives
 3. Monitoring and alerts
 4. First-time setup of accounts and keys

@@ -2,10 +2,11 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "cli"
+    "cli",
+    "worker"
   ],
   "scripts": {
-    "check": "biome check && tsc --project cli --noEmit",
+    "check": "biome check && tsc --project cli --noEmit && tsc --project worker --noEmit",
     "fix": "biome check --write"
   },
   "devDependencies": {

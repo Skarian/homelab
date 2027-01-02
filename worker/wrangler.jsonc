@@ -1,0 +1,10 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "homelab-enrollment",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "ratelimits": [{ "name": "TRIES", "namespace_id": "1", "simple": { "limit": 5, "period": 60 } }],
+  "secrets": {
+    "required": ["CODE_SECRET", "TAILSCALE_CLIENT_ID", "TAILSCALE_CLIENT_SECRET"]
+  }
+}
