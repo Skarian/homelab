@@ -78,8 +78,9 @@ The other commands run git, OpenTofu, Ansible and a few other tools, show those 
 - Debian's security fixes install by themselves every day, on servers and VMs, without a restart.
 - `homelab update <server>` installs everything else, about once a year: Proxmox, its kernel, Tailscale and, on the server that has it, the backup VM. It backs up the VMs with nightly backups, installs the updates, restarts the server and checks that the new kernel runs and every VM that was on is on again. It asks once before it starts, and `--yes` answers in advance.
 - The installation continues if the connection to the server is lost. The previous kernel stays the default until every check passes.
-- The repos decide how servers are set up, and the versions of rclone, Ansible and the OpenTofu provider. The versions of Proxmox, Debian and Tailscale are the newest ones on the day of the update.
+- The repos decide how servers are set up, and the versions of rclone and the OpenTofu provider. A server keeps the Ansible version it was installed with. The versions of Proxmox, Debian and Tailscale are the newest ones on the day of the update.
 - Apps in VMs are not updated.
+- Moving to Proxmox 10 is not covered. That is decided when it is out.
 
 ### Backups
 
