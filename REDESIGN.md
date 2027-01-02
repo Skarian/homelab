@@ -40,7 +40,7 @@ servers/
 
 1. Signs in to Cloudflare and asks which domain to use
 2. Creates a 1Password vault named after the domain, and private Cloudflare storage for OpenTofu's record
-3. Changes the Tailscale rules: you can sign in to servers as root, and servers and other tagged devices can't connect to your personal devices. Other rules and comments are kept. The Tailscale token you paste is deleted afterwards
+3. Changes the Tailscale rules: you can sign in to servers as root, and servers and other tagged devices can't connect to your personal devices, and servers can reach the backup VM. Other rules and comments are kept. The Tailscale token you paste is deleted afterwards
 4. Publishes the Worker at `enroll.<domain>`
 5. Connects Google Drive for backups
 6. Creates the private lab repo
@@ -49,7 +49,7 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 
 `homelab enroll` adds newly installed servers. It finds every machine on Tailscale with the tag `server` that has no folder in `servers/`. For each one it:
 
-1. Makes a root password, saves it in 1Password and sets it on the server
+1. Makes a root password, a backup login and a backup encryption key, and saves them in 1Password. A server that had a login and key before keeps them
 2. Opens a pull request that adds the server's folder. The first server's folder includes the backup VM
 
 `homelab deploy` applies the merged changes to every server, or to one with `homelab deploy <server>`. It:
@@ -58,6 +58,7 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 2. Stops if a server's VMs need more memory or disk space than it has, or more than 2 cores for each CPU thread. 2 GB of memory is kept for Proxmox
 3. Runs OpenTofu for each server, which creates, changes or deletes VMs
 4. Sets up what is inside the VMs with Ansible, through Proxmox's guest agent, so they need no SSH key or network address
+5. Sets up the backup VM, then connects each server to it and schedules its backups
 
 ### Servers
 
@@ -75,9 +76,12 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 
 - Proxmox runs them every night. They are encrypted, then stored in Google Drive.
 - One backup VM serves every server. It runs Proxmox Backup Server, and rclone connects that to Google Drive. Nothing on it is irreplaceable, so it can be deleted or moved to another server.
-- Each server has its own encryption key, on that server and in 1Password.
+- Each server has its own encryption key, on that server and in the 1Password item `Backup Encryption Keys`. Without it, that server's backups can't be restored.
+- Each server has its own login, in `Backup Logins`, which only reaches that server's backups.
+- Servers reach the backup VM over Tailscale, where it is called `backup`. A new backup VM takes the place of the old one there.
+- `backup-schedule.yml` connects a server to the backup VM and sets when backups start.
 - `backup.yml` sets how long backups are kept: 7 daily, 4 weekly and 6 monthly ones at first.
-- Not written yet: connecting servers to the backup VM, their encryption keys and the nightly job.
+- Not written yet: commands to back up and restore a VM.
 - A restore puts a backup over an existing VM. Moving a VM to another server is a deploy there, followed by a restore.
 
 ### OpenTofu's record of what exists

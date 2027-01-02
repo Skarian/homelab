@@ -92,14 +92,35 @@ Both ask for the server's password. Sign in as `root` with the password from
 If the name doesn't work, use the server's address from your router's list of
 connected devices. You can also sign in with a keyboard and monitor.
 
+## Back up a VM every night
+
+1. Add this line to the VM's `.tf` file, below `name`:
+
+   ```
+   pool_id = "backup"
+   ```
+2. Merge the change, then run `homelab deploy <server>`.
+
+Backups start at 03:00. To change that, edit `start_time` in
+`servers/<server>/backup-schedule.yml`, merge and deploy.
+
+To see your backups, open https://backup:8007.
+
 ## Back up a VM now
 
-VMs with `pool_id = "backup"` in their file are backed up every night. To make
-an extra backup:
+The VM needs nightly backups first. To make an extra backup:
 
 ```
 ssh root@<server> vzdump <vm-number> --storage backups
 ```
+
+## Move the backup VM to another server
+
+Your backups stay in Google Drive, so nothing is lost.
+
+1. Move `backup.tf` and `backup.yml` from `servers/<old-server>/` to
+   `servers/<new-server>/`.
+2. Merge the change, then run `homelab deploy`.
 
 ## Change how long backups are kept
 
