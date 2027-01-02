@@ -56,6 +56,27 @@ This makes a new password, sets it on the server and saves it in 1Password:
 op item edit "Server Root Passwords" --vault example.com "proxmox-1[password]=$(ssh root@proxmox-1 'p=$(openssl rand -hex 24) && echo root:$p | chpasswd && echo $p')"
 ```
 
+## If Tailscale is down
+
+Connect your computer to the same home network as the server and add `.local` to
+the server's name:
+
+```
+ssh root@proxmox-1.local
+```
+
+Proxmox's web page is at https://proxmox-1.local:8006. Your browser warns about
+its certificate, which is expected.
+
+Both ask for the server's password. Sign in as `root` with the password from
+1Password:
+- Vault: `example.com`
+- Item: `Server Root Passwords`
+- Field: `proxmox-1`
+
+If the name doesn't work, use the server's address from your router's list of
+connected devices. You can also sign in with a keyboard and monitor.
+
 ## Back up a VM now
 
 VMs with `pool_id = "backup"` in their file are backed up every night. To make

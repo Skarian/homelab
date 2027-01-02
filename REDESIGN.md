@@ -60,7 +60,7 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 
 ### Servers
 
-- Every server is reached over Tailscale SSH.
+- Every server is reached over Tailscale SSH. If Tailscale is down, `proxmox-1.local` works on the home network, with the root password.
 - One public USB image installs every server. A GitHub Action builds it from the newest Proxmox installer. It asks for your domain, an 8-digit code and a name for the server, then you choose a disk and type `erase`.
 - The smallest internal disk is the default.
 - At its first start, the server joins Tailscale and installs Ansible and Git. Its other settings are in the lab repo's `server.yml`.

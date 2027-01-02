@@ -4,15 +4,9 @@
       community.general.timezone:
         name: Etc/UTC
 
-    - name: Turn off SSH passwords
-      ansible.builtin.copy:
-        dest: /etc/ssh/sshd_config.d/00-homelab.conf
-        content: |
-          PermitRootLogin prohibit-password
-          PasswordAuthentication no
-          KbdInteractiveAuthentication no
-        mode: "0644"
-      notify: Reload SSH
+    - name: Make the server reachable at proxmox-1.local
+      ansible.builtin.apt:
+        name: avahi-daemon
 
     - name: Install the DHCP client
       ansible.builtin.apt:
@@ -35,10 +29,5 @@
       notify: Reload the network
 
   handlers:
-    - name: Reload SSH
-      ansible.builtin.service:
-        name: ssh
-        state: reloaded
-
     - name: Reload the network
       ansible.builtin.command: systemd-run ifreload -a
