@@ -15,7 +15,8 @@
     "backup-vm",
     "dist",
     "new-repo",
-    "new-server"
+    "new-server",
+    "update"
   ],
   "scripts": {
     "build": "tsc && wrangler deploy --dry-run --minify --config ../worker/wrangler.jsonc --outfile dist/worker.form",

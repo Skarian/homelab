@@ -73,6 +73,14 @@ The other commands run git, OpenTofu, Ansible and a few other tools, show those 
 - A small Cloudflare Worker checks the code and answers with a one-time Tailscale key. It allows 5 tries a minute and remembers nothing else.
 - Each server has its own root password, in the 1Password item `Server Root Passwords`. The code is in the item `USB Installer Enrollment`.
 
+### Updates
+
+- Debian's security fixes install by themselves every day, on servers and VMs, without a restart.
+- `homelab update <server>` installs everything else, about once a year: Proxmox, its kernel, Tailscale and, on the server that has it, the backup VM. It backs up the VMs with nightly backups, installs the updates, restarts the server and checks that the new kernel runs and every VM that was on is on again. It asks once before it starts, and `--yes` answers in advance.
+- The installation continues if the connection to the server is lost. The previous kernel stays the default until every check passes.
+- The repos decide how servers are set up, and the versions of rclone, Ansible and the OpenTofu provider. The versions of Proxmox, Debian and Tailscale are the newest ones on the day of the update.
+- Apps in VMs are not updated.
+
 ### Backups
 
 - Proxmox runs them every night. They are encrypted, then stored in Google Drive.
@@ -96,8 +104,7 @@ The other commands run git, OpenTofu, Ansible and a few other tools, show those 
 1. Monitoring and alerts
 2. Dashboards and sign-in
 3. Public websites
-4. Server updates
-5. HTTPS for everything, perhaps with Cloudflare's certificates in place of Let's Encrypt
+4. HTTPS for everything, perhaps with Cloudflare's certificates in place of Let's Encrypt
 
 ## Not tested yet
 
@@ -109,4 +116,5 @@ The other commands run git, OpenTofu, Ansible and a few other tools, show those 
 6. 1Password showing 8-digit codes
 7. Building the USB image, starting a machine from it and the server's first start
 8. The starter `server.yml`, including adding disks and installing the guest agent
-9. The guides in `GUIDES.md`. The backup guides also need the backup server, which isn't built yet
+9. The guides in `GUIDES.md`.
+10. `homelab update`, including going back to the previous kernel

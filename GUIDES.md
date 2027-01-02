@@ -46,6 +46,38 @@ If it doesn't ask, the disk isn't empty. Open https://<server>:8006, select the
 server, then **Disks**, then the disk, and choose **Wipe Disk**. This erases the
 disk. Then deploy again.
 
+## Update a server
+
+Debian's security fixes install by themselves every day, on servers and VMs,
+without a restart. This installs everything else, such as new versions of
+Proxmox and its kernel. About once a year is enough.
+
+```
+homelab update <server>
+```
+
+It backs up every VM that has nightly backups, installs the updates, restarts
+the server and checks that its VMs are on again. The backup VM is updated with
+the server it's on. Apps in your other VMs are not updated.
+
+## If something is wrong after an update
+
+The server keeps its previous kernel until an update passes every check. To go
+back to that kernel:
+
+1. Restart the server with `ssh root@<server> reboot`. If you can't connect, hold
+   its power button until it turns off, then turn it on again.
+2. If it still doesn't start, connect a keyboard and monitor and restart it
+   again. In the startup menu, choose **Advanced options for Proxmox VE
+   GNU/Linux**, then the kernel with the second-highest version.
+
+If the server is on but you can't connect, follow "If Tailscale is down".
+
+If only a VM is off, turn it on at https://<server>:8006.
+
+When everything works, run `homelab update <server>` again. It installs anything
+that is missing and tries the new kernel once more.
+
 ## Reinstall a server
 
 This erases the server, including its VMs and every disk that stores them. VMs

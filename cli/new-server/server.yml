@@ -4,6 +4,10 @@
       community.general.timezone:
         name: Etc/UTC
 
+    - name: Install Debian's security fixes every day
+      ansible.builtin.apt:
+        name: unattended-upgrades
+
     - name: Make the server reachable at proxmox-1.local
       ansible.builtin.apt:
         name: avahi-daemon

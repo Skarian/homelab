@@ -6,6 +6,7 @@ import { enterLabRepo } from './lab.ts'
 import { restore } from './restore.ts'
 import { CommandFailed } from './run.ts'
 import { setup } from './setup/setup.ts'
+import { update } from './update.ts'
 
 const [command, ...options] = process.argv.slice(2)
 const [name = '', option] = options
@@ -35,6 +36,12 @@ if (command === 'setup' && options.length === 0) {
 } else if (command === 'restore' && [1, 2].includes(options.length)) {
   enterLabRepo()
   await restore(name, option)
+} else if (command === 'update' && options.length === 1) {
+  enterLabRepo()
+  await update(name)
+} else if (command === 'update' && options.length === 2 && option === '--yes') {
+  enterLabRepo()
+  await update(name, true)
 } else {
   console.error(`homelab setup             connect your accounts and create your lab repo
 homelab enroll            add newly installed servers
@@ -47,6 +54,9 @@ homelab backup <vm> --shut-down
                           turn a VM off, then back it up
 homelab restore <vm>      choose a backup and restore it
 homelab restore <vm> <time>
-                          restore the backup from that time`)
+                          restore the backup from that time
+homelab update <server>   back up its VMs, install updates and restart it
+homelab update <server> --yes
+                          update without asking first`)
   process.exit(1)
 }
