@@ -46,7 +46,7 @@ servers/
 5. Connects Google Drive for backups
 6. Creates the private lab repo
 
-The other two commands run git, OpenTofu, Ansible and a few other tools, show those tools' own output, and stop at the first one that fails.
+The other commands run git, OpenTofu, Ansible and a few other tools, show those tools' own output, and stop at the first one that fails.
 
 `homelab enroll` adds newly installed servers. It finds every machine on Tailscale with the tag `server` that has no folder in `servers/`. For each one it:
 
@@ -82,8 +82,9 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 - Servers reach the backup VM over Tailscale, where it is called `backup`. A new backup VM takes the place of the old one there.
 - One `backup-schedule.yml` for the whole lab connects each server to the backup VM and sets when backups start.
 - `backup.yml` sets how long backups are kept: 7 daily, 4 weekly and 6 monthly ones at first.
-- Not written yet: commands to back up and restore a VM.
-- A restore puts a backup over an existing VM. Moving a VM to another server is a deploy there, followed by a restore.
+- `homelab backup <vm>` makes a backup now. `homelab restore <vm>` lists a VM's backups by its name, from every server, and puts the chosen one over the VM. Without a keyboard, such as for an agent, it prints the list and the command for each backup.
+- Backups are found by VM name, so each name is used once in the whole lab.
+- Moving a VM to another server is a backup, a deploy and a restore.
 
 ### OpenTofu's record of what exists
 
@@ -102,7 +103,7 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 
 1. Copying the lab repo to a real server with `git push`
 2. Ansible setting up a VM through Proxmox, including the backup VM
-3. OpenTofu accepting a VM after a restore
+3. `homelab backup` and `homelab restore`, and OpenTofu accepting a VM after a restore
 4. OpenTofu's encrypted record in Cloudflare R2
 5. `homelab setup` with real accounts. It has only run with stand-ins
 6. 1Password showing 8-digit codes

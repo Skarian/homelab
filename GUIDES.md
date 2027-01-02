@@ -12,11 +12,7 @@ Replace anything in `<` and `>` with your own, without the brackets:
 
 - `<domain>` is your homelab's domain.
 - `<server>` is a server's name, which is also its folder's name.
-- `<vm-number>` is a VM's number. To see a server's VMs and their numbers:
-
-```
-ssh root@<server> qm list
-```
+- `<vm>` is a VM's name, which is also its `.tf` file's name.
 
 ## Make the USB
 
@@ -60,7 +56,7 @@ with backups can be restored afterwards.
 2. Start the machine from the homelab USB and type the same name as before.
 3. Follow "Change a server's root password".
 4. Run `homelab deploy <server>`. This creates its VMs again, empty.
-5. Follow "Restore a deleted VM" for each VM you want back.
+5. Run `homelab restore <vm>` for each VM you want back.
 
 ## Change a server's root password
 
@@ -108,11 +104,35 @@ To see your backups, open https://backup:8007.
 
 ## Back up a VM now
 
-The VM needs nightly backups first. To make an extra backup:
+```
+homelab backup <vm>
+```
+
+The VM doesn't need nightly backups for this.
+
+## Restore a VM
+
+This replaces everything on the VM with a backup you choose:
 
 ```
-ssh root@<server> vzdump <vm-number> --storage backups
+homelab restore <vm>
 ```
+
+To restore a deleted VM, put its files back, merge and run
+`homelab deploy <server>` first. This creates an empty VM to restore to.
+
+## Move a VM to another server
+
+1. Turn the VM off and back it up:
+
+   ```
+   homelab backup <vm> --shut-down
+   ```
+2. Move the VM's files from `servers/<old-server>/` to `servers/<new-server>/`
+   and merge the change.
+3. Run `homelab deploy`. This deletes the VM from the old server and creates an
+   empty one on the new server.
+4. Run `homelab restore <vm>` and choose the newest backup.
 
 ## Move the backup VM to another server
 
@@ -137,30 +157,3 @@ month for 6 months. Older ones are deleted.
 2. Merge the change, then run `homelab deploy <server>`.
 
 With lower numbers, the extra backups are deleted the next night.
-
-## Restore a VM
-
-This replaces everything on the VM with the backup.
-
-1. List the VM's backups and copy the name of the one you want:
-
-   ```
-   ssh root@<server> pvesm list backups --vmid <vm-number>
-   ```
-2. Stop the VM:
-
-   ```
-   ssh root@<server> qm stop <vm-number>
-   ```
-3. Restore it, using the name you copied:
-
-   ```
-   ssh root@<server> qmrestore <backup-name> <vm-number> --force --start
-   ```
-
-## Restore a deleted VM
-
-1. Put the VM's `.tf` file back and deploy. This creates an empty VM with a new
-   number.
-2. Follow "Restore a VM", with two changes in step 3: use the new number after
-   the backup name, and add `--allow-identity-mismatch` at the end.
