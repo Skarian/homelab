@@ -73,7 +73,7 @@ It has two commands. They run git, OpenTofu, Ansible and a few other tools, show
 1. The USB installer
 2. The backup server, and where its encryption key lives
 3. Monitoring and alerts
-4. First-time setup of accounts and keys, including adding the `server` tag and its SSH rule to Tailscale
+4. First-time setup of accounts and keys, with one `homelab setup` command. It also updates the Tailscale rules: adds the `server` tag, allows SSH into servers, and stops servers from connecting to your other devices
 5. Dashboards and sign-in
 6. Public websites
 7. Server updates
