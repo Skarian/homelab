@@ -9,10 +9,13 @@
     "node": ">=22"
   },
   "bin": {
-    "homelab": "homelab.mjs"
+    "homelab": "dist/homelab.js"
   },
   "files": [
-    "*.mjs",
+    "dist",
     "new-server"
-  ]
+  ],
+  "scripts": {
+    "prepack": "tsc"
+  }
 }

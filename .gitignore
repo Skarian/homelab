@@ -1,9 +1,10 @@
-.env
-.terraform/
-.terraform.lock.hcl
 *.iso
 *.key
 *.pem
 *.tfstate*
 *.tgz
+.env
+.terraform.lock.hcl
+.terraform/
+dist/
 node_modules/

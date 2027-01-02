@@ -1,10 +1,14 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { read, run, runWithInput } from './run.mjs'
+import { read, run, runWithInput } from './run.ts'
 
-const starterFiles = new URL('new-server/', import.meta.url)
+const starterFiles = new URL('../new-server/', import.meta.url)
 
-export function enroll() {
+interface TailscaleStatus {
+  Peer?: Record<string, { DNSName: string; Tags?: string[] }>
+}
+
+export function enroll(): void {
   run('git', 'fetch', 'origin')
   const servers = newServers()
   if (servers.length === 0) console.log('No new servers on Tailscale')
@@ -14,22 +18,38 @@ export function enroll() {
   }
 }
 
-function newServers() {
+function newServers(): string[] {
   const enrolled = read('git', 'ls-tree', '--name-only', 'origin/main', 'servers/').split('\n')
-  const machines = Object.values(JSON.parse(read('tailscale', 'status', '--json')).Peer ?? {})
+  const tailscale: TailscaleStatus = JSON.parse(read('tailscale', 'status', '--json'))
+  const machines = Object.values(tailscale.Peer ?? {})
   return machines
-    .filter(machine => machine.Tags?.includes('tag:server'))
-    .map(machine => machine.DNSName.split('.')[0])
-    .filter(name => !enrolled.includes(`servers/${name}`))
+    .filter((machine) => machine.Tags?.includes('tag:server'))
+    .map((machine) => machine.DNSName.replace(/\..*/, ''))
+    .filter((name) => !enrolled.includes(`servers/${name}`))
 }
 
-function setRootPassword(server) {
+function setRootPassword(server: string): void {
   const password = randomBytes(24).toString('hex')
-  run('op', 'item', 'edit', 'Server Root Passwords', '--vault', 'Homelab', `${server}[password]=${password}`)
-  runWithInput(`root:${password}\n`, 'ssh', '-o', 'StrictHostKeyChecking=accept-new', `root@${server}`, 'chpasswd')
+  run(
+    'op',
+    'item',
+    'edit',
+    'Server Root Passwords',
+    '--vault',
+    'Homelab',
+    `${server}[password]=${password}`,
+  )
+  runWithInput(
+    `root:${password}\n`,
+    'ssh',
+    '-o',
+    'StrictHostKeyChecking=accept-new',
+    `root@${server}`,
+    'chpasswd',
+  )
 }
 
-function openPullRequest(server) {
+function openPullRequest(server: string): void {
   const branch = `enroll-${server}`
   const folder = `servers/${server}`
   run('git', 'switch', '--create', branch, '--no-track', 'origin/main')

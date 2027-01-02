@@ -1,0 +1,16 @@
+{
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "cli"
+  ],
+  "scripts": {
+    "check": "biome check && tsc --project cli --noEmit",
+    "fix": "biome check --write"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
+  }
+}

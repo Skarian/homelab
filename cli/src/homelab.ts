@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { deploy } from './deploy.mjs'
-import { enroll } from './enroll.mjs'
-import { enterLabRepo } from './run.mjs'
+import { deploy } from './deploy.ts'
+import { enroll } from './enroll.ts'
+import { enterLabRepo } from './run.ts'
 
 const [command, ...names] = process.argv.slice(2)
 
