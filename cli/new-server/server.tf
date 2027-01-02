@@ -7,7 +7,7 @@ terraform {
   }
 
   backend "s3" {
-    bucket       = "homelab"
+    bucket       = "example-com-opentofu"
     key          = "proxmox-1.tfstate"
     region       = "auto"
     use_lockfile = true
@@ -21,7 +21,7 @@ terraform {
 
   encryption {
     key_provider "pbkdf2" "record" {
-      passphrase = var.record_key
+      passphrase = var.record_password
     }
 
     method "aes_gcm" "record" {
@@ -35,7 +35,7 @@ terraform {
   }
 }
 
-variable "record_key" {
+variable "record_password" {
   type      = string
   sensitive = true
 }

@@ -1,4 +1,5 @@
 import { readdirSync } from 'node:fs'
+import { labDomain, passwordsItem } from './lab.ts'
 import { run } from './run.ts'
 
 export function deploy(name?: string): void {
@@ -9,7 +10,7 @@ export function deploy(name?: string): void {
 }
 
 function deployServer(server: string): void {
-  process.env.server = server
+  Object.assign(process.env, keysFor(server))
   runWithKeys('tofu', `-chdir=servers/${server}`, 'init')
   runWithKeys('tofu', `-chdir=servers/${server}`, 'apply', '-auto-approve')
   run('git', 'push', `ssh://root@${server}/srv/lab`, 'main')
@@ -23,6 +24,17 @@ function deployServer(server: string): void {
   )
 }
 
+function keysFor(server: string): Record<string, string> {
+  const vault = `op://${labDomain()}`
+  return {
+    AWS_ENDPOINT_URL_S3: `${vault}/OpenTofu/storage address`,
+    AWS_ACCESS_KEY_ID: `${vault}/OpenTofu/access key id`,
+    AWS_SECRET_ACCESS_KEY: `${vault}/OpenTofu/secret access key`,
+    TF_VAR_record_password: `${vault}/OpenTofu/encryption password`,
+    PROXMOX_VE_PASSWORD: `${vault}/${passwordsItem}/${server}`,
+  }
+}
+
 function runWithKeys(...command: string[]): void {
-  run('op', 'run', '--env-file=keys.env', '--', ...command)
+  run('op', 'run', '--', ...command)
 }

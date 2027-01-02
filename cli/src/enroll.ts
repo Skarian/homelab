@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { labDomain, passwordsItem, resourceName } from './lab.ts'
 import { read, run, runWithInput } from './run.ts'
 
 const starterFiles = new URL('../new-server/', import.meta.url)
@@ -34,9 +35,9 @@ function setRootPassword(server: string): void {
     'op',
     'item',
     'edit',
-    'Server Root Passwords',
+    passwordsItem,
     '--vault',
-    'Homelab',
+    labDomain(),
     `${server}[password]=${password}`,
   )
   runWithInput(
@@ -56,7 +57,9 @@ function openPullRequest(server: string): void {
   mkdirSync(folder, { recursive: true })
   for (const file of readdirSync(starterFiles)) {
     const content = readFileSync(new URL(file, starterFiles), 'utf8')
-    writeFileSync(`${folder}/${file}`, content.replaceAll('proxmox-1', server))
+      .replaceAll('proxmox-1', server)
+      .replaceAll('example-com-opentofu', resourceName(labDomain(), 'opentofu'))
+    writeFileSync(`${folder}/${file}`, content)
   }
   run('git', 'add', folder)
   run('git', 'commit', '--message', `Add ${server}`, '--', folder)

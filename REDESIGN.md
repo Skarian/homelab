@@ -17,8 +17,8 @@ redesign is finished. The old code is on `main` until then. Only the `homelab` c
 ### The lab repo
 
 ```
-AGENTS.md              short guides, such as how to back up and restore
-keys.env               where each key is in 1Password
+AGENTS.md              a link to the guides in this repo
+domain                 the homelab's domain, which also names its 1Password vault
 servers/
   proxmox-1/           one folder per Proxmox server
     server.tf          the server's settings
@@ -36,7 +36,16 @@ servers/
 
 ### The `homelab` command
 
-It has two commands. They run git, OpenTofu, Ansible and a few other tools, show those tools' own output, and stop at the first one that fails.
+`homelab setup` prepares the accounts, once, before the first server. It asks before each step, and running it again skips finished steps. It:
+
+1. Signs in to Cloudflare and asks which domain to use
+2. Creates a 1Password vault named after the domain, and private Cloudflare storage for OpenTofu's record
+3. Changes the Tailscale rules: you can sign in to servers as root, and servers and other tagged devices can't connect to your personal devices. Other rules and comments are kept. The Tailscale token you paste is deleted afterwards
+4. Publishes the Worker at `enroll.<domain>`
+5. Connects Google Drive for backups
+6. Creates the private lab repo
+
+The other two commands run git, OpenTofu, Ansible and a few other tools, show those tools' own output, and stop at the first one that fails.
 
 `homelab enroll` adds newly installed servers. It finds every machine on Tailscale with the tag `server` that has no folder in `servers/`. For each one it:
 
@@ -73,10 +82,9 @@ It has two commands. They run git, OpenTofu, Ansible and a few other tools, show
 1. The USB installer
 2. The backup server, and where its encryption key lives
 3. Monitoring and alerts
-4. First-time setup of accounts and keys, with one `homelab setup` command. It also updates the Tailscale rules: adds the `server` tag, allows SSH into servers, and stops servers from connecting to your other devices
-5. Dashboards and sign-in
-6. Public websites
-7. Server updates
+4. Dashboards and sign-in
+5. Public websites
+6. Server updates
 
 ## Not tested yet
 
@@ -84,3 +92,6 @@ It has two commands. They run git, OpenTofu, Ansible and a few other tools, show
 2. Ansible setting up a VM through Proxmox
 3. OpenTofu accepting a VM after a restore
 4. OpenTofu's encrypted record in Cloudflare R2
+5. `homelab setup` with real accounts. It has only run with stand-ins
+6. 1Password showing 8-digit codes
+7. The guides in `GUIDES.md`. The backup guides also need the backup server, which isn't built yet
