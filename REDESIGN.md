@@ -2,7 +2,7 @@
 
 The homelab is being rebuilt to do the same job with about a third of the code.
 This file tracks what is decided and what is left. It is deleted when the
-redesign is finished. Only the `homelab` command is written, and it has not been used on a real server.
+redesign is finished. The old code is on `main` until then. Only the `homelab` command is written, and it has not been used on a real server.
 
 ## Rules
 
