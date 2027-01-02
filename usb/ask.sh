@@ -119,11 +119,46 @@ If it has one, look for RAID, RST or VMD in its BIOS settings and switch to AHCI
   done
 }
 
+storage_group() {
+  lsblk --noheadings --raw --paths --output NAME "/dev/$disk" |
+    xargs pvs --noheadings --options vg_uuid 2>/dev/null | xargs || true
+}
+
+joined_disks() {
+  local group partition
+  group=$(storage_group)
+  [[ -n $group ]] || return 0
+  for partition in $(pvs --noheadings --options pv_name --select "vg_uuid=$group" 2>/dev/null); do
+    [[ $partition == /dev/* ]] || continue
+    lsblk --inverse --noheadings --raw --output NAME,TYPE "$partition" | awk '$2 == "disk" {print $1}'
+  done | sort --unique | grep --invert-match --line-regexp "$disk" || true
+}
+
 confirm_erase() {
-  ask "Everything on $(describe "$disk") will be erased.
+  local chosen other question
+  chosen=$(describe "$disk")
+  mapfile -t joined < <(joined_disks)
+  question="Everything on $chosen will be erased."
+  if [[ ${#joined[@]} -gt 0 ]]; then
+    question=$'Everything on these disks will be erased:\n\n'"  $chosen"
+    for other in "${joined[@]}"; do
+      question+=$'\n'"  $(describe "$other") (joined to the ${chosen%, *})"
+    done
+  fi
+  ask "$question
 
 Type \"erase\" to continue, or press Enter to choose again."
   [[ ${answer,,} == erase ]]
+}
+
+erase_joined_disks() {
+  [[ ${#joined[@]} -gt 0 ]] || return 0
+  vgremove --force --force --yes --select "vg_uuid=$(storage_group)" >/dev/null 2>&1 || true
+  local other
+  for other in "${joined[@]}"; do
+    wipefs --all --force "/dev/$other" >/dev/null
+    dd if=/dev/zero of="/dev/$other" bs=1M count=16 status=none
+  done
 }
 
 prepare_first_start() {
@@ -161,6 +196,7 @@ ask_code
 ask_name
 choose_disk
 until confirm_erase; do choose_disk; done
+erase_joined_disks
 prepare_first_start
 echo "$name" >/run/server-name
 print_answers >&3
