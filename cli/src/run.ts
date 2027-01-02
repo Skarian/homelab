@@ -39,6 +39,10 @@ export function run(command: string, ...args: string[]): void {
   start(command, args, { stdio: 'inherit' })
 }
 
+export function runWithEnv(env: Record<string, string>, command: string, ...args: string[]): void {
+  start(command, args, { env: { ...process.env, ...env }, stdio: 'inherit' })
+}
+
 export function runWithInput(input: string, command: string, ...args: string[]): void {
   start(command, args, { input, stdio: ['pipe', 'inherit', 'inherit'] })
 }

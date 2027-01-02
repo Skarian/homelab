@@ -72,6 +72,10 @@
         label: "{{ item.item }}"
       when: use_new_disks is defined or item.user_input | default | lower in ['y', 'yes']
 
+    - name: Create the group for VMs with backups
+      ansible.builtin.shell: grep -q '^pool:backup:' /etc/pve/user.cfg || pvesh create /pools --poolid backup
+      changed_when: false
+
     - name: Allow first-start files for VMs
       ansible.builtin.command: pvesm set local --content import,iso,vztmpl,backup,snippets
       when: "'snippets' not in lookup('ansible.builtin.file', '/etc/pve/storage.cfg')"

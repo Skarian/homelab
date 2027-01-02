@@ -1,0 +1,36 @@
+- hosts: localhost
+  vars:
+    start_time: "03:00"
+    server: "{{ ansible_facts.hostname }}"
+
+  tasks:
+    - name: Save this server's encryption key
+      ansible.builtin.copy:
+        dest: /root/backup-key.json
+        content: "{{ lookup('ansible.builtin.env', 'BACKUP_KEY') }}"
+        mode: "0600"
+      no_log: true
+
+    - name: Connect to the backup VM
+      ansible.builtin.shell: |
+        set -e
+        fingerprint=$(openssl s_client -connect backup:8007 </dev/null 2>/dev/null |
+          openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)
+        if grep -q '^pbs: backups$' /etc/pve/storage.cfg; then
+          action='set backups'
+        else
+          action='add pbs backups --server backup --datastore homelab --namespace {{ server }}'
+        fi
+        pvesm $action --fingerprint "$fingerprint" --username {{ server }}@pbs \
+          --password "$BACKUP_LOGIN" --encryption-key /root/backup-key.json
+      changed_when: false
+
+    - name: Back up every night
+      ansible.builtin.shell: |
+        if pvesh get /cluster/backup/nightly >/dev/null 2>&1; then
+          action='set /cluster/backup/nightly'
+        else
+          action='create /cluster/backup --id nightly'
+        fi
+        pvesh $action --schedule {{ start_time }} --repeat-missed 1 --pool backup --storage backups --mode snapshot
+      changed_when: false

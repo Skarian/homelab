@@ -44,6 +44,11 @@ resource "proxmox_virtual_environment_vm" "backup" {
     enabled = true
   }
 
+  startup {
+    order    = 1
+    up_delay = 60
+  }
+
   operating_system {
     type = "l26"
   }
