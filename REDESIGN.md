@@ -19,11 +19,12 @@ redesign is finished. The old code is on `main` until then. The `homelab` comman
 ```
 AGENTS.md              a link to the guides in this repo
 domain                 the homelab's domain, which also names its 1Password vault
+server.yml             what Ansible sets up on every server
 backup-schedule.yml    when every server backs up its VMs
 servers/
   proxmox-1/           one folder per Proxmox server
     server.tf          the server's settings
-    server.yml         what Ansible sets up on the server
+    server.yml         extra setup for this server only, optional
     media.tf           one file per VM
     media.yml          what Ansible sets up inside that VM, optional
 ```
@@ -68,7 +69,8 @@ The other commands run git, OpenTofu, Ansible and a few other tools, show those 
 - The smallest internal disk is the default.
 - All disks that store VMs form one storage, Proxmox's `local-lvm`. Installing on one of them erases all of them.
 - New VMs install the guest agent at their first start, because Debian's image doesn't include it.
-- At its first start, the server joins Tailscale and installs Ansible and Git. Its other settings are in the lab repo's `server.yml`.
+- At its first start, the server joins Tailscale and installs Ansible and Git. Its other settings are in the lab repo's `server.yml`, one file for every server. A server's own folder can have a second `server.yml` with extras, which runs after it.
+- Improvements to these files in this repo reach a lab through a pull request in its lab repo.
 - A server does not have to be listed anywhere before it is installed.
 - A small Cloudflare Worker checks the code and answers with a one-time Tailscale key. It allows 5 tries a minute and remembers nothing else.
 - Each server has its own root password, in the 1Password item `Server Root Passwords`. The code is in the item `USB Installer Enrollment`.

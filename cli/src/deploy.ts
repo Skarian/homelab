@@ -29,9 +29,11 @@ export function deploy(name?: string, useNewDisks = false): void {
 
 function setUpServer(server: string, useNewDisks: boolean): void {
   run('git', 'push', `ssh://root@${server}/srv/lab`, 'main')
-  const playbook = `/srv/lab/servers/${server}/server.yml`
+  const playbooks = ['server.yml', `servers/${server}/server.yml`]
+    .filter((file) => existsSync(file))
+    .map((file) => `/srv/lab/${file}`)
   const options = useNewDisks ? ['--extra-vars', 'use_new_disks=yes'] : []
-  run('ssh', '-t', `root@${server}`, 'ansible-playbook', playbook, ...options)
+  run('ssh', '-t', `root@${server}`, 'ansible-playbook', ...playbooks, ...options)
 }
 
 function changeVms(server: string): void {

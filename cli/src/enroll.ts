@@ -79,10 +79,10 @@ function openPullRequest(server: string, starters: URL[]): void {
   mkdirSync(folder, { recursive: true })
   for (const starter of starters) {
     for (const file of readdirSync(starter)) {
-      const content = readFileSync(new URL(file, starter), 'utf8')
-        .replaceAll('proxmox-1', server)
-        .replaceAll('Etc/UTC', Intl.DateTimeFormat().resolvedOptions().timeZone)
-        .replaceAll('example-com', labDomain().replaceAll('.', '-'))
+      const content = readFileSync(new URL(file, starter), 'utf8').replaceAll(
+        'example-com',
+        labDomain().replaceAll('.', '-'),
+      )
       writeFileSync(`${folder}/${file}`, content)
     }
   }

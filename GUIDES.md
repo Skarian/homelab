@@ -46,6 +46,26 @@ If it doesn't ask, the disk isn't empty. Open https://<server>:8006, select the
 server, then **Disks**, then the disk, and choose **Wipe Disk**. This erases the
 disk. Then deploy again.
 
+## Change how servers are set up
+
+`server.yml` is an Ansible playbook that sets up every server. To change
+something on all of them, edit it, merge the change and run `homelab deploy`.
+
+To set up something on one server only, put a playbook in
+`servers/<server>/server.yml`:
+
+```
+- hosts: localhost
+  tasks:
+    - name: Install htop
+      ansible.builtin.apt:
+        name: htop
+```
+
+To get improvements from the homelab repo, compare your `server.yml` with the
+[newest one](https://github.com/Skarian/homelab/blob/main/cli/new-repo/server.yml)
+and copy over what you want. Keep your own time zone.
+
 ## Update a server
 
 Debian's security fixes install by themselves every day, on servers and VMs,

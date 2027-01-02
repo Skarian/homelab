@@ -8,7 +8,7 @@
       ansible.builtin.apt:
         name: unattended-upgrades
 
-    - name: Make the server reachable at proxmox-1.local
+    - name: Make the server reachable at its name with .local
       ansible.builtin.apt:
         name: avahi-daemon
 

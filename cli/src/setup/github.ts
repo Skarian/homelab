@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,6 +25,9 @@ export function isLabRepo(name: string, domain: string): boolean {
 export function createLabRepo(name: string, domain: string): void {
   const folder = mkdtempSync(join(tmpdir(), 'homelab-'))
   cpSync(starterFiles, folder, { recursive: true })
+  const serverSetup = join(folder, 'server.yml')
+  const { timeZone } = Intl.DateTimeFormat().resolvedOptions()
+  writeFileSync(serverSetup, readFileSync(serverSetup, 'utf8').replace('Etc/UTC', timeZone))
   writeFileSync(join(folder, 'domain'), `${domain}\n`)
   writeFileSync(join(folder, '.gitignore'), '.terraform*\n')
   read('git', '-C', folder, 'init', '--initial-branch', 'main')
