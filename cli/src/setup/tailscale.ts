@@ -27,8 +27,12 @@ export class Tailscale {
     await this.#send('POST', '/tailnet/-/acl', { ...headers, 'If-Match': version }, after)
   }
 
-  async createServerLogin(description: string): Promise<{ id: string; key: string }> {
-    const login = { keyType: 'client', scopes: ['auth_keys'], tags: ['tag:server'], description }
+  async createLogin(
+    description: string,
+    tag: string,
+    scopes: string[],
+  ): Promise<{ id: string; key: string }> {
+    const login = { keyType: 'client', scopes, tags: [tag], description }
     const headers = { 'Content-Type': 'application/json' }
     const reply = await this.#send('POST', '/tailnet/-/keys', headers, JSON.stringify(login))
     return reply.json()

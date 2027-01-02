@@ -2,7 +2,13 @@ import { randomBytes } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { basename } from 'node:path'
 import { cancel, confirm, intro, log, outro, password, select, spinner, text } from '@clack/prompts'
-import { passwordsItem, resourceName } from '../lab.ts'
+import {
+  backupKeysItem,
+  backupLoginsItem,
+  backupTailscaleItem,
+  passwordsItem,
+  resourceName,
+} from '../lab.ts'
 import { attempt, read } from '../run.ts'
 import * as cloudflare from './cloudflare.ts'
 import * as github from './github.ts'
@@ -69,7 +75,9 @@ async function createVault(domain: cloudflare.Domain): Promise<Vault> {
   if (!vault.has(codeItem)) {
     vault.save(codeItem, [{ label: codeField, type: 'OTP', value: newCode(domain.name) }])
   }
-  if (!vault.has(passwordsItem)) vault.save(passwordsItem, [])
+  for (const item of [passwordsItem, backupKeysItem, backupLoginsItem]) {
+    if (!vault.has(item)) vault.save(item, [])
+  }
   if (!vault.has('OpenTofu')) {
     const storage = cloudflare.createStorage(domain, resourceName(domain.name, 'opentofu'))
     const encryptionPassword = randomBytes(32).toString('base64url')
@@ -94,8 +102,9 @@ async function connectTailscale(domain: cloudflare.Domain, vault: Vault): Promis
     'Let you connect to your servers as root',
     'Block servers and other tagged devices from connecting to your personal devices',
     'Let the Cloudflare Worker add new servers to your Tailscale network',
+    'Let your servers send backups to the backup VM',
   ]
-  if (vault.has('Tailscale')) {
+  if (vault.has('Tailscale') && vault.has(backupTailscaleItem)) {
     log.success('Tailscale is already connected')
   } else {
     showStep('Tailscale', changes, ['Click "Generate access token" and set it to expire in 1 day.'])
@@ -123,15 +132,23 @@ async function changeTailscale(
   domain: cloudflare.Domain,
   vault: Vault,
 ): Promise<void> {
+  const createLogin = async (item: string, purpose: string, tag: string, scopes: string[]) => {
+    if (vault.has(item)) return
+    const login = await tailscale.createLogin(resourceName(domain.name, purpose), tag, scopes)
+    vault.save(item, [
+      { label: 'client id', type: 'STRING', value: login.id },
+      { label: 'client secret', type: 'CONCEALED', value: login.key },
+    ])
+  }
   let approved = false
   try {
     approved = answered(await confirm({ message: 'Apply these changes to Tailscale?' }))
     if (approved) {
       await tailscale.updateRules()
-      const login = await tailscale.createServerLogin(resourceName(domain.name, 'enrollment'))
-      vault.save('Tailscale', [
-        { label: 'client id', type: 'STRING', value: login.id },
-        { label: 'client secret', type: 'CONCEALED', value: login.key },
+      await createLogin('Tailscale', 'enrollment', 'tag:server', ['auth_keys'])
+      await createLogin(backupTailscaleItem, 'backup-vm', 'tag:backup', [
+        'auth_keys',
+        'devices:core',
       ])
     }
   } finally {

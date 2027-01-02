@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs'
 import { read } from './run.ts'
 
 export const passwordsItem = 'Server Root Passwords'
+export const backupKeysItem = 'Backup Encryption Keys'
+export const backupLoginsItem = 'Backup Logins'
+export const backupTailscaleItem = 'Backup VM Tailscale Login'
 
 export function enterLabRepo(): void {
   process.chdir(read('git', 'rev-parse', '--show-toplevel'))

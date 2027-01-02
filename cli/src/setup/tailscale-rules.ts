@@ -15,14 +15,23 @@ interface Rules {
 }
 
 const serverTag = 'tag:server'
-const keysForVms = ['PROXMOX_PASSWORD', 'GOOGLE_DRIVE']
+const backupTag = 'tag:backup'
+const keysForAnsible = ['PROXMOX_PASSWORD', 'BACKUP_*']
 
 const signInAsRoot = {
   action: 'accept',
   src: ['autogroup:owner', 'autogroup:admin'],
   dst: [serverTag],
   users: ['root'],
-  acceptEnv: keysForVms,
+  acceptEnv: keysForAnsible,
+}
+
+const reachEverything = { src: ['autogroup:member'], dst: ['*'], ip: ['*'] }
+
+const reachBackupVm = {
+  src: [serverTag, 'autogroup:owner', 'autogroup:admin'],
+  dst: [backupTag],
+  ip: ['tcp:8007'],
 }
 
 export function addServerRules(text: string): string {
@@ -39,13 +48,15 @@ export function addServerRules(text: string): string {
     )
   }
 
-  if (!rules.tagOwners?.[serverTag]) change(['tagOwners', serverTag], ['autogroup:admin'])
+  for (const tag of [serverTag, backupTag]) {
+    if (!rules.tagOwners?.[tag]) change(['tagOwners', tag], ['autogroup:admin'])
+  }
 
   const hasSignIn = rules.ssh?.some(
     (rule) =>
       rule.dst?.includes(serverTag) &&
       rule.users?.includes('root') &&
-      keysForVms.every((key) => rule.acceptEnv?.includes(key)),
+      keysForAnsible.every((key) => rule.acceptEnv?.includes(key)),
   )
   if (!rules.ssh) change(['ssh'], [signInAsRoot])
   else if (!hasSignIn) change(['ssh', rules.ssh.length], signInAsRoot, true)
@@ -56,6 +67,15 @@ export function addServerRules(text: string): string {
       const others = rule.src.filter((source) => source !== '*' && source !== 'autogroup:member')
       change([kind, index, 'src'], ['autogroup:member', ...others])
     })
+  }
+
+  const canReachBackupVm = rules.grants?.some(
+    (rule) => rule.src?.includes(serverTag) && rule.dst?.includes(backupTag),
+  )
+  if (!rules.grants) {
+    change(['grants'], rules.acls ? [reachBackupVm] : [reachEverything, reachBackupVm])
+  } else if (!canReachBackupVm) {
+    change(['grants', rules.grants.length], reachBackupVm, true)
   }
   return result
 }
