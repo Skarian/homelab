@@ -43,12 +43,6 @@
       register: blank_disks
       changed_when: false
 
-    - name: Stop if the chosen disk isn't blank
-      ansible.builtin.assert:
-        that: use_disk in blank_disks.stdout_lines | map('split') | map('first')
-        fail_msg: "{{ use_disk | default }} is not a blank disk in {{ ansible_facts.hostname }}"
-      when: use_disk is defined
-
     - name: Ask before using a new disk
       ansible.builtin.pause:
         prompt: |
@@ -57,9 +51,9 @@
           Wipe and use it for your VM storage on {{ ansible_facts.hostname }}? To remove it later without replacing it,
           you'd have to restore this server's VMs from backups (y/N)
 
-          To say yes without this question, run: homelab deploy {{ ansible_facts.hostname }} --use-disk {{ item | split | first }}
+          To say yes without this question, run: homelab deploy {{ ansible_facts.hostname }} --use-new-disks
       loop: "{{ blank_disks.stdout_lines }}"
-      when: use_disk is not defined
+      when: use_new_disks is not defined
       register: answers
 
     - name: Add the disk to the VM storage
@@ -76,7 +70,7 @@
       loop: "{{ answers.results }}"
       loop_control:
         label: "{{ item.item }}"
-      when: disk == use_disk | default or item.user_input | default | lower in ['y', 'yes']
+      when: use_new_disks is defined or item.user_input | default | lower in ['y', 'yes']
 
     - name: Allow first-start files for VMs
       ansible.builtin.command: pvesm set local --content import,iso,vztmpl,backup,snippets

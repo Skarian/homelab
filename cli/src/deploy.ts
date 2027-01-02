@@ -5,20 +5,20 @@ import { read, run } from './run.ts'
 
 const planFile = '.terraform/deploy.tfplan'
 
-export function deploy(name?: string, useDisk?: string): void {
+export function deploy(name?: string, useNewDisks = false): void {
   run('git', 'switch', 'main')
   run('git', 'pull', '--ff-only')
   run('git', 'diff', '--exit-code', 'origin/main')
   const servers = name ? [name] : readdirSync('servers')
-  for (const server of servers) setUpServer(server, useDisk)
+  for (const server of servers) setUpServer(server, useNewDisks)
   for (const server of servers) changeVms(server)
   for (const server of servers) setUpVms(server)
 }
 
-function setUpServer(server: string, useDisk?: string): void {
+function setUpServer(server: string, useNewDisks: boolean): void {
   run('git', 'push', `ssh://root@${server}/srv/lab`, 'main')
   const playbook = `/srv/lab/servers/${server}/server.yml`
-  const options = useDisk ? ['--extra-vars', `use_disk=${useDisk}`] : []
+  const options = useNewDisks ? ['--extra-vars', 'use_new_disks=yes'] : []
   run('ssh', '-t', `root@${server}`, 'ansible-playbook', playbook, ...options)
 }
 

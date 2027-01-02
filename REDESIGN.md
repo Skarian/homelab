@@ -54,7 +54,7 @@ The other two commands run git, OpenTofu, Ansible and a few other tools, show th
 
 `homelab deploy` applies the merged changes to every server, or to one with `homelab deploy <server>`. It:
 
-1. Sends the lab repo to each server with `git push` and runs Ansible there, which sets up the server. When it finds a new blank disk, it asks whether to add it to the server's VM storage. `--use-disk` answers in advance, so agents can use it too
+1. Sends the lab repo to each server with `git push` and runs Ansible there, which sets up the server. When it finds a new blank disk, it asks whether to add it to the server's VM storage. `--use-new-disks` answers in advance, so agents can use it too
 2. Stops if a server's VMs need more memory or disk space than it has, or more than 2 cores for each CPU thread. 2 GB of memory is kept for Proxmox
 3. Runs OpenTofu for each server, which creates, changes or deletes VMs
 4. Sets up what is inside the VMs with Ansible, through Proxmox's guest agent, so they need no SSH key or network address

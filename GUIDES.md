@@ -43,8 +43,8 @@ One USB installs all your servers.
 1. Turn off the server, put the disk in and turn the server on again.
 2. Run `homelab deploy <server>` and answer `y` when it asks about the new disk.
 
-To answer without being asked, run `homelab deploy <server> --use-disk <disk>`
-with the disk's name from the question, such as `sdb`.
+To use every new disk without being asked, run
+`homelab deploy <server> --use-new-disks`.
 
 If it doesn't ask, the disk isn't empty. Open https://<server>:8006, select the
 server, then **Disks**, then the disk, and choose **Wipe Disk**. This erases the
