@@ -15,13 +15,14 @@ interface Rules {
 }
 
 const serverTag = 'tag:server'
+const keysForVms = ['PROXMOX_PASSWORD', 'GOOGLE_DRIVE']
 
 const signInAsRoot = {
   action: 'accept',
   src: ['autogroup:owner', 'autogroup:admin'],
   dst: [serverTag],
   users: ['root'],
-  acceptEnv: ['PROXMOX_VE_PASSWORD'],
+  acceptEnv: keysForVms,
 }
 
 export function addServerRules(text: string): string {
@@ -44,7 +45,7 @@ export function addServerRules(text: string): string {
     (rule) =>
       rule.dst?.includes(serverTag) &&
       rule.users?.includes('root') &&
-      rule.acceptEnv?.includes('PROXMOX_VE_PASSWORD'),
+      keysForVms.every((key) => rule.acceptEnv?.includes(key)),
   )
   if (!rules.ssh) change(['ssh'], [signInAsRoot])
   else if (!hasSignIn) change(['ssh', rules.ssh.length], signInAsRoot, true)

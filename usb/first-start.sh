@@ -14,7 +14,9 @@ wait_for_proxmox_update_check() {
 install_tools() {
   dpkg --configure -a &&
     apt-get update &&
-    apt-get install --yes ansible git &&
+    apt-get install --yes git pipx &&
+    pipx install --global --include-deps ansible==15.1.0 &&
+    pipx inject --global ansible proxmoxer==2.3.0 requests &&
     curl --fail --silent --show-error --location https://tailscale.com/install.sh | sh
 }
 

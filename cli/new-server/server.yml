@@ -38,10 +38,16 @@
             esac
             [ -z "$(wipefs "/dev/$name")" ] || continue
             cmp --silent --bytes=1048576 "/dev/$name" /dev/zero || continue
-            echo "/dev/$name ${model:-$name}, $(numfmt --to=si --round=nearest --suffix=B "$size")"
+            echo "$name ${model:-$name}, $(numfmt --to=si --round=nearest --suffix=B "$size")"
           done
       register: blank_disks
       changed_when: false
+
+    - name: Stop if the chosen disk isn't blank
+      ansible.builtin.assert:
+        that: use_disk in blank_disks.stdout_lines | map('split') | map('first')
+        fail_msg: "{{ use_disk | default }} is not a blank disk in {{ ansible_facts.hostname }}"
+      when: use_disk is defined
 
     - name: Ask before using a new disk
       ansible.builtin.pause:
@@ -50,23 +56,27 @@
 
           Wipe and use it for your VM storage on {{ ansible_facts.hostname }}? To remove it later without replacing it,
           you'd have to restore this server's VMs from backups (y/N)
+
+          To say yes without this question, run: homelab deploy {{ ansible_facts.hostname }} --use-disk {{ item | split | first }}
       loop: "{{ blank_disks.stdout_lines }}"
+      when: use_disk is not defined
       register: answers
 
     - name: Add the disk to the VM storage
       ansible.builtin.shell: |
         set -e
-        vgextend --yes pve {{ item.item.split(' ')[0] }}
+        vgextend --yes pve /dev/{{ disk }}
         metadata=$(lvs --noheadings --nosuffix --units m --options lv_metadata_size pve/data | cut -d. -f1)
         if [ "$metadata" -lt 15000 ]; then
-          disk_size=$(blockdev --getsize64 {{ item.item.split(' ')[0] }})
-          lvextend --poolmetadatasize "+$((disk_size / 1000))b" pve/data
+          lvextend --poolmetadatasize "+$(($(blockdev --getsize64 /dev/{{ disk }}) / 1000))b" pve/data
         fi
-        lvextend pve/data {{ item.item.split(' ')[0] }}
+        lvextend pve/data /dev/{{ disk }}
+      vars:
+        disk: "{{ item.item | split | first }}"
       loop: "{{ answers.results }}"
       loop_control:
         label: "{{ item.item }}"
-      when: item.user_input | lower in ['y', 'yes']
+      when: disk == use_disk | default or item.user_input | default | lower in ['y', 'yes']
 
     - name: Allow first-start files for VMs
       ansible.builtin.command: pvesm set local --content import,iso,vztmpl,backup,snippets
@@ -86,6 +96,25 @@
           packages: [qemu-guest-agent]
           runcmd:
             - systemctl start qemu-guest-agent
+
+    - name: Create the folder for Ansible's settings
+      ansible.builtin.file:
+        path: /etc/ansible
+        state: directory
+
+    - name: Let Ansible reach the VMs through Proxmox
+      ansible.builtin.copy:
+        dest: /etc/ansible/vms.proxmox.yml
+        content: |
+          plugin: community.proxmox.proxmox
+          url: https://localhost:8006
+          user: root@pam
+          validate_certs: false
+          compose:
+            ansible_connection: "'community.proxmox.proxmox_qemu_api'"
+            proxmox_api_host: "'localhost'"
+            proxmox_api_user: "'root@pam'"
+            proxmox_validate_certs: "false"
 
   handlers:
     - name: Reload the network
