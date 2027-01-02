@@ -76,6 +76,19 @@
         label: "{{ item.item }}"
       when: use_new_disks is defined or item.user_input | default | lower in ['y', 'yes']
 
+    - name: Save the key for reporting problems
+      ansible.builtin.copy:
+        dest: /root/report-key
+        content: "{{ lookup('ansible.builtin.env', 'REPORT_KEY') }}"
+        mode: "0600"
+      no_log: true
+
+    - name: Check for problems every 5 minutes
+      ansible.builtin.cron:
+        name: Check for problems
+        minute: "*/5"
+        job: timeout 4m systemd-cat --identifier=check-server python3 /srv/lab/check-server.py
+
     - name: Create the group for VMs with backups
       ansible.builtin.shell: grep -q '^pool:backup:' /etc/pve/user.cfg || pvesh create /pools --poolid backup
       changed_when: false

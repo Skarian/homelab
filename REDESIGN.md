@@ -10,7 +10,7 @@ redesign is finished. The old code is on `main` until then. The `homelab` comman
 - A merged pull request is the approval to deploy, for people and for agents.
 - Keys are stored in 1Password and nowhere else.
 - VMs can be replaced at any time. A VM that matters has backups turned on.
-- This repo holds what is the same for everyone. A separate lab repo, which can be private, holds one person's servers and VMs.
+- This repo holds what is the same for everyone. A separate, private lab repo holds one person's servers and VMs.
 
 ## Decided
 
@@ -20,6 +20,7 @@ redesign is finished. The old code is on `main` until then. The `homelab` comman
 AGENTS.md              a link to the guides in this repo
 domain                 the homelab's domain, which also names its 1Password vault
 server.yml             what Ansible sets up on every server
+check-server.py        finds problems on every server, with its limits at the top
 backup-schedule.yml    when every server backs up its VMs
 servers/
   proxmox-1/           one folder per Proxmox server
@@ -43,9 +44,9 @@ servers/
 1. Signs in to Cloudflare and asks which domain to use
 2. Creates a 1Password vault named after the domain, and private Cloudflare storage for OpenTofu's record
 3. Changes the Tailscale rules: you can sign in to servers as root, and servers and other tagged devices can't connect to your personal devices, and servers can reach the backup VM. Other rules and comments are kept. The Tailscale token you paste is deleted afterwards
-4. Publishes the Worker at `enroll.<domain>`
-5. Connects Google Drive for backups
-6. Creates the private lab repo
+4. Connects Google Drive for backups
+5. Creates the private lab repo, and asks for a GitHub token that can only open issues there
+6. Publishes the Worker at `enroll.<domain>`
 
 The other commands run git, OpenTofu, Ansible and a few other tools, show those tools' own output, and stop at the first one that fails.
 
@@ -72,7 +73,7 @@ The other commands run git, OpenTofu, Ansible and a few other tools, show those 
 - At its first start, the server joins Tailscale and installs Ansible and Git. Its other settings are in the lab repo's `server.yml`, one file for every server. A server's own folder can have a second `server.yml` with extras, which runs after it.
 - Improvements to these files in this repo reach a lab through a pull request in its lab repo.
 - A server does not have to be listed anywhere before it is installed.
-- A small Cloudflare Worker checks the code and answers with a one-time Tailscale key. It allows 5 tries a minute and remembers nothing else.
+- A small Cloudflare Worker checks the code and answers with a one-time Tailscale key. It allows 5 tries a minute.
 - Each server has its own root password, in the 1Password item `Server Root Passwords`. The code is in the item `USB Installer Enrollment`.
 
 ### Updates
@@ -97,6 +98,16 @@ The other commands run git, OpenTofu, Ansible and a few other tools, show those 
 - Backups are found by VM name, so each name is used once in the whole lab.
 - Moving a VM to another server is a backup, a deploy and a restore.
 
+### Monitoring
+
+- Every 5 minutes, each server runs the lab repo's `check-server.py` and reports to the Worker. A problem is reported once it has lasted 10 minutes.
+- It finds failing disks, full storage, full disks inside VMs, an hour of high CPU use or low memory, VMs that are off or not responding, missing backups and backups that can't be read.
+- The Worker opens one issue in the lab repo for each problem, titled `<server>: <problem>`. It also opens one when a server hasn't reported for 15 minutes.
+- The Worker never closes issues. An agent outside the homelab follows the guide every day, finds causes, opens pull requests and closes what is solved. It changes nothing on servers.
+- The lab repo must be private, because of these issues. `homelab deploy` stops if it is public.
+- The GitHub token and the key that servers report with are in the 1Password item `Problem Reports`.
+- Not covered: temperature, CPU and memory inside VMs, and whether each app works.
+
 ### OpenTofu's record of what exists
 
 - Encrypted and stored in Cloudflare R2, with the key in 1Password.
@@ -104,10 +115,9 @@ The other commands run git, OpenTofu, Ansible and a few other tools, show those 
 
 ## To decide
 
-1. Monitoring and alerts
-2. Dashboards and sign-in
-3. Public websites
-4. HTTPS for everything, perhaps with Cloudflare's certificates in place of Let's Encrypt
+1. Dashboards and sign-in
+2. Public websites
+3. HTTPS for everything, perhaps with Cloudflare's certificates in place of Let's Encrypt
 
 ## Not tested yet
 
@@ -121,3 +131,4 @@ The other commands run git, OpenTofu, Ansible and a few other tools, show those 
 8. The starter `server.yml`, including adding disks and installing the guest agent
 9. The guides in `GUIDES.md`.
 10. `homelab update`, including going back to the previous kernel
+11. `check-server.py` on a real server, and the Worker opening issues on GitHub

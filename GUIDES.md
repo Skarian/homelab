@@ -80,6 +80,37 @@ It backs up every VM that has nightly backups, installs the updates, restarts
 the server and checks that its VMs are on again. The backup VM is updated with
 the server it's on. Apps in your other VMs are not updated.
 
+## Have an agent check issues
+
+When something goes wrong, such as a failed backup, a full disk or a server
+that is off, an issue opens in your config repo.
+
+1. On a computer outside your homelab, connect Tailscale, sign in to GitHub with
+   `gh auth login` and clone your config repo.
+2. Schedule an agent, such as Claude Code or Codex, to run this every day in
+   your config repo's folder:
+
+   ```
+   Follow https://github.com/Skarian/homelab/blob/main/GUIDES.md#check-open-issues
+   ```
+
+To also get an email for each issue, turn on "Your own updates" under
+"Customize email updates" in GitHub's notification settings.
+
+## Check open issues
+
+Homelab issues are titled `<server>: <problem>`.
+
+1. List the open issues with `gh issue list`.
+2. If an issue already has a comment with the cause, go to step 5.
+3. Find the cause. You can look at a server with `ssh root@<server>`, but don't
+   change anything on it.
+4. Comment with the cause and the fix. If the fix is a change to the config
+   repo, open a pull request.
+5. Close the issue if the problem is gone.
+
+If a server can't be reached, say so in the issue.
+
 ## If something is wrong after an update
 
 The server keeps its previous kernel until an update passes every check. To go

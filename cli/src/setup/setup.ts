@@ -7,6 +7,7 @@ import {
   backupLoginsItem,
   backupTailscaleItem,
   passwordsItem,
+  problemReportsItem,
   resourceName,
 } from '../lab.ts'
 import { attempt, read } from '../run.ts'
@@ -30,7 +31,8 @@ export async function setup(): Promise<void> {
     const vault = await createVault(domain)
     await connectTailscale(domain, vault)
     await connectGoogleDrive(domain, vault)
-    await createRepo(domain)
+    const repo = await createRepo(domain)
+    await connectIssues(domain, vault, repo)
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     cancel(`${reason} Run "homelab setup" again to continue.`)
@@ -119,12 +121,6 @@ async function connectTailscale(domain: cloudflare.Domain, vault: Vault): Promis
     )
     await changeTailscale(new Tailscale(token.trim()), domain, vault)
   }
-  await cloudflare.publishWorker(domain, resourceName(domain.name, 'enrollment'), {
-    CODE_SECRET: new URL(vault.read(codeItem, codeField)).searchParams.get('secret') ?? '',
-    TAILSCALE_CLIENT_ID: vault.read('Tailscale', 'client id'),
-    TAILSCALE_CLIENT_SECRET: vault.read('Tailscale', 'client secret'),
-  })
-  log.success(`New servers can now enroll at enroll.${domain.name}`)
 }
 
 async function changeTailscale(
@@ -224,13 +220,16 @@ async function showProgress<Result>(
   }
 }
 
-async function createRepo({ name: domain }: cloudflare.Domain): Promise<void> {
+async function createRepo({ name: domain }: cloudflare.Domain): Promise<string> {
   let name = 'homelab-config'
-  showStep('GitHub', [`Create a private "${name}" repo that defines your servers and VMs`])
+  showStep('GitHub', [
+    `Create a private "${name}" repo that defines your servers and VMs`,
+    'Let the Cloudflare Worker open an issue there when something goes wrong',
+  ])
   while (github.repoExists(name)) {
     if (github.isLabRepo(name, domain)) {
       log.success(`"${name}" is already set up`)
-      return
+      return name
     }
     name = answered(
       await text({
@@ -241,4 +240,49 @@ async function createRepo({ name: domain }: cloudflare.Domain): Promise<void> {
   }
   await askToContinue('Create the repo?')
   github.createLabRepo(name, domain)
+  return name
+}
+
+async function connectIssues(domain: cloudflare.Domain, vault: Vault, name: string): Promise<void> {
+  const repo = github.fullName(name)
+  if (!vault.has(problemReportsItem)) {
+    const token = await createIssuesToken(domain, name, repo)
+    vault.save(problemReportsItem, [
+      { label: 'server key', type: 'CONCEALED', value: randomBytes(32).toString('base64url') },
+      { label: 'github token', type: 'CONCEALED', value: token },
+    ])
+  }
+  await cloudflare.publishWorker(domain, resourceName(domain.name, 'enrollment'), {
+    CODE_SECRET: new URL(vault.read(codeItem, codeField)).searchParams.get('secret') ?? '',
+    TAILSCALE_CLIENT_ID: vault.read('Tailscale', 'client id'),
+    TAILSCALE_CLIENT_SECRET: vault.read('Tailscale', 'client secret'),
+    REPORT_KEY: vault.read(problemReportsItem, 'server key'),
+    GITHUB_TOKEN: vault.read(problemReportsItem, 'github token'),
+    LAB_REPO: repo,
+  })
+  log.success(`New servers can now enroll at enroll.${domain.name}`)
+  log.success(`Problems will now open issues in "${name}"`)
+}
+
+async function createIssuesToken(
+  domain: cloudflare.Domain,
+  name: string,
+  repo: string,
+): Promise<string> {
+  log.message([
+    `1. Under "Repository access", choose "Only select repositories", then "${name}".`,
+    '2. Click "Generate token" and copy it.',
+  ])
+  await askToContinue('Open GitHub to create the token?')
+  openPage(github.newTokenPage(resourceName(domain.name, 'issues')))
+  for (;;) {
+    const answer = await password({
+      message: 'Paste the token',
+      validate: (value) =>
+        value?.trim().startsWith('github_pat_') ? undefined : 'It starts with github_pat_',
+    })
+    const token = answered(answer).trim()
+    if (await github.canReadIssues(token, repo)) return token
+    log.warn(`This token can't read the issues in "${name}". Check which repo you chose for it.`)
+  }
 }

@@ -1,16 +1,22 @@
 import { isCurrentCode } from './code.ts'
+import { type ProblemsEnv, receiveReport } from './problems.ts'
 import { createServerKey } from './tailscale.ts'
 
-interface Env {
+interface Env extends ProblemsEnv {
   TRIES: RateLimit
   CODE_SECRET: string
   TAILSCALE_CLIENT_ID: string
   TAILSCALE_CLIENT_SECRET: string
 }
 
+export { Silence } from './problems.ts'
+
 export default {
   async fetch(request, env) {
     if (request.method !== 'POST') return new Response('Not found', { status: 404 })
+
+    const server = new URL(request.url).pathname.match(/^\/servers\/([a-z0-9-]+)$/)?.[1]
+    if (server) return receiveReport(request, env, server)
 
     const { success: allowed } = await env.TRIES.limit({ key: 'code' })
     if (!allowed) return new Response('Too many tries. Wait a minute.', { status: 429 })

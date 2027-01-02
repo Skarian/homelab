@@ -4,7 +4,16 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "ratelimits": [{ "name": "TRIES", "namespace_id": "1", "simple": { "limit": 5, "period": 60 } }],
+  "durable_objects": { "bindings": [{ "name": "SILENCE", "class_name": "Silence" }] },
+  "exports": { "Silence": { "type": "durable-object", "storage": "sqlite" } },
   "secrets": {
-    "required": ["CODE_SECRET", "TAILSCALE_CLIENT_ID", "TAILSCALE_CLIENT_SECRET"]
+    "required": [
+      "CODE_SECRET",
+      "TAILSCALE_CLIENT_ID",
+      "TAILSCALE_CLIENT_SECRET",
+      "REPORT_KEY",
+      "GITHUB_TOKEN",
+      "LAB_REPO"
+    ]
   }
 }

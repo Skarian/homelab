@@ -6,6 +6,21 @@ import { attempt, read, run } from '../run.ts'
 
 const starterFiles = fileURLToPath(new URL('../../new-repo/', import.meta.url))
 
+export function newTokenPage(name: string): string {
+  const options = new URLSearchParams({ name, expires_in: 'none', issues: 'write' })
+  return `https://github.com/settings/personal-access-tokens/new?${options}`
+}
+
+export async function canReadIssues(token: string, repo: string): Promise<boolean> {
+  const headers = { Authorization: `Bearer ${token}` }
+  const response = await fetch(`https://api.github.com/repos/${repo}/issues`, { headers })
+  return response.ok
+}
+
+export function fullName(name: string): string {
+  return read('gh', 'repo', 'view', name, '--json', 'nameWithOwner', '--jq', '.nameWithOwner')
+}
+
 export function repoExists(name: string): boolean {
   return attempt('gh', ['repo', 'view', name]).status === 0
 }

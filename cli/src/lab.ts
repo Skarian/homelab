@@ -4,6 +4,7 @@ import { read } from './run.ts'
 export const passwordsItem = 'Server Root Passwords'
 export const backupKeysItem = 'Backup Encryption Keys'
 export const backupLoginsItem = 'Backup Logins'
+export const problemReportsItem = 'Problem Reports'
 export const backupTailscaleItem = 'Backup VM Tailscale Login'
 
 export function enterLabRepo(): void {

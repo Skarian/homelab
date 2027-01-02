@@ -6,9 +6,10 @@ import {
   backupTailscaleItem,
   labDomain,
   passwordsItem,
+  problemReportsItem,
 } from './lab.ts'
 import { checkRoom } from './room.ts'
-import { read, run } from './run.ts'
+import { fail, read, run, runWithEnv } from './run.ts'
 
 const planFile = '.terraform/deploy.tfplan'
 
@@ -16,10 +17,12 @@ export function deploy(name?: string, useNewDisks = false): void {
   run('git', 'switch', 'main')
   run('git', 'pull', '--ff-only')
   run('git', 'diff', '--exit-code', 'origin/main')
+  requirePrivateRepo()
   const allServers = readdirSync('servers')
   const servers = name ? [name] : allServers
   const backupServer = allServers.find((server) => existsSync(`servers/${server}/backup.tf`))
-  for (const server of servers) setUpServer(server, useNewDisks)
+  const reportKey = read('op', 'read', secret(problemReportsItem, 'server key'))
+  for (const server of servers) setUpServer(server, reportKey, useNewDisks)
   for (const server of servers) changeVms(server)
   for (const server of servers) setUpVms(server)
   if (!backupServer) return
@@ -27,13 +30,28 @@ export function deploy(name?: string, useNewDisks = false): void {
   for (const server of servers) scheduleBackups(server)
 }
 
-function setUpServer(server: string, useNewDisks: boolean): void {
+function requirePrivateRepo(): void {
+  const repo = JSON.parse(read('gh', 'repo', 'view', '--json', 'name,visibility'))
+  if (repo.visibility !== 'PUBLIC') return
+  fail(`${repo.name} is public, and its issues would show your homelab's problems.
+Make it private in its GitHub settings, then deploy again.`)
+}
+
+function setUpServer(server: string, reportKey: string, useNewDisks: boolean): void {
   run('git', 'push', `ssh://root@${server}/srv/lab`, 'main')
   const playbooks = ['server.yml', `servers/${server}/server.yml`]
     .filter((file) => existsSync(file))
     .map((file) => `/srv/lab/${file}`)
   const options = useNewDisks ? ['--extra-vars', 'use_new_disks=yes'] : []
-  run('ssh', '-t', `root@${server}`, 'ansible-playbook', ...playbooks, ...options)
+  const connection = ['-t', '-o', 'SendEnv=REPORT_KEY', `root@${server}`]
+  runWithEnv(
+    { REPORT_KEY: reportKey },
+    'ssh',
+    ...connection,
+    'ansible-playbook',
+    ...playbooks,
+    ...options,
+  )
 }
 
 function changeVms(server: string): void {

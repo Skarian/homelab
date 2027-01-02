@@ -16,7 +16,7 @@ interface Rules {
 
 const serverTag = 'tag:server'
 const backupTag = 'tag:backup'
-const keysForAnsible = ['PROXMOX_PASSWORD', 'BACKUP_*']
+const keysForAnsible = ['PROXMOX_PASSWORD', 'REPORT_KEY', 'BACKUP_*']
 
 const signInAsRoot = {
   action: 'accept',
