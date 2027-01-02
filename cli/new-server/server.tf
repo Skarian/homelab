@@ -8,7 +8,7 @@ terraform {
 
   backend "s3" {
     bucket       = "example-com-opentofu"
-    key          = "proxmox-1.tfstate"
+    key          = "${local.server}.tfstate"
     region       = "auto"
     use_lockfile = true
 
@@ -35,20 +35,24 @@ terraform {
   }
 }
 
+locals {
+  server = basename(abspath(path.module))
+}
+
 variable "record_password" {
   type      = string
   sensitive = true
 }
 
 provider "proxmox" {
-  endpoint      = "https://proxmox-1:8006"
+  endpoint      = "https://${local.server}:8006"
   username      = "root@pam"
   insecure      = true
   random_vm_ids = true
 }
 
 resource "proxmox_download_file" "debian_13" {
-  node_name    = "proxmox-1"
+  node_name    = local.server
   datastore_id = "local"
   content_type = "import"
   file_name    = "debian-13.qcow2"
