@@ -20,7 +20,7 @@ export function attempt(
   args: string[],
   options: SpawnSyncOptions = { stdio: ['ignore', 'pipe', 'pipe'] },
 ): Result {
-  const result = spawnSync(command, args, { ...options, encoding: 'utf8' })
+  const result = spawnSync(command, args, { maxBuffer: 2 ** 26, ...options, encoding: 'utf8' })
   if (result.error && 'code' in result.error && result.error.code === 'ENOENT') {
     console.error(`${command} is not installed`)
     throw new CommandFailed(command, 1)

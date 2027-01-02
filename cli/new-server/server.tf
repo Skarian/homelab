@@ -32,6 +32,11 @@ terraform {
       method   = method.aes_gcm.record
       enforced = true
     }
+
+    plan {
+      method   = method.aes_gcm.record
+      enforced = true
+    }
   }
 }
 
