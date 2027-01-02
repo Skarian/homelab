@@ -56,7 +56,6 @@ It has two commands. They run git, OpenTofu, Ansible and a few other tools, show
 - The selected disk is the smallest internal one.
 - A server does not have to be listed anywhere before it is installed.
 - A small Cloudflare Worker checks the code and answers with a one-time Tailscale key. It allows 5 tries a minute and remembers nothing else.
-- Machines tagged `server` cannot reach other devices on Tailscale.
 - Each server has its own root password, in the 1Password item `Server Root Passwords`. The code is in the item `USB Installer Enrollment`.
 
 ### Backups
@@ -74,7 +73,7 @@ It has two commands. They run git, OpenTofu, Ansible and a few other tools, show
 1. The USB installer
 2. The backup server, and where its encryption key lives
 3. Monitoring and alerts
-4. First-time setup of accounts and keys
+4. First-time setup of accounts and keys, including adding the `server` tag and its SSH rule to Tailscale
 5. Dashboards and sign-in
 6. Public websites
 7. Server updates
