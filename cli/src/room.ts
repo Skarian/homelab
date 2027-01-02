@@ -1,4 +1,4 @@
-import { CommandFailed, read } from './run.ts'
+import { fail, read } from './run.ts'
 
 const coresPerThread = 2
 const memoryForProxmox = 2
@@ -38,8 +38,7 @@ export function checkRoom(server: string, planJson: string): void {
     problems.push(shortage(server, 'CPU', `${needed.cores} cores`, 'Limit', limit))
   }
   if (problems.length === 0) return
-  console.error(`\n${problems.join('\n\n')}\n\nNo VMs on ${server} were changed.`)
-  throw new CommandFailed('homelab deploy', 1)
+  fail(`\n${problems.join('\n\n')}\n\nNo VMs on ${server} were changed.`)
 }
 
 function serverSize(server: string): { threads: number; memory: number; storage: number } {

@@ -9,6 +9,11 @@ export class CommandFailed extends Error {
   }
 }
 
+export function fail(message: string): never {
+  console.error(message)
+  throw new CommandFailed('homelab', 1)
+}
+
 interface Result {
   status: number
   output: string
@@ -22,8 +27,7 @@ export function attempt(
 ): Result {
   const result = spawnSync(command, args, { maxBuffer: 2 ** 26, ...options, encoding: 'utf8' })
   if (result.error && 'code' in result.error && result.error.code === 'ENOENT') {
-    console.error(`${command} is not installed`)
-    throw new CommandFailed(command, 1)
+    fail(`${command} is not installed`)
   }
   if (result.error) throw result.error
   return { status: result.status ?? 1, output: result.stdout ?? '', errors: result.stderr ?? '' }
@@ -45,6 +49,15 @@ export function runWithEnv(env: Record<string, string>, command: string, ...args
 
 export function runWithInput(input: string, command: string, ...args: string[]): void {
   start(command, args, { input, stdio: ['pipe', 'inherit', 'inherit'] })
+}
+
+export function readWithEnv(
+  env: Record<string, string>,
+  command: string,
+  ...args: string[]
+): string {
+  const options: SpawnSyncOptions = { stdio: ['ignore', 'pipe', 'inherit'] }
+  return start(command, args, { ...options, env: { ...process.env, ...env } }).trim()
 }
 
 export function read(command: string, ...args: string[]): string {

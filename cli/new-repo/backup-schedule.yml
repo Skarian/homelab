@@ -32,5 +32,6 @@
         else
           action='create /cluster/backup --id nightly'
         fi
-        pvesh $action --schedule {{ start_time }} --repeat-missed 1 --pool backup --storage backups --mode snapshot
+        pvesh $action --schedule {{ start_time }} --repeat-missed 1 --pool backup --storage backups --mode snapshot \
+          --notes-template '{% raw %}{{guestname}}{% endraw %}'
       changed_when: false

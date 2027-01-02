@@ -1,4 +1,5 @@
 import { existsSync, readdirSync } from 'node:fs'
+import { runWithKeys, secret } from './keys.ts'
 import {
   backupKeysItem,
   backupLoginsItem,
@@ -7,7 +8,7 @@ import {
   passwordsItem,
 } from './lab.ts'
 import { checkRoom } from './room.ts'
-import { read, run, runWithEnv } from './run.ts'
+import { read, run } from './run.ts'
 
 const planFile = '.terraform/deploy.tfplan'
 
@@ -84,9 +85,7 @@ function runPlaybook(
   keys: Record<string, string>,
   options: string[] = [],
 ): void {
-  const connection = ['-o', 'SendEnv=PROXMOX_PASSWORD BACKUP_*', `root@${server}`]
-  const command = ['ssh', ...connection, 'ansible-playbook', ...options, `/srv/lab/${file}`]
-  runWithEnv(keys, 'op', 'run', '--', ...command)
+  runWithKeys(server, keys, 'ansible-playbook', ...options, `/srv/lab/${file}`)
 }
 
 function openTofuKeys(server: string): Record<string, string> {
@@ -97,8 +96,4 @@ function openTofuKeys(server: string): Record<string, string> {
     TF_VAR_record_password: secret('OpenTofu', 'encryption password'),
     PROXMOX_VE_PASSWORD: secret(passwordsItem, server),
   }
-}
-
-function secret(item: string, field: string): string {
-  return `op://${labDomain()}/${item}/${field}`
 }

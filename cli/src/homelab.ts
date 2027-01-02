@@ -1,12 +1,14 @@
 #!/usr/bin/env node
+import { backUp } from './backup.ts'
 import { deploy } from './deploy.ts'
 import { enroll } from './enroll.ts'
 import { enterLabRepo } from './lab.ts'
+import { restore } from './restore.ts'
 import { CommandFailed } from './run.ts'
 import { setup } from './setup/setup.ts'
 
 const [command, ...options] = process.argv.slice(2)
-const [server, useNewDisks] = options
+const [name = '', option] = options
 
 process.on('uncaughtException', (error) => {
   if (!(error instanceof CommandFailed)) console.error(error)
@@ -20,16 +22,31 @@ if (command === 'setup' && options.length === 0) {
   enroll()
 } else if (command === 'deploy' && options.length <= 1) {
   enterLabRepo()
-  deploy(server)
-} else if (command === 'deploy' && options.length === 2 && useNewDisks === '--use-new-disks') {
+  deploy(name)
+} else if (command === 'deploy' && options.length === 2 && option === '--use-new-disks') {
   enterLabRepo()
-  deploy(server, true)
+  deploy(name, true)
+} else if (command === 'backup' && options.length === 1) {
+  enterLabRepo()
+  backUp(name)
+} else if (command === 'backup' && options.length === 2 && option === '--shut-down') {
+  enterLabRepo()
+  backUp(name, true)
+} else if (command === 'restore' && [1, 2].includes(options.length)) {
+  enterLabRepo()
+  await restore(name, option)
 } else {
   console.error(`homelab setup             connect your accounts and create your lab repo
 homelab enroll            add newly installed servers
 homelab deploy            deploy every server
 homelab deploy <server>   deploy one server
 homelab deploy <server> --use-new-disks
-                          wipe its new blank disks and use them for VM storage`)
+                          wipe its new blank disks and use them for VM storage
+homelab backup <vm>       back up a VM now
+homelab backup <vm> --shut-down
+                          turn a VM off, then back it up
+homelab restore <vm>      choose a backup and restore it
+homelab restore <vm> <time>
+                          restore the backup from that time`)
   process.exit(1)
 }
