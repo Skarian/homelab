@@ -8,12 +8,14 @@ Run every command here on your own computer, from your config repo's folder.
 Your computer needs to be connected to Tailscale. Commands starting with `ssh`
 run on the server they name.
 
-The examples use the domain `example.com`, a server called `proxmox-1` and a VM
-with number `48213`. Replace them with yours. To see a server's VMs and their
-numbers:
+Replace anything in `<` and `>` with your own, without the brackets:
+
+- `<domain>` is your homelab's domain.
+- `<server>` is a server's name, which is also its folder's name.
+- `<vm-number>` is a VM's number. To see a server's VMs and their numbers:
 
 ```
-ssh root@proxmox-1 qm list
+ssh root@<server> qm list
 ```
 
 ## Make the USB
@@ -29,7 +31,7 @@ One USB installs all your servers.
 
 1. Connect the new machine to your network with a cable, start it from the
    homelab USB and answer the questions on its screen. It asks for an 8-digit code, which is in 1Password:
-   - Vault: `example.com`
+   - Vault: `<domain>`
    - Item: `USB Installer Enrollment`
    - Field: `one-time password`
 2. When the server shows up in Tailscale, run `homelab enroll`. It opens a pull
@@ -45,7 +47,7 @@ afterwards.
    https://login.tailscale.com/admin/machines
 2. Start the machine from the homelab USB and type the same name as before.
 3. Follow "Change a server's root password".
-4. Run `homelab deploy proxmox-1`. This creates its VMs again, empty.
+4. Run `homelab deploy <server>`. This creates its VMs again, empty.
 5. Follow "Restore a deleted VM" for each VM you want back.
 
 ## Change a server's root password
@@ -53,7 +55,7 @@ afterwards.
 This makes a new password, sets it on the server and saves it in 1Password:
 
 ```
-op item edit "Server Root Passwords" --vault example.com "proxmox-1[password]=$(ssh root@proxmox-1 'p=$(openssl rand -hex 24) && echo root:$p | chpasswd && echo $p')"
+op item edit "Server Root Passwords" --vault <domain> "<server>[password]=$(ssh root@<server> 'p=$(openssl rand -hex 24) && echo root:$p | chpasswd && echo $p')"
 ```
 
 ## If Tailscale is down
@@ -62,17 +64,17 @@ Connect your computer to the same home network as the server and add `.local` to
 the server's name:
 
 ```
-ssh root@proxmox-1.local
+ssh root@<server>.local
 ```
 
-Proxmox's web page is at https://proxmox-1.local:8006. Your browser warns about
+Proxmox's web page is at `https://<server>.local:8006`. Your browser warns about
 its certificate, which is expected.
 
 Both ask for the server's password. Sign in as `root` with the password from
 1Password:
-- Vault: `example.com`
+- Vault: `<domain>`
 - Item: `Server Root Passwords`
-- Field: `proxmox-1`
+- Field: `<server>`
 
 If the name doesn't work, use the server's address from your router's list of
 connected devices. You can also sign in with a keyboard and monitor.
@@ -83,7 +85,7 @@ VMs with `pool_id = "backup"` in their file are backed up every night. To make
 an extra backup:
 
 ```
-ssh root@proxmox-1 vzdump 48213 --storage backups
+ssh root@<server> vzdump <vm-number> --storage backups
 ```
 
 ## Restore a VM
@@ -93,17 +95,17 @@ This replaces everything on the VM with the backup.
 1. List the VM's backups and copy the name of the one you want:
 
    ```
-   ssh root@proxmox-1 pvesm list backups --vmid 48213
+   ssh root@<server> pvesm list backups --vmid <vm-number>
    ```
 2. Stop the VM:
 
    ```
-   ssh root@proxmox-1 qm stop 48213
+   ssh root@<server> qm stop <vm-number>
    ```
 3. Restore it, using the name you copied:
 
    ```
-   ssh root@proxmox-1 qmrestore backups:backup/vm/48213/2027-01-01T03:00:00Z 48213 --force --start
+   ssh root@<server> qmrestore <backup-name> <vm-number> --force --start
    ```
 
 ## Restore a deleted VM
