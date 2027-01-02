@@ -28,6 +28,65 @@
         replace: iface vmbr0 inet dhcp
       notify: Reload the network
 
+    - name: Look for new blank disks
+      ansible.builtin.shell: |
+        lsblk --nodeps --noheadings --bytes --output NAME,RM,RO,SIZE,MODEL |
+          while read -r name removable read_only size model; do
+            [ "$removable$read_only" = 00 ] || continue
+            case $(readlink -f "/sys/block/$name") in
+              */usb* | */virtual/*) continue ;;
+            esac
+            [ -z "$(wipefs "/dev/$name")" ] || continue
+            cmp --silent --bytes=1048576 "/dev/$name" /dev/zero || continue
+            echo "/dev/$name ${model:-$name}, $(numfmt --to=si --round=nearest --suffix=B "$size")"
+          done
+      register: blank_disks
+      changed_when: false
+
+    - name: Ask before using a new disk
+      ansible.builtin.pause:
+        prompt: |
+          {{ ansible_facts.hostname }} has a new blank disk: {{ item.split(' ', 1)[1] }}
+
+          Wipe and use it for your VM storage on {{ ansible_facts.hostname }}? To remove it later without replacing it,
+          you'd have to restore this server's VMs from backups (y/N)
+      loop: "{{ blank_disks.stdout_lines }}"
+      register: answers
+
+    - name: Add the disk to the VM storage
+      ansible.builtin.shell: |
+        set -e
+        vgextend --yes pve {{ item.item.split(' ')[0] }}
+        metadata=$(lvs --noheadings --nosuffix --units m --options lv_metadata_size pve/data | cut -d. -f1)
+        if [ "$metadata" -lt 15000 ]; then
+          disk_size=$(blockdev --getsize64 {{ item.item.split(' ')[0] }})
+          lvextend --poolmetadatasize "+$((disk_size / 1000))b" pve/data
+        fi
+        lvextend pve/data {{ item.item.split(' ')[0] }}
+      loop: "{{ answers.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.user_input | lower in ['y', 'yes']
+
+    - name: Allow first-start files for VMs
+      ansible.builtin.command: pvesm set local --content import,iso,vztmpl,backup,snippets
+      when: "'snippets' not in lookup('ansible.builtin.file', '/etc/pve/storage.cfg')"
+
+    - name: Create the folder for first-start files
+      ansible.builtin.file:
+        path: /var/lib/vz/snippets
+        state: directory
+
+    - name: Make new VMs install the guest agent
+      ansible.builtin.copy:
+        dest: /var/lib/vz/snippets/guest-agent.yml
+        content: |
+          #cloud-config
+          package_update: true
+          packages: [qemu-guest-agent]
+          runcmd:
+            - systemctl start qemu-guest-agent
+
   handlers:
     - name: Reload the network
-      ansible.builtin.command: systemd-run ifreload -a
+      ansible.builtin.command: systemd-run --wait ifreload -a
